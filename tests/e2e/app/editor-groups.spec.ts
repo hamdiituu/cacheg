@@ -1,5 +1,5 @@
 import { expect, test } from '../fixtures/cacheg-test.js';
-import { addNote, openView, setNote } from '../helpers/ui.js';
+import { addNote, newNote, setNote } from '../helpers/ui.js';
 
 test('pointer insertion, escape, split, resize, restore and collapse keep one editor', async ({ cacheg }) => {
   let { page } = await cacheg.launch();
@@ -46,7 +46,7 @@ test('pointer insertion, escape, split, resize, restore and collapse keep one ed
 
 test('dragging at the strip edges moves a tab across overflow in both directions', async ({ cacheg }) => {
   const { page } = await cacheg.launch();
-  for (let i = 0; i < 12; i++) await openView(page, 'New Note', 'File');
+  for (let i = 0; i < 12; i++) await newNote(page);
   const strip = page.getByTestId('workspace-tab-scroll');
   const tabs = strip.locator('[data-tab-id]');
   const id = await tabs.last().getAttribute('data-tab-id');

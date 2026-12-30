@@ -1,5 +1,5 @@
 import { expect, test } from '../fixtures/cacheg-test.js';
-import { addNote, openView, setNote } from '../helpers/ui.js';
+import { addNote, newNote, openView, setNote } from '../helpers/ui.js';
 
 test('opens one Welcome tab and shows the bundled 0.1.0 release', async ({ cacheg }) => {
   const { page } = await cacheg.launch();
@@ -12,13 +12,13 @@ test('opens one Welcome tab and shows the bundled 0.1.0 release', async ({ cache
   await expect(notes.locator('[data-release-version]')).toHaveCount(1);
   await openView(page, 'Welcome');
   await expect(page.locator('[data-tab-kind=welcome]')).toHaveCount(1);
-  await openView(page, 'Release Notes', 'Help');
+  await openView(page, 'Release Notes');
   await expect(page.locator('[data-tab-kind=release-notes]')).toHaveCount(1);
 });
 
 test('workspace tabs have independent scrolling and reveal the active tab', async ({ cacheg }) => {
   const { page } = await cacheg.launch();
-  for (let i = 0; i < 11; i++) await openView(page, 'New Note', 'File');
+  for (let i = 0; i < 11; i++) await newNote(page);
   const strip = page.getByTestId('workspace-tab-scroll');
   const thumb = page.getByTestId('workspace-tab-scrollbar-thumb');
   await expect(thumb).toBeVisible();
@@ -43,13 +43,13 @@ test('theme follows system changes and retained settings persist', async ({ cach
   let { page } = await cacheg.launch();
   await openView(page, 'Settings');
   const settings = () => page.getByTestId('settings-view');
-  const theme = () => settings().getByLabel('Theme', { exact: true });
-  await theme().selectOption('light');
+  const theme = (name: string) => settings().getByRole('radiogroup', { name: 'Application theme' }).getByRole('radio', { name });
+  await theme('Light theme').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-  await theme().selectOption('dark');
+  await theme('Dark theme').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await page.emulateMedia({ colorScheme: 'light' });
-  await theme().selectOption('system');
+  await theme('System theme').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -62,7 +62,7 @@ test('theme follows system changes and retained settings persist', async ({ cach
   await settings().getByLabel('Show Search').uncheck();
   await expect(page.getByTestId('workspace-tab-actions')).toHaveCount(0);
   page = (await cacheg.relaunch()).page;
-  await expect(theme()).toHaveValue('system');
+  await expect(theme('System theme')).toBeChecked();
   await expect(settings().getByLabel('Font size')).toHaveValue('18');
   await expect(settings().getByLabel('Retention days')).toHaveValue('21');
   await expect(settings().getByLabel('Word wrap')).toBeChecked();
@@ -78,6 +78,7 @@ test('command palette and native menu events open retained views', async ({ cach
   await field.fill('activity');
   await field.press('Enter');
   await expect(page.getByTestId('activity-log-view')).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Application menu' })).toHaveCount(0);
   await page.evaluate(() => (window as unknown as { deliverEvent(event: string, payload: string): void })
     .deliverEvent('cacheg:event:menu', 'settings'));
   await expect(page.getByTestId('settings-view')).toBeVisible();

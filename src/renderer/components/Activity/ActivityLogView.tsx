@@ -425,7 +425,7 @@ function errorMessage(error: unknown): string {
 const styles: Record<string, React.CSSProperties> = {
   root: { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', background: theme.colors.app, color: theme.colors.text },
   header: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 20, padding: '24px 28px 17px', borderBottom: `1px solid ${theme.colors.border}`, background: theme.colors.panel },
-  eyebrow: { color: theme.colors.success, fontSize: 11, fontWeight: 700, letterSpacing: 1.2, textTransform: 'uppercase' },
+  eyebrow: { color: theme.colors.accentText, fontSize: 11, fontWeight: 700, letterSpacing: 1.2, textTransform: 'uppercase' },
   title: { margin: '5px 0 4px', fontSize: 23, fontWeight: 650 },
   subtitle: { margin: 0, color: theme.colors.textMuted, fontSize: 12 },
   healthWarning: { margin: '12px 20px 0', padding: '9px 12px', border: `1px solid ${theme.colors.warning}`, borderRadius: 5, background: theme.colors.inputSoft, color: theme.colors.warning, fontSize: 12 },

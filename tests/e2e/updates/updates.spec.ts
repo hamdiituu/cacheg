@@ -35,6 +35,8 @@ test('without a feed startup makes no check and update actions are hidden', asyn
   try {
     const { page } = await cacheg.launch();
     await openView(page, 'Settings');
+    await expect(page.getByRole('heading', { name: 'About & updates', exact: true })).toBeVisible();
+    await expect(page.getByTestId('settings-view').getByText('CacheG 0.1.0', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /Updates|Check for updates/, exact: true })).toHaveCount(0);
     const result = await page.evaluate(() => window.cacheg.updates.check());
     expect(result.phase).toBe('not-supported');
@@ -83,6 +85,8 @@ test('configured feed keeps Updates reachable from Settings even when current', 
   try {
     const { page } = await cacheg.launch({ feed: server.url });
     await openView(page, 'Settings');
+    await expect(page.getByRole('heading', { name: 'About & updates', exact: true })).toBeVisible();
+    await expect(page.getByTestId('settings-view').getByText('CacheG 0.1.0', { exact: true })).toBeVisible();
     await page.getByTestId('settings-view').getByRole('button', { name: 'Updates', exact: true }).click();
     await expect(page.getByTestId('updates-view').getByText('You are up to date.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Update available', exact: true })).toHaveCount(0);

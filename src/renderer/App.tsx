@@ -5,7 +5,6 @@ import { errorMessage } from '../shared/errors/index.js';
 import type { MenuAction } from '../shared/ipc/index.js';
 import { ActivityLogView } from './components/Activity/ActivityLogView.js';
 import { CommandPalette } from './components/CommandPalette/CommandPalette.js';
-import { ContextMenu } from './components/Common/ContextMenu.js';
 import { ConnectionsView } from './components/Connections/ConnectionsView.js';
 import { ReleaseNotesView } from './components/ReleaseNotes/ReleaseNotesView.js';
 import { SettingsView } from './components/Settings/SettingsView.js';
@@ -184,7 +183,6 @@ export default function App() {
   if (!ready) return <div className="app-frame" aria-busy="true" />;
   return (
     <div className="app-frame">
-      <AppMenu perform={perform} />
       {startupError && <div className="error-banner" role="alert">{startupError}</div>}
       {tabs.some((tab) => containsKnownSecretMaterial(tab.editorContent)) && (
         <div className="error-banner" role="status">Notes containing detected credentials are excluded from workspace autosave.</div>
@@ -217,36 +215,5 @@ export default function App() {
       </div>
       {palette && <CommandPalette onProfile={openProfile} updatesConfigured={updatesConfigured} />}
     </div>
-  );
-}
-
-const menus: Record<string, Array<[label: string, action: MenuAction, shortcut?: string]>> = {
-  File: [['New Note', 'note', 'Cmd/Ctrl+N'], ['Save Note', 'save', 'Cmd/Ctrl+S'],
-    ['Save Note As…', 'save-as', 'Cmd/Ctrl+Shift+S'], ['Close Tab', 'close-tab', 'Cmd/Ctrl+W']],
-  View: [['Welcome', 'welcome'], ['Connections', 'connections'], ['Activity Log', 'activity'],
-    ['Settings', 'settings'], ['Split Right', 'split'], ['Command Palette', 'palette', 'Cmd/Ctrl+K']],
-  Help: [['Release Notes', 'release-notes']],
-};
-
-function AppMenu({ perform }: { perform(action: MenuAction): void }) {
-  const [menu, setMenu] = useState<{ name: string; x: number; y: number } | null>(null);
-  const active = useWorkspaceStore((state) => state.tabs.find((tab) => tab.id === state.activeTabId));
-  const canSplit = useWorkspaceStore((state) => state.groups.some((group) => group.active === state.activeTabId && group.ids.length > 1));
-  return (
-    <nav className="app-menu" aria-label="Application menu">
-      {Object.keys(menus).map((name) => (
-        <button key={name} type="button" className="btn btn-quiet" aria-haspopup="menu"
-          aria-expanded={menu?.name === name} onClick={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect();
-            setMenu({ name, x: rect.left, y: rect.bottom });
-          }}>{name}</button>
-      ))}
-      {menu && <ContextMenu label={menu.name} x={menu.x} y={menu.y} onClose={() => setMenu(null)}
-        items={menus[menu.name]!.map(([label, action, shortcut]) => ({
-          label, shortcut, onSelect: () => perform(action),
-          disabled: (action === 'split' && !canSplit) || (action === 'close-tab' && !active)
-            || ((action === 'save' || action === 'save-as') && active?.kind !== 'note'),
-        }))} />}
-    </nav>
   );
 }

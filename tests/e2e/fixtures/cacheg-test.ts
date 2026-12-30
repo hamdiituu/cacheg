@@ -26,7 +26,7 @@ export const test = base.extend<{ cacheg: CacheGTest }>({
       if (app) throw new Error('Use relaunch() to restart the test app.');
       feed = options.feed;
       app = await launchTauri(browser, directory, feed);
-      await app.page.getByRole('navigation', { name: 'Application menu' }).waitFor();
+      await app.page.getByRole('navigation', { name: 'Explorer' }).waitFor();
       return app;
     };
     try {

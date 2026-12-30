@@ -1,13 +1,24 @@
 import type { Page } from '@playwright/test';
 import { expect } from '@playwright/test';
 
-export async function openView(page: Page, name: string, menu = 'View') {
-  await page.getByRole('navigation', { name: 'Application menu' }).getByRole('button', { name: menu, exact: true }).click();
-  await page.getByRole('menu', { name: menu, exact: true }).getByRole('menuitem', { name, exact: true }).click();
+export async function openView(page: Page, name: 'Welcome' | 'Connections' | 'Settings' | 'Activity Log' | 'Release Notes') {
+  if (name === 'Release Notes') {
+    await page.keyboard.press('ControlOrMeta+K');
+    const search = page.getByRole('combobox', { name: 'Search commands and saved items' });
+    await search.fill(name);
+    await page.getByRole('option').filter({ hasText: name }).click();
+    return;
+  }
+  const label = name === 'Connections' ? 'Manage connections' : name;
+  await page.getByRole('navigation', { name: 'Explorer' }).getByRole('button', { name: label, exact: true }).click();
+}
+
+export async function newNote(page: Page) {
+  await page.getByTestId('workspace-tab-actions').getByTitle('New note', { exact: true }).click();
 }
 
 export async function addNote(page: Page) {
-  await openView(page, 'New Note', 'File');
+  await newNote(page);
   await expect(activeNote(page).locator('.view-lines')).toBeVisible();
 }
 

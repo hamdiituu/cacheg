@@ -12,11 +12,16 @@ const previews: Record<ThemePreference, { app: string; panel: string; text: stri
   system: { app: 'var(--color-app)', panel: 'var(--color-panel-raised)', text: 'var(--color-text)', accent: 'var(--color-accent-text)' },
 };
 
+const themeOptions = [
+  { value: 'dark', label: 'Dark' },
+  { value: 'light', label: 'Light' },
+  { value: 'system', label: 'System' },
+] as const;
+
 export function SettingsView({ updatesConfigured }: { updatesConfigured: boolean }) {
   const store = useSettingsStore();
   const { settings } = store;
   const open = useWorkspaceStore((state) => state.openView);
-  const themeId = useId();
   const [audit, setAudit] = useState('');
   const clearLogs = async () => {
     try {
@@ -32,21 +37,23 @@ export function SettingsView({ updatesConfigured }: { updatesConfigured: boolean
       <div className="settings-content">
         <h1>Settings</h1>
         <SettingsSection title="Appearance" description="Choose the color theme and visible workspace shortcuts.">
-          <div className="settings-theme-select form-field">
-            <label htmlFor={themeId}>Theme</label>
-            <select className="form-input" id={themeId} value={settings.theme}
-              onChange={(event) => void store.setTheme(event.target.value as ThemePreference)}>
-              <option value="dark">Dark</option>
-              <option value="light">Light</option>
-              <option value="system">System</option>
-            </select>
-          </div>
-          <div className="settings-theme" role="group" aria-label="Theme previews">
-            {(['dark', 'light', 'system'] as const).map((choice) => (
-              <button key={choice} type="button" className="settings-preview" aria-pressed={choice === settings.theme}
-                onClick={() => void store.setTheme(choice)}>
-                <ThemePreview {...previews[choice]} />
-                <span>{choice === 'dark' ? 'Dark' : choice === 'light' ? 'Light' : 'System'}</span>
+          <div className="settings-theme" role="radiogroup" aria-label="Application theme">
+            {themeOptions.map(({ value, label }, index) => (
+              <button key={value} type="button" className="settings-preview" role="radio" aria-label={`${label} theme`}
+                aria-checked={value === settings.theme} tabIndex={value === settings.theme ? 0 : -1}
+                onClick={() => void store.setTheme(value)}
+                onKeyDown={(event) => {
+                  const step = ['ArrowRight', 'ArrowDown'].includes(event.key) ? 1
+                    : ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 0;
+                  if (!step) return;
+                  event.preventDefault();
+                  const radios = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+                  const next = (index + step + themeOptions.length) % themeOptions.length;
+                  radios?.[next]?.focus();
+                  void store.setTheme(themeOptions[next]!.value);
+                }}>
+                <ThemePreview {...previews[value]} />
+                <span>{label}</span>
               </button>
             ))}
           </div>
@@ -89,7 +96,7 @@ export function SettingsView({ updatesConfigured }: { updatesConfigured: boolean
           {audit && <p role="status">{audit}</p>}
         </SettingsSection>
 
-        <SettingsSection title={updatesConfigured ? 'About & updates' : 'About'}>
+        <SettingsSection title="About &amp; updates">
           <div className="settings-about">
             <strong>CacheG {LATEST_RELEASE.version}</strong>
             <div className="actions">

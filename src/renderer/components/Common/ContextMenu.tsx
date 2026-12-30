@@ -15,13 +15,11 @@ export function ContextMenu({
   x,
   y,
   items,
-  label = 'Context menu',
   onClose,
 }: {
   x: number;
   y: number;
   items: ContextMenuItem[];
-  label?: string;
   onClose: () => void;
 }) {
   useLayoutEffect(() => {
@@ -47,7 +45,7 @@ export function ContextMenu({
   return createPortal(
     <div
       role="menu"
-      aria-label={label}
+      aria-label="Context menu"
       style={{
         position: 'fixed', left, top, zIndex: 10_000, width: 220, maxHeight: 'min(408px, calc(100vh - 24px))', overflowY: 'auto',
         padding: '5px 0', background: theme.colors.panelRaised,

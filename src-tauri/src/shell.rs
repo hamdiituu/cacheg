@@ -92,6 +92,7 @@ fn setup(app: &AppHandle) -> SetupResult<()> {
     app.manage(Restart::default());
     // The services start tasks, which needs the runtime around them.
     app.manage(Arc::new(async_runtime::block_on(async { Ipc::new(config) })));
+    #[cfg(target_os = "macos")]
     install_menu(app)?;
     open_window(app, db)
 }
@@ -265,6 +266,7 @@ where
     Some(receiver.await.ok()?.await)
 }
 
+#[cfg(target_os = "macos")]
 fn install_menu(app: &AppHandle) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 
