@@ -13,7 +13,7 @@ A standalone Tokio library for the CacheG map-browsing path. The wire layout tar
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test -- --nocapture
-./run-tests.sh /path/to/hazelcast-5.5.jar
+./run-tests.sh /path/to/hazelcast-5.7.0.jar
 ```
 
 The runner uses Python 3 and JDK 17 or newer. It starts the included Java source with the supplied JAR, provisions a one-member cluster and a separate two-member cluster, passes one loopback address for each to Cargo, and closes the fixtures' stdin on exit. All clusters use the name `dev`. The fixture also supports running directly from the crate directory with `java -cp /path/to/hazelcast.jar tests/java/Fixture.java 5701 [5702]`. It prints the seeded map after `READY` and responds to `verify <map>` on stdin with typed values and Java's partition IDs.

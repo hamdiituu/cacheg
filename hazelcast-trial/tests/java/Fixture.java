@@ -98,6 +98,8 @@ public class Fixture {
         config.setClassLoader(Fixture.class.getClassLoader());
         config.setClusterName("dev");
         config.setProperty("hazelcast.phone.home.enabled", "false");
+        // Without this, Hazelcast listens on every network interface.
+        config.setProperty("hazelcast.socket.bind.any", "false");
         config.setProperty("hazelcast.operation.thread.count", "2");
         config.setProperty("hazelcast.operation.generic.thread.count", "2");
         config.setProperty("hazelcast.io.input.thread.count", "1");
