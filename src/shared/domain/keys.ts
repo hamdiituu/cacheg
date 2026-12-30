@@ -1,3 +1,6 @@
+export const KEY_VIEWS = ['list', 'table'] as const;
+export type KeyView = typeof KEY_VIEWS[number];
+
 export type KeyScope =
   | { kind: 'redis'; database: number }
   | { kind: 'memcached' }

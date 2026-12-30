@@ -70,14 +70,31 @@ server on macOS and Linux. This measurement excludes the renderer.
 
 The live Redis browser spec also fills the 100,000-key cap with 16,000,000 raw
 name bytes and expands the group. Chromium tracing reports the longest
-renderer main-thread task while loading and while expanding. The test samples
+renderer main-thread task while loading, expanding, sorting and scrolling. The test samples
 JavaScript heap and backing storage at each load boundary. The server runner
 separately samples IPC test process and server RSS. A loopback TCP relay in
 the server tests verifies metadata socket reuse, database switching, failure
 on a dropped socket and recovery on the next request.
 
-The Memcached browser specs hold a dump open across pages to check that rows
-stay under the pointer, then check prefix counts after completion. The
+The Memcached browser specs hold a dump open across pages to check pointer
+stability, grouping at the first pause, and scroll anchoring when a later
+load splits an expanded prefix. They also cover grouping on Stop, error and
+completion. The connection browser specs verify that profile dots and their
+accessible descriptions follow connection status across selection changes. The
 100,000-key snapshot test verifies that opening the full group stays
-virtualized and produces no renderer long task during expansion. TTL unit
+virtualized and measures renderer tasks during expansion. TTL unit
 tests cover unit boundaries, fractional seconds, zero and expired keys.
+
+The browser table tests cover restart persistence, exact binary names,
+combining and clearing filters, loaded and pending counts, and empty results
+with more keys available. Tests count metadata requests and exercise
+cancellation on Stop, filter and sort clearing, view change, search,
+tab close or disconnect, and continuation after an IPC failure.
+
+The million-key Redis and Memcached fixtures use mixed type, expiry
+and size data and apply the detail predicates up to the listing cap.
+The runner prints the elapsed time, longest batch or snapshot page,
+concurrent command latency, and sampled resident memory. The real-server
+Chromium benchmarks print renderer task lengths and sampled heap with
+backing storage. Timings are measurements and virtualization is checked
+by counting the rendered rows.

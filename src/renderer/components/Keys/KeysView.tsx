@@ -1,16 +1,20 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { ConnectionProfile, KeyMetadata, KeyPage, KeyScope, KeySearch } from '../../../shared/domain/index.js';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { ConnectionProfile, KeyMetadata, KeyPage, KeyScope, KeySearch, KeyView, WorkspaceTab } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
+import { useWorkspaceStore } from '../../stores/workspace.js';
 import { useConnectionStore } from '../../stores/connections.js';
 import { Chevron, Icon } from '../Common/Icon.js';
 import { startListing } from './key-listing.js';
-import { compareEntries, displayName, keyBytes, keyRows, mergeEntries, type KeyEntry } from './key-names.js';
+import { compareEntries, displayName, keyBytes, keyRows, mergeEntries, toggleKeyGroup, type KeyEntry, type KeyGroupRow } from './key-names.js';
+import { KeysTable } from './KeysTable.js';
 import { formatKeyTtl } from './key-ttl.js';
 
 const rowHeight = 28;
 const overscan = 8;
 
-export function KeysView({ connectionId, visible }: { connectionId: string | null; visible: boolean }) {
+export function KeysView({ tab, visible }: { tab: WorkspaceTab; visible: boolean }) {
+  const { connectionId } = tab;
+  const view = tab.keyView ?? 'list';
   const profile = useConnectionStore((state) => state.profiles.find((item) => item.id === connectionId));
   const live = useConnectionStore((state) => connectionId ? state.states[connectionId] : undefined);
   const [error, setError] = useState('');
@@ -30,11 +34,20 @@ export function KeysView({ connectionId, visible }: { connectionId: string | nul
   return <div className="keys-view">
     <header className="keys-header">
       <h1>Keys <small>· {profile.name}</small></h1>
-      <button className="btn" type="button" disabled={live?.status === 'connecting'}
-        onClick={() => void changeConnection()}>{live?.status === 'connected' ? 'Disconnect' : 'Connect'}</button>
+      <div className="keys-header-actions">
+        <div role="group" aria-label="Keys view" className="keys-view-switch">
+          {(['list', 'table'] as const).map((option) => <button key={option} type="button" className="btn"
+            aria-pressed={view === option}
+            onClick={() => useWorkspaceStore.getState().updateTab(tab.id, { keyView: option })}>
+            {option === 'list' ? 'List' : 'Table'}
+          </button>)}
+        </div>
+        <button className="btn" type="button" disabled={live?.status === 'connecting'}
+          onClick={() => void changeConnection()}>{live?.status === 'connected' ? 'Disconnect' : 'Connect'}</button>
+      </div>
     </header>
     {live?.status === 'connected'
-      ? <KeyBrowser key={live.connectedAt} profile={profile} visible={visible} />
+      ? <KeyBrowser key={live.connectedAt} profile={profile} visible={visible} view={view} />
       : live?.status === 'error' || error
         ? <p className="error-banner" role="alert">{live?.status === 'error' ? live.error.message : error}</p>
         : <p className="keys-message" role="status">{live?.status === 'connecting' ? 'Connecting…' : 'Connect to browse keys.'}</p>}
@@ -43,7 +56,7 @@ export function KeysView({ connectionId, visible }: { connectionId: string | nul
 
 type Query = { revision: number; search: KeySearch };
 
-function KeyBrowser({ profile, visible }: { profile: ConnectionProfile; visible: boolean }) {
+function KeyBrowser({ profile, visible, view }: { profile: ConnectionProfile; visible: boolean; view: KeyView }) {
   const hazelcast = profile.serverType === 'hazelcast';
   const memcached = profile.serverType === 'memcached';
   const [pattern, setPattern] = useState('');
@@ -124,16 +137,20 @@ function KeyBrowser({ profile, visible }: { profile: ConnectionProfile; visible:
   return <>
     {!memcached && controls}
     {maps.error && <p className="error-banner" role="alert">{maps.error}</p>}
-    {query && <KeyListing key={query.revision} id={profile.id} search={query.search} visible={visible}
+    {query && <KeyListing key={query.revision} id={profile.id} search={query.search} visible={visible} view={view}
       searchControls={memcached ? controls : undefined} />}
   </>;
 }
 
-function KeyListing({ id, search, visible, searchControls }: {
-  id: string; search: KeySearch; visible: boolean; searchControls?: ReactNode;
+function KeyListing({ id, search, visible, view, searchControls }: {
+  id: string; search: KeySearch; visible: boolean; view: KeyView; searchControls?: ReactNode;
 }) {
   const active = useRef<ReturnType<typeof startListing> | null>(null);
-  const [result, setResult] = useState<{ entries: KeyEntry[]; page?: Omit<KeyPage, 'keys'> }>({ entries: [] });
+  const groupOnArrival = search.scope.kind === 'redis';
+  const groupOnPause = search.scope.kind === 'memcached';
+  const [result, setResult] = useState<{
+    entries: KeyEntry[]; prefixOrder: KeyEntry[] | null; page?: Omit<KeyPage, 'keys'>;
+  }>(() => ({ entries: [], prefixOrder: groupOnArrival ? [] : null }));
   const [loading, setLoading] = useState(true);
   const [stopped, setStopped] = useState(false);
   const [error, setError] = useState('');
@@ -142,31 +159,31 @@ function KeyListing({ id, search, visible, searchControls }: {
   const [manual, setManual] = useState('');
   const [manualFormat, setManualFormat] = useState('text');
   const [manualError, setManualError] = useState('');
-  const groupOnArrival = search.scope.kind === 'redis';
-  const snapshotLoaded = search.scope.kind === 'memcached' && result.page?.hasMore === false;
-  // Keep snapshot rows append-only until the last page, even between loads.
-  const orderedEntries = useMemo(() => snapshotLoaded ? result.entries.slice().sort(compareEntries) : result.entries,
-    [result.entries, snapshotLoaded]);
-  const grouped = groupOnArrival || snapshotLoaded;
-  const rows = useMemo(() => keyRows(orderedEntries, grouped, expanded), [orderedEntries, grouped, expanded]);
+  const orderedEntries = result.prefixOrder ?? result.entries;
+  const grouped = result.prefixOrder !== null;
+  const rows = useMemo(() => keyRows(orderedEntries, grouped && view === 'list', expanded),
+    [orderedEntries, grouped, expanded, view]);
   const flushPage = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let pending: KeyEntry[] = [];
     let page: Omit<KeyPage, 'keys'> | undefined;
     let timer: number | undefined;
-    const publish = () => {
+    const publish = (settled = false) => {
       window.clearTimeout(timer);
       timer = undefined;
-      if (!page) return;
+      if (!page && !(settled && groupOnPause)) return;
       const entries = pending;
       const currentPage = page;
       pending = [];
       page = undefined;
-      setResult((previous) => ({
-        entries: entries.length ? mergeEntries(previous.entries, entries, groupOnArrival) : previous.entries,
-        page: currentPage,
-      }));
+      setResult((previous) => {
+        const all = entries.length ? previous.entries.concat(entries) : previous.entries;
+        let prefixOrder = previous.prefixOrder;
+        if (prefixOrder && entries.length) prefixOrder = mergeEntries(prefixOrder, entries.slice(), true);
+        else if (prefixOrder === null && groupOnPause && settled) prefixOrder = all.slice().sort(compareEntries);
+        return { entries: all, prefixOrder, page: currentPage ?? previous.page };
+      });
     };
     const listing = startListing(id, search, ({ keys, ...info }) => {
       for (const key of keys) {
@@ -176,10 +193,10 @@ function KeyListing({ id, search, visible, searchControls }: {
       page = info;
       if (timer === undefined) timer = window.setTimeout(publish, 48);
     }, (error) => setError(errorMessage(error)), (loading) => {
-      if (!loading) publish();
+      if (!loading) publish(true);
       setLoading(loading);
     });
-    flushPage.current = publish;
+    flushPage.current = () => publish(true);
     active.current = listing;
     void listing.next();
     return () => {
@@ -188,7 +205,7 @@ function KeyListing({ id, search, visible, searchControls }: {
       flushPage.current = null;
       active.current = null;
     };
-  }, [groupOnArrival, id, search]);
+  }, [groupOnArrival, groupOnPause, id, search]);
 
   const page = result.page;
   const canStop = loading || (search.scope.kind === 'memcached' && page?.hasMore && !stopped && !error);
@@ -248,13 +265,13 @@ function KeyListing({ id, search, visible, searchControls }: {
     {error && <p className="error-banner" role="alert">{error}</p>}
     {manualError && <p className="error-banner" role="alert">{manualError}</p>}
     <div className="keys-results">
-      <KeyRows id={id} scope={search.scope} rows={rows} visible={visible} selected={selected?.binary}
-        expanded={expanded} onOpen={setSelected} onToggle={(group) => setExpanded((previous) => {
-          const next = new Set(previous);
-          if (next.has(group)) next.delete(group);
-          else next.add(group);
-          return next;
-        })} />
+      {view === 'list' && <KeyRows id={id} scope={search.scope} rows={rows} visible={visible} selected={selected?.binary}
+        anchorEntries={groupOnPause && grouped ? orderedEntries : undefined}
+        expanded={expanded} onOpen={setSelected} onToggle={(row) => setExpanded((previous) => toggleKeyGroup(previous, row))} />}
+      <KeysTable id={id} scope={search.scope} entries={result.entries}
+        binaryNameOrder={groupOnArrival ? result.prefixOrder ?? undefined : undefined} active={view === 'table'} visible={visible}
+        selected={selected?.binary} onOpen={setSelected}
+        hasMore={!!page?.hasMore && !loading && !stopped && !error} onLoadMore={() => void active.current?.next()} />
       {selected && <KeyDetails key={selected.binary} id={id} scope={search.scope} entry={selected} />}
     </div>
   </div>;
@@ -285,19 +302,37 @@ function useVisibleMetadata(id: string, scope: KeyScope, names: string) {
   return result?.names === names ? result : undefined;
 }
 
-function KeyRows({ id, scope, rows, visible, selected, expanded, onOpen, onToggle }: {
+function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, onOpen, onToggle }: {
   id: string;
   scope: KeyScope;
   rows: ReturnType<typeof keyRows>;
   visible: boolean;
   selected?: string;
+  anchorEntries?: KeyEntry[];
   expanded: Set<string>;
   onOpen(entry: KeyEntry): void;
-  onToggle(id: string): void;
+  onToggle(row: KeyGroupRow): void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ top: 0, height: 0 });
   const [focused, setFocused] = useState<string | null>(null);
+
+  const previousLayout = useRef({ rows, anchorEntries });
+
+  useLayoutEffect(() => {
+    const previous = previousLayout.current;
+    previousLayout.current = { rows, anchorEntries };
+    if (!anchorEntries || !previous.anchorEntries || previous.anchorEntries === anchorEntries) return;
+    const element = viewport.current!;
+    const top = element.scrollTop;
+    const index = Math.floor(top / rowHeight);
+    const anchor = previous.rows.at(index);
+    if (!anchor) return;
+    const next = rows.indexOf(anchor);
+    if (next < 0 || next === index) return;
+    element.scrollTop = top + (next - index) * rowHeight;
+    setBox({ top: element.scrollTop, height: element.clientHeight });
+  }, [anchorEntries, rows]);
 
   useEffect(() => {
     const element = viewport.current!;
@@ -331,7 +366,7 @@ function KeyRows({ id, scope, rows, visible, selected, expanded, onOpen, onToggl
   const tabStop = shown.some((row) => row.id === focused) ? focused : rows.at(first)?.id;
   return <div className="keys-list">
     {metadata?.error && <p className="error-banner" role="alert">{metadata.error}</p>}
-    <div className="keys-viewport" ref={viewport} role="tree" aria-label="Key list"
+    <div className="keys-viewport" style={anchorEntries ? { overflowAnchor: 'none' } : undefined} ref={viewport} role="tree" aria-label="Key list"
       onScroll={(event) => setBox({ top: event.currentTarget.scrollTop, height: event.currentTarget.clientHeight })}>
       <div style={{ height: rows.length * rowHeight, position: 'relative' }}>
         {shown.map((row, index) => {
@@ -341,7 +376,7 @@ function KeyRows({ id, scope, rows, visible, selected, expanded, onOpen, onToggl
           const info = key && metadata?.rows?.get(btoa(key.binary));
           const open = group && expanded.has(row.id);
           const name = displayName(group ? { binary: row.group } : row.entry, row.offset, true);
-          const activate = () => 'group' in row ? onToggle(row.id) : onOpen(row.entry);
+          const activate = () => 'group' in row ? onToggle(row) : onOpen(row.entry);
           return <button key={row.id} type="button" role="treeitem" aria-expanded={group ? open : undefined}
             aria-selected={key ? key.binary === selected : undefined} aria-level={row.depth + 1}
             className="row-button keys-row" data-key-index={absolute} tabIndex={row.id === tabStop ? 0 : -1}

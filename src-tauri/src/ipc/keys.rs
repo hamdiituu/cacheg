@@ -37,7 +37,7 @@ impl Ipc {
                     return Err(AppError::validation("The key metadata request exceeds 16 MiB of names."));
                 }
                 let input: Inspect = payload.parse()?;
-                if input.include_size && input.names.len() != 1 {
+                if input.include_size && input.names.len() != 1 && !matches!(input.scope, Scope::Redis { .. }) {
                     return Err(AppError::validation("Open one key to request its size."));
                 }
                 connections.inspect_keys(id, input.scope, input.names, input.include_size).await.map(|keys| json!(keys))

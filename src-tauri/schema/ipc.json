@@ -2034,6 +2034,13 @@
                 "pinned": {
                   "type": "boolean"
                 },
+                "keyView": {
+                  "type": "string",
+                  "enum": [
+                    "list",
+                    "table"
+                  ]
+                },
                 "editorContent": {
                   "type": "string",
                   "maxLength": 1048576

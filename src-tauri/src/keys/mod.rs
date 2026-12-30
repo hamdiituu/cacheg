@@ -473,18 +473,19 @@ async fn redis_metadata(
             });
         }
     }
-    if include_size && metadata[0].exists {
-        match redis::cmd("MEMORY")
-            .arg("USAGE")
-            .arg(&keys[0])
-            .arg("SAMPLES")
-            .arg(5)
-            .query_async::<Option<u64>>(client)
-            .await
-        {
-            Ok(size) => metadata[0].size = size,
-            Err(error) if error.is_io_error() || error.is_timeout() => return Err(redis_error(error)),
-            Err(_) => {} // Optional estimate, including servers without MEMORY USAGE.
+    if include_size && metadata.iter().any(|info| info.exists) {
+        let mut sizes = redis::pipe();
+        for (key, info) in keys.iter().zip(&metadata) {
+            if info.exists {
+                sizes.cmd("MEMORY").arg("USAGE").arg(key).arg("SAMPLES").arg(5);
+            }
+        }
+        // An unavailable estimate (for example an ACL denying MEMORY) should
+        // not discard TYPE and PTTL for this batch.
+        let estimates: Vec<redis::RedisResult<Option<u64>>> =
+            sizes.ignore_errors().query_async(client).await.map_err(redis_error)?;
+        for (info, estimate) in metadata.iter_mut().filter(|info| info.exists).zip(estimates) {
+            info.size = estimate.ok().flatten();
         }
     }
     Ok(metadata)

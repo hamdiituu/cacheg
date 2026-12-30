@@ -6,6 +6,7 @@ import { confirmAction } from '../../confirm-action.js';
 import { useConnectionStore } from '../../stores/connections.js';
 import { useWorkspaceStore } from '../../stores/workspace.js';
 import { ActionDialog } from '../Common/ActionDialog.js';
+import { ProfileDot } from './ProfileDot.js';
 import { Icon } from '../Common/Icon.js';
 import { profileEndpoint, profileFields, profileInput, switchServerType } from './connection-draft.js';
 
@@ -123,7 +124,7 @@ export function ConnectionsView({ target, onRequest, onSelect }: {
         aria-label={profile.name} aria-description={status} key={profile.id} onClick={() => { if (profile.id !== selected?.id) onRequest(profile.id); }}>
         <span className="profile-row">
           <Icon name="connection" />
-          <span className="profile-dot" style={{ borderColor: profile.color ?? undefined }} />
+          <ProfileDot color={profile.color} status={status} />
           <strong>{profile.name}</strong>
         </span>
         <span className="profile-address">

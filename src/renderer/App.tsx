@@ -175,7 +175,7 @@ export default function App() {
       case 'note': return <Suspense fallback={<p role="status">Loading editor…</p>}><NoteView tab={tab} /></Suspense>;
       case 'connections': return <ConnectionsView target={profileTarget} onRequest={openProfile}
         onSelect={(id) => setProfileTarget((previous) => ({ id, creating: false, revision: previous.revision + 1 }))} />;
-      case 'keys': return <KeysView connectionId={tab.connectionId} visible={visible} />;
+      case 'keys': return <KeysView tab={tab} visible={visible} />;
       case 'settings': return <SettingsView updatesConfigured={updatesConfigured} />;
       case 'activity': return <ActivityLogView />;
       case 'release-notes': return <ReleaseNotesView />;

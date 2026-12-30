@@ -48,9 +48,30 @@ export interface KeyEntry extends Omit<KeyName, 'bytes'> {
   binary: string;
 }
 
-export type KeyRow =
-  | { id: string; depth: number; group: string; offset: number; count: number; parent: number }
-  | { id: string; depth: number; entry: KeyEntry; offset: number; parent: number };
+export interface KeyGroupRow {
+  id: string;
+  depth: number;
+  group: string;
+  offset: number;
+  count: number;
+  parent: number;
+}
+
+export type KeyRow = KeyGroupRow | { id: string; depth: number; entry: KeyEntry; offset: number; parent: number };
+
+export function toggleKeyGroup(expanded: Set<string>, row: KeyGroupRow): Set<string> {
+  const next = new Set(expanded);
+  const open = !next.has(row.id);
+  // Remember the prefixes hidden by a compact path, so a newly loaded sibling
+  // cannot hide a branch the user has already opened.
+  for (let i = row.offset; i < row.group.length; i++) {
+    if (row.group[i] !== ':') continue;
+    const prefix = 'group:' + row.group.slice(0, i + 1);
+    if (open) next.add(prefix);
+    else next.delete(prefix);
+  }
+  return next;
+}
 
 export function compareEntries(a: KeyEntry, b: KeyEntry): number {
   return a.binary < b.binary ? -1 : a.binary > b.binary ? 1 : 0;
@@ -72,7 +93,7 @@ export function mergeEntries(previous: KeyEntry[], incoming: KeyEntry[], grouped
 }
 
 type Span = { top: number; size: number } & (
-  { group: KeyRow } | { index: number; offset: number; depth: number; parent: number }
+  { group: KeyGroupRow } | { index: number; offset: number; depth: number; parent: number }
 );
 
 /** Store contiguous leaf ranges. Materialize key rows only for the viewport. */
@@ -136,6 +157,20 @@ export function keyRows(entries: KeyEntry[], grouped: boolean, expanded: Readonl
   return {
     length,
     at,
+    indexOf(row: KeyRow): number {
+      const name = 'group' in row ? row.group : row.entry.binary;
+      const index = 'entry' in row ? lowerBound(entries, 0, entries.length, name) : -1;
+      let ancestor = -1;
+      for (const span of spans) {
+        if ('group' in span) {
+          if (span.group.id === row.id) return span.top;
+          if (name.startsWith(span.group.group)) ancestor = span.top;
+        } else if (index >= span.index && index < span.index + span.size && entries[index]?.binary === name) {
+          return span.top + index - span.index;
+        }
+      }
+      return ancestor;
+    },
     slice(start: number, end: number): KeyRow[] {
       const rows: KeyRow[] = [];
       for (let index = start; index < Math.min(length, end); index++) rows.push(at(index)!);

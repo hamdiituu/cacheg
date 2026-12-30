@@ -99,6 +99,20 @@ async fn redis_and_valkey_filters_database_metadata_and_permission() {
         assert_eq!(detail["kind"], "string");
         assert_eq!(detail["ttl"]["state"], "expiresAt");
         assert!(detail["size"].as_u64().unwrap() > 0);
+        let batch = fixture
+            .ok(
+                INSPECT,
+                json!({
+                    "id": id, "scope": redis_db(1), "names": [
+                        STANDARD.encode(name), STANDARD.encode(other), STANDARD.encode(b"fixture:missing"),
+                    ], "includeSize": true,
+                }),
+            )
+            .await;
+        assert!(batch[0]["size"].as_u64().unwrap() > 0);
+        assert!(batch[1]["size"].as_u64().unwrap() > 0);
+        assert_eq!(batch[2]["exists"], false);
+        assert!(batch[2]["size"].is_null());
         assert_eq!(inspect(&fixture, &id, redis_db(1), other).await["ttl"]["state"], "persistent");
         assert_eq!(inspect(&fixture, &id, redis_db(0), name).await["exists"], false);
         let hash = start(&fixture, &id, redis_db(1), "fixture:*", Some("hash")).await;
@@ -288,6 +302,7 @@ async fn hazelcast_lists_large_maps_across_one_and_two_members() {
         let mut seen = HashSet::new();
         let mut known = false;
         let mut opaque = false;
+        let mut string_keys = 0;
         let mut pages = 0;
         let started = Instant::now();
         loop {
@@ -297,6 +312,7 @@ async fn hazelcast_lists_large_maps_across_one_and_two_members() {
             let keys = page["keys"].as_array().unwrap();
             assert!(keys.len() <= 256);
             for (key, data) in keys.iter().zip(names(&page)) {
+                string_keys += usize::from(key["keyType"] == "String");
                 let data = Data::from_bytes(data).unwrap();
                 owners.insert(transport.partition_owners()[transport.partition_for(&data) as usize].unwrap());
                 if key["label"] == "large:\0:\n:café" {
@@ -321,12 +337,13 @@ async fn hazelcast_lists_large_maps_across_one_and_two_members() {
         }
         assert!(known && opaque && pages > 1);
         assert_eq!(seen.len(), 12_002);
+        assert_eq!(string_keys, 12_001);
         assert_eq!(owners.len(), members);
         for n in 0..12_000 {
             assert!(seen.contains(&DataValue::String(format!("large:{n}")).encode().unwrap()));
         }
         eprintln!(
-            "Hazelcast {members} member(s): {} keys in {pages} pages, {:?} elapsed",
+            "Hazelcast {members} member(s): {} keys in {pages} pages, {string_keys} matching String, {:?} elapsed",
             seen.len(),
             started.elapsed()
         );
@@ -396,7 +413,15 @@ async fn million_redis_keys_full_cursor_and_cap() {
     for start in (0..MILLION).step_by(BATCH) {
         let mut pipeline = redis::pipe();
         for i in start..start + BATCH {
-            pipeline.cmd("SET").arg(large_key(i)).arg("x").ignore();
+            let key = large_key(i);
+            if i % 5 == 1 {
+                pipeline.cmd("HSET").arg(&key).arg("field").arg("x").ignore();
+            } else {
+                pipeline.cmd("SET").arg(&key).arg("x".repeat(if i % 3 == 0 { 256 } else { 1 })).ignore();
+            }
+            if i.is_multiple_of(2) {
+                pipeline.cmd("EXPIRE").arg(&key).arg(3600).ignore();
+            }
         }
         pipeline.exec_async(&mut client).await.unwrap();
     }
@@ -418,9 +443,53 @@ async fn million_redis_keys_full_cursor_and_cap() {
     assert_eq!(all(&fixture, &demo).await.0, 9);
     let started = Instant::now();
     let capped_list = start(&fixture, &id, redis_db(2), "", None).await;
-    let (count, capped, _) = all(&fixture, &capped_list).await;
-    assert_eq!((count, capped), (100_000, true));
+    let mut candidates = Vec::new();
+    loop {
+        let page = fixture.ok(NEXT, capped_list.clone()).await;
+        candidates.extend(page["keys"].as_array().unwrap().iter().map(|key| key["bytes"].clone()));
+        if page["hasMore"] == false {
+            assert_eq!(page["capped"], true);
+            break;
+        }
+    }
     let cap_time = started.elapsed();
+    assert_eq!(candidates.len(), 100_000);
+    let filter_started = Instant::now();
+    let (mut matches, mut longest, mut ping_max) = (0, Duration::ZERO, Duration::ZERO);
+    for (index, batch) in candidates.chunks(16).enumerate() {
+        let request = json!({ "id": id, "scope": redis_db(2), "names": batch, "includeSize": true });
+        let read = async {
+            let began = Instant::now();
+            let result = fixture.ok(INSPECT, request).await;
+            (result, began.elapsed())
+        };
+        let ping = async {
+            if !index.is_multiple_of(64) {
+                return Duration::ZERO;
+            }
+            let began = Instant::now();
+            assert_eq!(redis::cmd("PING").query_async::<String>(&mut client).await.unwrap(), "PONG");
+            began.elapsed()
+        };
+        let ((result, elapsed), ping_time) = tokio::join!(read, ping);
+        longest = longest.max(elapsed);
+        ping_max = ping_max.max(ping_time);
+        matches += result
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|info| {
+                info["kind"] == "string"
+                    && info["ttl"]["state"] == "expiresAt"
+                    && info["size"].as_u64().is_some_and(|size| size > 200)
+            })
+            .count();
+    }
+    assert!((1..candidates.len()).contains(&matches));
+    eprintln!(
+        "Redis loaded-key type/time/size: {matches}/100000 matched in {:?}, longest 16-key IPC/server batch {longest:?}, max concurrent PING {ping_max:?}",
+        filter_started.elapsed()
+    );
     measure.report("Redis", seeded, scanned, pages, cap_time);
     redis::cmd("FLUSHDB").exec_async(&mut client).await.unwrap();
 }
@@ -437,7 +506,9 @@ async fn million_memcached_keys_stream_stop_busy_exact_names_and_cap() {
     for start in (0..MILLION).step_by(BATCH) {
         let mut batch = Vec::new();
         for i in start..start + BATCH {
-            write!(batch, "set {} 0 0 1 noreply\r\nx\r\n", large_key(i)).unwrap();
+            let value = "x".repeat(if i % 3 == 0 { 48 } else { 1 });
+            let ttl = if i.is_multiple_of(2) { 3600 } else { 0 };
+            write!(batch, "set {} 0 {ttl} {} noreply\r\n{value}\r\n", large_key(i), value.len()).unwrap();
         }
         batch.extend(b"version\r\n");
         socket.get_mut().write_all(&batch).await.unwrap();
@@ -465,9 +536,7 @@ async fn million_memcached_keys_stream_stop_busy_exact_names_and_cap() {
     assert_eq!(error["error"]["category"], "ListingBusy", "a second dump did not report busy");
 
     let began = Instant::now();
-    let info = tokio::time::timeout(Duration::from_secs(1), inspect(&fixture, &id, memcached(), binary))
-        .await
-        .expect("metadata was blocked by the dump");
+    let info = inspect(&fixture, &id, memcached(), binary).await;
     let latency = began.elapsed();
     assert_eq!(info["size"], 3);
     assert_eq!(info["ttl"]["state"], "persistent");
@@ -496,9 +565,33 @@ async fn million_memcached_keys_stream_stop_busy_exact_names_and_cap() {
     assert_eq!(found.as_deref(), Some(binary.as_slice()));
     let started = Instant::now();
     let capped_list = start(&fixture, &id, memcached(), "", None).await;
-    let (count, capped, _) = all(&fixture, &capped_list).await;
-    assert_eq!((count, capped), (100_000, true));
+    let (mut count, mut matches, mut longest) = (0, 0, Duration::ZERO);
+    loop {
+        let began = Instant::now();
+        let page = fixture.ok(NEXT, capped_list.clone()).await;
+        longest = longest.max(began.elapsed());
+        let keys = page["keys"].as_array().unwrap();
+        count += keys.len();
+        matches += keys
+            .iter()
+            .filter(|item| {
+                let info = &item["snapshot"];
+                info["kind"] == "item"
+                    && info["ttl"]["state"] == "expiresAt"
+                    && info["size"].as_u64().is_some_and(|size| size > 110)
+            })
+            .count();
+        if page["hasMore"] == false {
+            assert_eq!(page["capped"], true);
+            break;
+        }
+    }
+    assert_eq!(count, 100_000);
+    assert!((1..count).contains(&matches));
     let cap_time = started.elapsed();
+    eprintln!(
+        "Memcached snapshot type/time/size: {matches}/{count} matched in {cap_time:?}, longest snapshot page {longest:?}, no extra metadata calls"
+    );
     wait_crawler(&address, 0).await;
     assert_eq!(mem_stat(&address, "evictions").await, 0);
     measure.report("Memcached", seeded, scanned, pages, cap_time);

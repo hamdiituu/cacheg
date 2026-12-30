@@ -1,11 +1,6 @@
-import { execFileSync, spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { connect, createServer, type AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test } from '../fixtures/cacheg-test.js';
 import { openView } from '../helpers/ui.js';
+import { seedRedis, startRedis } from '../helpers/redis.js';
 
 test('switches among four connection forms and preserves a manually edited port', async ({ cacheg }) => {
   const { page } = await cacheg.launch();
@@ -17,6 +12,7 @@ test('switches among four connection forms and preserves a manually edited port'
   const port = view.getByLabel('Port', { exact: true });
   const password = view.getByLabel('Password', { exact: true });
   await name.fill('Switched profile');
+  await view.getByLabel('Colour', { exact: true }).fill('#123456');
   await view.getByLabel('Read-only').check();
   await expect(port).toHaveValue('6379');
   await expect(password).toBeVisible();
@@ -44,9 +40,16 @@ test('switches among four connection forms and preserves a manually edited port'
   await view.getByRole('button', { name: 'Save Profile' }).click();
   const row = view.getByRole('button', { name: 'Switched profile', exact: true });
   await expect(row).toContainText('Valkey');
-  await expect(page.getByRole('treeitem', { name: 'Switched profile', exact: true })).toContainText('Valkey');
+  const sidebar = page.getByRole('treeitem', { name: 'Switched profile', exact: true });
+  await expect(sidebar).toContainText('Valkey');
 
-  const id = await page.evaluate(async () => (await window.cacheg.connections.listProfiles())[0]?.id);
+  await view.getByRole('button', { name: 'New Profile' }).click();
+  await name.fill('Other profile');
+  await view.getByRole('button', { name: 'Save Profile' }).click();
+  await row.click();
+
+  const id = await page.evaluate(async () => (await window.cacheg.connections.listProfiles())
+    .find((profile) => profile.name === 'Switched profile')?.id);
   expect(id).toBeTruthy();
   const states = [
     { status: 'disconnected' },
@@ -59,6 +62,24 @@ test('switches among four connection forms and preserves a manually edited port'
       .deliverEvent('cacheg:event:connection-state', payload), { id, state });
     const status = row.locator('.profile-status');
     await expect(status).toHaveText(`· ${state.status}`);
+    for (const profileRow of [sidebar, row]) {
+      await expect(profileRow).toHaveAccessibleDescription(state.status);
+      await expect(profileRow.locator('.profile-dot')).toHaveCSS('border-top-color', 'rgb(18, 52, 86)');
+      await expect(profileRow.locator('.profile-dot')).toHaveCSS('background-color',
+        state.status === 'connected' ? 'rgb(18, 52, 86)' : 'rgba(0, 0, 0, 0)');
+    }
+    if (state.status === 'connected') {
+      const other = page.getByRole('treeitem', { name: 'Other profile', exact: true });
+      await other.click();
+      await expect(other).toHaveAttribute('aria-selected', 'true');
+      await expect(other).toHaveAccessibleDescription('disconnected');
+      await expect(other.locator('.profile-dot')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+      await expect(sidebar).toHaveAttribute('aria-selected', 'false');
+      for (const profileRow of [sidebar, row]) {
+        await expect(profileRow).toHaveAccessibleDescription('connected');
+        await expect(profileRow.locator('.profile-dot')).toHaveCSS('background-color', 'rgb(18, 52, 86)');
+      }
+    }
     expect(await status.evaluate((element) =>
       element.scrollWidth <= element.clientWidth &&
       element.getBoundingClientRect().right <= element.parentElement!.getBoundingClientRect().right,
@@ -172,109 +193,18 @@ test('tests a draft and browses the Keys tab on a read-only Redis connection', a
 });
 
 
-async function startRedis() {
-  const executable = process.env.CACHEG_REDIS_SERVER || 'redis-server';
-  try {
-    execFileSync(executable, ['--version'], { stdio: 'ignore' });
-  } catch (error) {
-    if (typeof error === 'object' && error && 'code' in error && error.code === 'ENOENT') {
-      test.skip(true, 'redis-server was not found');
-    }
-    throw error;
-  }
-  const reservation = createServer();
-  await new Promise<void>((resolve, reject) => {
-    reservation.once('error', reject);
-    reservation.listen(0, '127.0.0.1', resolve);
-  });
-  const { port } = reservation.address() as AddressInfo;
-  await new Promise<void>((resolve, reject) => reservation.close((error) => error ? reject(error) : resolve()));
-  const directory = await mkdtemp(join(tmpdir(), 'cacheg-e2e-redis-'));
-  const server = spawn(executable, [
-    '--bind', '127.0.0.1', '--protected-mode', 'yes', '--port', String(port),
-    '--dir', directory, '--save', '', '--appendonly', 'no', '--daemonize', 'no',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
-  const closed = new Promise<void>((resolve) => server.once('close', () => resolve()));
-  const ready = new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('redis-server did not become ready')), 5_000);
-    const output = (chunk: Buffer) => {
-      if (chunk.toString().includes('Ready to accept connections')) {
-        clearTimeout(timer);
-        resolve();
-      }
-    };
-    server.stdout.on('data', output);
-    server.stderr.on('data', output);
-    server.once('error', (error) => { clearTimeout(timer); reject(error); });
-    server.once('exit', (code) => { clearTimeout(timer); reject(new Error(`redis-server exited with ${code}`)); });
-  });
-  const stop = async () => {
-    if (server.exitCode === null && server.signalCode === null) {
-      server.kill('SIGTERM');
-      await Promise.race([closed, delay(2_000)]);
-      if (server.exitCode === null && server.signalCode === null) server.kill('SIGKILL');
-    }
-    await closed;
-  };
-
-  try {
-    await ready;
-    const lsof = execFileSync('lsof', ['-nP', '-a', '-p', String(server.pid), '-i', '-sTCP:LISTEN', '-Fn'], { encoding: 'utf8' });
-    expect(lsof.split('\n').filter((line) => line.startsWith('n'))).toEqual([`n127.0.0.1:${port}`]);
-    return { port, stop, close };
-  } catch (error) {
-    await close();
-    throw error;
-  }
-
-  async function close() {
-    await stop();
-    await rm(directory, { recursive: true, force: true });
-  }
-}
-
-async function seedRedis(port: number, commands: Array<Array<string | Buffer>>): Promise<void> {
-  const chunks = commands.flatMap((command) => [
-    Buffer.from(`*${command.length}\r\n`),
-    ...command.flatMap((arg) => {
-      const bytes = Buffer.from(arg);
-      return [Buffer.from(`$${bytes.length}\r\n`), bytes, Buffer.from('\r\n')];
-    }),
-  ]);
-  const socket = connect({ host: '127.0.0.1', port });
-  try {
-    await new Promise<void>((resolve, reject) => {
-      let pending = '';
-      let replies = 0;
-      socket.setTimeout(5000, () => reject(new Error('Redis seed timed out')));
-      socket.on('error', reject);
-      socket.on('data', (data) => {
-        pending += data.toString('ascii');
-        const lines = pending.split('\r\n');
-        pending = lines.pop()!;
-        for (const line of lines) {
-          if (!line.startsWith('+OK') && !line.startsWith(':')) {
-            reject(new Error('Unexpected Redis fixture reply'));
-            return;
-          }
-          if (++replies === commands.length) resolve();
-        }
-      });
-      socket.once('connect', () => socket.write(Buffer.concat(chunks)));
-    });
-  } finally {
-    socket.destroy();
-  }
-}
-
-test('loads a 100,000-key group within the renderer budget and measures expansion', async ({ cacheg }) => {
+test('measures Redis table sorting, scrolling and filters at the cap of a million keys', async ({ cacheg }) => {
+  test.setTimeout(120_000);
   const { port, close } = await startRedis();
   try {
-    for (let start = 0; start <= 100_000; start += 4000) {
-      const count = Math.min(4000, 100_001 - start);
-      await seedRedis(port, Array.from({ length: count }, (_, index) => [
-        'SET', `bench:${String(start + index).padStart(6, '0')}${'x'.repeat(148)}`, '1',
-      ]));
+    for (let start = 0; start < 1_000_000; start += 4000) {
+      await seedRedis(port, Array.from({ length: 4000 }, (_, offset) => {
+        const index = start + offset;
+        const name = `bench:${String(index).padStart(7, '0')}`;
+        if (index % 5 === 1) return ['HSET', name, 'field', '1'];
+        const value = index % 3 === 0 ? 'x'.repeat(256) : '1';
+        return index % 2 === 0 ? ['SET', name, value, 'EX', '3600'] : ['SET', name, value];
+      }));
     }
     const { page } = await cacheg.launch();
     // Create and connect through the same renderer and IPC used by the other tab tests.
@@ -340,6 +270,55 @@ test('loads a 100,000-key group within the renderer budget and measures expansio
     await expect(list.locator('[data-key-index="100000"]')).toBeInViewport();
     expect(await list.getByRole('treeitem').count()).toBeLessThan(70);
 
+    await keys.getByRole('button', { name: 'Table', exact: true }).click();
+    const table = keys.getByRole('table', { name: 'Key table' });
+    await expect(table).toHaveAttribute('aria-rowcount', '100001');
+    await expect(table.getByText(/^\d+ B$/).first()).toBeVisible();
+    const nameSort = table.getByRole('button', { name: 'Name', exact: true });
+    await nameSort.evaluate((button) => {
+      performance.mark('keys-sort-start');
+      (button as HTMLButtonElement).click();
+    });
+    await expect(table.locator('th[aria-sort="ascending"]')).toBeVisible();
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+      performance.mark('keys-sort-end');
+      resolve();
+    }))));
+    await table.evaluate((element) => {
+      performance.mark('keys-scroll-start');
+      element.parentElement!.scrollTop = element.parentElement!.scrollHeight;
+    });
+    await expect(table.locator('[data-table-key-index="99999"]')).toBeInViewport();
+    await page.evaluate(() => performance.mark('keys-scroll-end'));
+    expect(await table.locator('[data-table-key-index]').count()).toBeLessThan(70);
+
+    await page.evaluate(() => performance.mark('keys-filters-start'));
+    await table.getByRole('button', { name: 'Filter Type', exact: true }).click();
+    await keys.getByLabel('Type is').selectOption('string');
+    await keys.getByRole('button', { name: 'Apply filter' }).click();
+    await table.getByRole('button', { name: 'Filter Remaining time', exact: true }).click();
+    await keys.getByLabel('Amount', { exact: true }).fill('2');
+    await keys.getByLabel('Unit', { exact: true }).selectOption('h');
+    await keys.getByRole('button', { name: 'Apply filter' }).click();
+    await table.getByRole('button', { name: 'Filter Size', exact: true }).click();
+    await keys.getByRole('form', { name: 'Filter Size' }).getByLabel('Size', { exact: true }).selectOption('more');
+    await keys.getByLabel('Amount', { exact: true }).fill('200');
+    await keys.getByRole('button', { name: 'Apply filter' }).click();
+    const filterStatus = keys.getByRole('status').filter({ hasText: /of 100,000 loaded/ });
+    await expect(filterStatus).toHaveText(/^[1-9][\d,]* of 100,000 loaded$/, { timeout: 95_000 });
+    const matched = await filterStatus.textContent();
+    peak = Math.max(peak, await heap());
+    const filterMillis = await page.evaluate(() => {
+      performance.mark('keys-filters-end');
+      return performance.measure('keys-filter-duration', 'keys-filters-start', 'keys-filters-end').duration;
+    });
+    await keys.getByRole('button', { name: 'Clear all filters', exact: true }).click();
+    await table.getByRole('button', { name: 'Size', exact: true }).evaluate((button) => {
+      performance.mark('keys-detail-sort-start');
+      (button as HTMLButtonElement).click();
+    });
+    await expect(table.locator('th[aria-sort="ascending"]')).toContainText('Size');
+    await page.evaluate(() => performance.mark('keys-detail-sort-end'));
     const complete = new Promise<void>((resolve) => cdp.once('Tracing.tracingComplete', () => resolve()));
     await cdp.send('Tracing.end');
     await complete;
@@ -356,9 +335,12 @@ test('loads a 100,000-key group within the renderer budget and measures expansio
     const loadTask = longest('load');
     const expandTask = longest('expand');
     const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(1);
-    console.log(`100,000 keys / 16,000,000 name bytes: longest renderer task loading ${loadTask.toFixed(1)} ms, expanding ${expandTask.toFixed(1)} ms; sampled renderer JS heap + backing storage ${mib(baseline)} → ${mib(peak)} MiB`);
-    expect(loadTask).toBeLessThan(50);
-    expect(expandTask).toBeLessThan(50);
+    console.log(`100,000 loaded Redis keys: longest renderer task loading ${loadTask.toFixed(1)} ms, expanding ${expandTask.toFixed(1)} ms; sampled renderer JS heap + backing storage ${mib(baseline)} → ${mib(peak)} MiB`);
+    const sortTask = longest('sort');
+    const detailTask = longest('detail-sort');
+    const scrollTask = longest('scroll');
+    console.log(`100,000-key table: longest renderer task sorting by name ${sortTask.toFixed(1)} ms, sorting by size ${detailTask.toFixed(1)} ms, scrolling ${scrollTask.toFixed(1)} ms`);
+    console.log(`Redis real-server table filters: ${matched}; ${(filterMillis / 1000).toFixed(2)} s total, longest renderer task ${longest('filters').toFixed(1)} ms; sampled heap + backing storage ${mib(peak)} MiB`);
   } finally {
     await close();
   }

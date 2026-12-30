@@ -1,3 +1,5 @@
+import type { KeyView } from './keys.js';
+
 export const TAB_KINDS = ['welcome', 'note', 'connections', 'settings', 'activity', 'release-notes', 'updates', 'keys'] as const;
 export type TabKind = typeof TAB_KINDS[number];
 
@@ -6,6 +8,7 @@ export interface WorkspaceTab {
   kind: TabKind;
   title: string;
   pinned?: boolean;
+  keyView?: KeyView;
   editorContent?: string;
   savedItemId?: string;
   connectionId: string | null;

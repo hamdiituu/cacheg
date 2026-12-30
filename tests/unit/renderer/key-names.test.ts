@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import {
-  byteName, compareEntries, displayName, keyBytes, keyRows, type KeyEntry,
+  byteName, compareEntries, displayName, keyBytes, keyRows, toggleKeyGroup, type KeyEntry,
 } from '../../../src/renderer/components/Keys/key-names.js';
 
 function entry(binary: string): KeyEntry {
@@ -45,4 +45,20 @@ it('renders ordinary text plainly and quotes ambiguous names', () => {
   for (const text of ['user:', 'café 🦀', 'a b  c']) expect(byteName(atob(keyBytes(text)))).toBe(text);
   for (const text of [' lead', 'trailing ', "single'quote"]) expect(byteName(atob(keyBytes(text)))).toBe('"' + text + '"');
   expect(byteName(atob(keyBytes('a️b')))).toBe('"a\\u{fe0f}b"');
+});
+
+it('keeps an expanded compact branch and finds its old anchor when new siblings arrive', () => {
+  const first = ['a:deep:middle', 'a:deep:last'].map(entry).sort(compareEntries);
+  const collapsed = keyRows(first, true, new Set());
+  const group = collapsed.at(0)!;
+  if (!('group' in group)) throw new Error('Expected compact group');
+  const expanded = toggleKeyGroup(new Set(), group);
+  const old = keyRows(first, true, expanded);
+  const anchor = old.at(2)!;
+  const next = [...first, entry('a:above:leaf'), entry('a:deep:first')].sort(compareEntries);
+  const rows = keyRows(next, true, expanded);
+  expect(rows.slice(0, 3).map((row) => row.id)).toEqual(['group:a:', 'group:a:above:', 'group:a:deep:']);
+  expect(rows.indexOf(anchor)).toBe(5);
+  expect(rows.at(rows.indexOf(anchor))).toMatchObject({ id: anchor.id });
+  expect(toggleKeyGroup(expanded, group).size).toBe(0);
 });

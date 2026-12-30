@@ -23,3 +23,7 @@ and request ID for `cacheg:keys:next` and `cacheg:keys:stop`.
 for names sent as Base64. Redis and Valkey requests carry the selected database.
 Hazelcast requests carry the complete map name and serialized key. Results
 preserve the byte sequence and contain metadata without key values.
+
+Redis and Valkey metadata inspection accepts a batch of visible key names with
+`includeSize` enabled. This returns sampled memory estimates where available.
+The Keys tab's `keyView` preference is an optional field in workspace state.
