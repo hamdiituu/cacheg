@@ -40,9 +40,30 @@ test('switches among four connection forms and preserves a manually edited port'
   await expect(view.getByLabel('Database number')).toHaveValue('0');
   await expect(view.getByLabel('Read-only')).toBeChecked();
   await expect(name).toHaveValue('Switched profile');
+  await view.getByLabel('Host', { exact: true }).fill('very-long-hostname-for-a-cache-service.example.test');
   await view.getByRole('button', { name: 'Save Profile' }).click();
-  await expect(view.getByRole('button', { name: 'Switched profile', exact: true })).toContainText('Valkey');
+  const row = view.getByRole('button', { name: 'Switched profile', exact: true });
+  await expect(row).toContainText('Valkey');
   await expect(page.getByRole('treeitem', { name: 'Switched profile', exact: true })).toContainText('Valkey');
+
+  const id = await page.evaluate(async () => (await window.cacheg.connections.listProfiles())[0]?.id);
+  expect(id).toBeTruthy();
+  const states = [
+    { status: 'disconnected' },
+    { status: 'connecting' },
+    { status: 'connected', connectedAt: 1, server: { serverType: 'valkey', address: 'localhost:5709', version: '9.0.0', durationMs: 1 } },
+    { status: 'error', durationMs: 1, error: { category: 'Unreachable', message: 'Could not reach the server.' } },
+  ];
+  for (const state of states) {
+    await page.evaluate((payload) => (window as unknown as { deliverEvent(event: string, value: unknown): void })
+      .deliverEvent('cacheg:event:connection-state', payload), { id, state });
+    const status = row.locator('.profile-status');
+    await expect(status).toHaveText(`· ${state.status}`);
+    expect(await status.evaluate((element) =>
+      element.scrollWidth <= element.clientWidth &&
+      element.getBoundingClientRect().right <= element.parentElement!.getBoundingClientRect().right,
+    )).toBe(true);
+  }
 });
 
 test('tests an unsaved draft, connects to real Redis, disconnects and displays errors', async ({ cacheg }) => {

@@ -116,15 +116,19 @@ export function ConnectionsView({ target, onRequest, onSelect }: {
   );
 
   function renderProfile(profile: ConnectionProfile) {
+    const status = store.states[profile.id]?.status ?? 'disconnected';
     return (
       <button type="button" className="row-button connection-row" aria-current={profile.id === selected?.id || undefined}
-        aria-label={profile.name} key={profile.id} onClick={() => { if (profile.id !== selected?.id) onRequest(profile.id); }}>
+        aria-label={profile.name} aria-description={status} key={profile.id} onClick={() => { if (profile.id !== selected?.id) onRequest(profile.id); }}>
         <span className="profile-row">
           <Icon name="connection" />
           <span className="profile-dot" style={{ borderColor: profile.color ?? undefined }} />
           <strong>{profile.name}</strong>
         </span>
-        <span className="profile-address">{profileEndpoint(profile)} · {store.states[profile.id]?.status ?? 'disconnected'}</span>
+        <span className="profile-address">
+          <span className="profile-endpoint">{profileEndpoint(profile)}</span>
+          <span className="profile-status">· {status}</span>
+        </span>
       </button>
     );
   }

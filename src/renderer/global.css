@@ -407,15 +407,16 @@ input[type='radio'] { accent-color: var(--color-accent); }
 .profile-row svg { color: var(--color-text-muted); }
 .profile-dot { width: 9px; height: 9px; box-sizing: border-box; flex-shrink: 0; border: 2px solid var(--color-accent-text); border-radius: 50%; }
 .profile-address {
-  display: block;
+  display: flex;
+  gap: 0.6em;
   margin: 4px 0 0 22px;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--color-text-muted);
   font-size: 11px;
   font-family: var(--font-mono);
 }
+.profile-endpoint { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.profile-status { flex-shrink: 0; }
 .connections-detail { flex: 1; min-width: 0; overflow: auto; }
 .connections-empty-detail { display: grid; min-height: 100%; align-content: center; justify-items: center; gap: 12px; padding: 22px; box-sizing: border-box; text-align: center; color: var(--color-text-muted); }
 .connections-empty-detail h2 { font-size: 15px; margin: 0; }

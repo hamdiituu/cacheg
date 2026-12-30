@@ -15,6 +15,8 @@ use crate::storage::Database;
 const ENVELOPE: &[u8] = b"cacheg:v1:aes256gcm\0";
 const NONCE_BYTES: usize = 12;
 const KEY_BYTES: usize = 32;
+const VAULT_SERVICE: &str = "com.cacheg.desktop.vault";
+const VAULT_ACCOUNT: &str = "cacheg-vault-key";
 
 /// Holds the vault key outside the database.
 pub trait KeyStore: Send + Sync {
@@ -27,7 +29,7 @@ pub struct OsKeyStore;
 
 impl OsKeyStore {
     fn entry() -> Result<keyring::Entry, String> {
-        keyring::Entry::new("com.cacheg.desktop.vault", "cacheg-vault-key").map_err(|error| error.to_string())
+        keyring::Entry::new(VAULT_SERVICE, VAULT_ACCOUNT).map_err(|error| error.to_string())
     }
 }
 
@@ -118,6 +120,9 @@ impl SecretVault {
         self.db.save_secret_blob(key, &self.seal(key, plaintext)?)
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod keychain_test;
 
 #[cfg(test)]
 pub mod tests {
