@@ -356,15 +356,20 @@ function AuditRow({ entry, expanded, onToggle, onDelete }: { entry: AuditLogEntr
         <td style={styles.td} title={new Date(entry.startedAt).toISOString()}>{new Date(entry.startedAt).toLocaleString()}</td>
         <td style={styles.td}><StatusBadge status={entry.status} /></td>
         <td style={styles.td}>{entry.connectionName}</td>
-        <td style={{ ...styles.td, fontFamily: 'var(--font-mono)' }}>{entry.action}</td>
+        <td style={styles.td}>
+          <button type="button" className="btn btn-quiet" aria-expanded={expanded} aria-controls={`audit-detail-${entry.id}`}
+            style={{ fontFamily: 'var(--font-mono)' }} onClick={(event) => { event.stopPropagation(); onToggle(); }}>
+            {entry.action}
+          </button>
+        </td>
         <td style={styles.td}>{labelize(entry.origin)}</td>
         <td style={styles.td}>{entry.durationMs === undefined ? '—' : formatDuration(entry.durationMs)}</td>
         <td style={styles.td}><button aria-label={`Delete ${entry.action} log`} type="button" style={styles.iconButton} onClick={(event) => { event.stopPropagation(); onDelete(); }}>×</button></td>
       </tr>
       {expanded && (
-        <tr><td colSpan={7} style={styles.detailCell}>
+        <tr id={`audit-detail-${entry.id}`}><td colSpan={7} style={styles.detailCell}>
           <div style={styles.detailGrid}>
-            <div><span style={styles.detailLabel}>Summary</span>{entry.summary}</div>
+            <div><span style={styles.detailLabel}>Summary</span><span>{entry.summary}</span></div>
             <div><span style={styles.detailLabel}>Category</span>{labelize(entry.category)} · {labelize(entry.operationClass)}</div>
             {entry.errorMessage && <div style={{ color: theme.colors.danger }}><span style={styles.detailLabel}>Error · {entry.errorCategory ?? 'Unknown'}</span>{entry.errorMessage}</div>}
           </div>

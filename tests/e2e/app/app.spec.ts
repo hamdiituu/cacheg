@@ -82,3 +82,11 @@ test('command palette and native menu events open retained views', async ({ cach
     .deliverEvent('cacheg:event:menu', 'settings'));
   await expect(page.getByTestId('settings-view')).toBeVisible();
 });
+
+test('the fixture stops the backend when the browser context closes first', async ({ cacheg }) => {
+  const { page } = await cacheg.launch();
+  await page.context().close();
+  await cacheg.close();
+  const restarted = await cacheg.relaunch();
+  await expect(restarted.page.getByRole('heading', { name: 'Welcome to CacheG' })).toBeVisible();
+});

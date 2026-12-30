@@ -4,6 +4,8 @@ const paths = {
   folder: <path d="M1.75 4.250h4.500l1.35 1.500h6.650v7H1.750z" />,
   home: <><path d="M2 7.25 8 2.500l6 4.75" /><path d="M3.5 6.500v7h3v-4h3v4h3v-7" /></>,
   plus: <path d="M8 3v10M3 8h10" />,
+  edit: <><path d="m3 11-.5 2.5L5 13l7-7-2-2zM9 5l2 2" /></>,
+  trash: <><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.75 8h5.5l.75-8M7 7v3.5m2-3.5v3.5" /></>,
   settings: <><path d="M2 4.500h6M12 4.500h2M2 11.500h2M8 11.500h6" /><circle cx="10" cy="4.5" r="1.75" /><circle cx="6" cy="11.5" r="1.75" /></>,
   search: <><circle cx="7" cy="7" r="4.25" /><path d="m10.25 10.25 3.25 3.25" /></>,
   connection: <><path d="M5.5 2v3M10.5 2v3M3.5 5h9v2.500a4.5 4.5 0 0 1-9 0Z" /><path d="M8 12v2.5" /></>,

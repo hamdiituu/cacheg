@@ -25,3 +25,6 @@ Each test owns a temporary data directory and a file-based test key. Relaunch
 reuses that directory only within the test. Update tests use loopback servers.
 Chromium tests cover the renderer and Rust handlers. Verify native window
 events, system dialogs, the OS vault and platform packaging separately.
+
+To use an installed Chromium browser, run `CACHEG_E2E_CHANNEL=chrome npm run test:e2e`.
+Without this setting, Playwright uses its bundled Chromium.

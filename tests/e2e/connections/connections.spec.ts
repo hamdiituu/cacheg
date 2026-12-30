@@ -51,3 +51,30 @@ test('profiles can be created, searched, edited, grouped and deleted independent
   await expect(view().getByRole('button', { name: 'Development', exact: true })).toBeVisible();
   await expect(view().getByRole('button', { name: /Test Connection|^Connect$/i })).toHaveCount(0);
 });
+
+test('Explorer actions preserve a draft until discard is confirmed and duplicate only public fields', async ({ cacheg }) => {
+  const { page } = await cacheg.launch();
+  await createProfile(page, 'Production', 'fake-original-secret');
+  await createProfile(page, 'Staging');
+  const explorer = page.getByRole('navigation', { name: 'Explorer', exact: true });
+  const view = page.getByTestId('connections-view');
+  await view.getByLabel('Host', { exact: true }).fill('local-draft.example.test');
+  const production = explorer.getByRole('treeitem', { name: 'Production', exact: true });
+  page.once('dialog', (dialog) => void dialog.dismiss());
+  await production.click();
+  await expect(view.getByLabel('Host', { exact: true })).toHaveValue('local-draft.example.test');
+  page.once('dialog', (dialog) => void dialog.accept());
+  await production.click();
+  await expect(view.getByLabel('Name', { exact: true })).toHaveValue('Production');
+  await production.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Duplicate Connection…', exact: true }).click();
+  const duplicate = page.getByRole('dialog', { name: 'Duplicate Connection' });
+  await duplicate.getByLabel('Name', { exact: true }).fill('Production copy');
+  await duplicate.getByRole('button', { name: 'Duplicate', exact: true }).click();
+  await expect(explorer.getByRole('treeitem', { name: 'Production copy', exact: true })).toBeVisible();
+  const profiles = await page.evaluate(() => window.cacheg.connections.listProfiles());
+  expect(profiles.find((profile) => profile.name === 'Production copy')).toMatchObject({
+    host: 'localhost', port: 6379, hasSecret: false,
+  });
+  expect(profiles.find((profile) => profile.name === 'Production')?.hasSecret).toBe(true);
+});

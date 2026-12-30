@@ -3,7 +3,7 @@ import { expect } from '@playwright/test';
 
 export async function openView(page: Page, name: string, menu = 'View') {
   await page.getByRole('navigation', { name: 'Application menu' }).getByRole('button', { name: menu, exact: true }).click();
-  await page.getByRole('menuitem', { name, exact: true }).click();
+  await page.getByRole('menu', { name: menu, exact: true }).getByRole('menuitem', { name, exact: true }).click();
 }
 
 export async function addNote(page: Page) {

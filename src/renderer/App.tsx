@@ -16,12 +16,13 @@ import { WelcomeView } from './components/Welcome/WelcomeView.js';
 import { confirmAction } from './confirm-action.js';
 import { installSelectAll } from './select-all.js';
 import { useCommandPaletteStore } from './stores/command-palette.js';
-import { useConnectionStore } from './stores/connections.js';
+import { canDiscardProfileDraft, useConnectionStore } from './stores/connections.js';
 import { useSavedLibraryStore } from './stores/saved.js';
 import { useSettingsStore } from './stores/settings.js';
 import { useToastStore } from './stores/toasts.js';
 import { useUpdatesStore } from './stores/updates.js';
 import { useWorkspaceStore } from './stores/workspace.js';
+import { requestCloseTabs } from './workspace-actions.js';
 import { persistedWorkspaceFingerprint, workspaceSnapshot } from './workspace-persistence.js';
 
 const NoteView = lazy(() => import('./components/Saved/NoteView.js').then(({ NoteView }) => ({ default: NoteView })));
@@ -29,7 +30,7 @@ const NoteView = lazy(() => import('./components/Saved/NoteView.js').then(({ Not
 export default function App() {
   const { tabs, groups, activeTabId } = useWorkspaceStore();
   const palette = useCommandPaletteStore((state) => state.isOpen);
-  const [selectedProfile, setSelectedProfile] = useState<string | null>(null);
+  const [profileTarget, setProfileTarget] = useState<{ id: string | null; creating: boolean; revision: number }>({ id: null, creating: false, revision: 0 });
   const [updatesConfigured, setUpdatesConfigured] = useState(false);
   const [startupError, setStartupError] = useState('');
   const [saveError, setSaveError] = useState('');
@@ -112,16 +113,19 @@ export default function App() {
 
   useEffect(() => installSelectAll(), []);
 
-  const openProfile = useCallback((id: string | null) => {
-    setSelectedProfile(id);
-    useWorkspaceStore.getState().openView('connections');
+  const openProfile = useCallback((id: string | null, creating = false) => {
+    void canDiscardProfileDraft().then((allowed) => {
+      if (!allowed) return;
+      setProfileTarget((previous) => ({ id, creating, revision: previous.revision + 1 }));
+      useWorkspaceStore.getState().openView('connections');
+    });
   }, []);
   const perform = useCallback((action: MenuAction) => {
     const state = useWorkspaceStore.getState();
     if (action === 'note') state.openNote();
     else if (action === 'palette') useCommandPaletteStore.getState().toggle();
     else if (action === 'close-tab') {
-      if (state.activeTabId) state.closeTab(state.activeTabId);
+      if (state.activeTabId) void requestCloseTabs([state.activeTabId]);
     } else if (action === 'split') {
       const group = state.groups.findIndex((candidate) => candidate.active === state.activeTabId);
       if (group >= 0 && state.activeTabId) state.moveTab(state.activeTabId, { group, edge: 'right' });
@@ -155,11 +159,21 @@ export default function App() {
     return () => { window.removeEventListener('keydown', onKeyDown, true); unlisten(); };
   }, [perform, ready]);
 
+  const [visitedTabs, setVisitedTabs] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    setVisitedTabs((previous) => {
+      const next = tabs.filter((tab) => previous.has(tab.id) || groups.some((group) => group.active === tab.id));
+      return next.length === previous.size && next.every((tab) => previous.has(tab.id))
+        ? previous : new Set(next.map((tab) => tab.id));
+    });
+  }, [tabs, groups]);
+
   const render = (tab: WorkspaceTab) => {
     switch (tab.kind) {
       case 'welcome': return <WelcomeView onProfile={openProfile} />;
       case 'note': return <Suspense fallback={<p role="status">Loading editor…</p>}><NoteView tab={tab} /></Suspense>;
-      case 'connections': return <ConnectionsView selectedId={selectedProfile} onSelect={setSelectedProfile} />;
+      case 'connections': return <ConnectionsView target={profileTarget} onRequest={openProfile}
+        onSelect={(id) => setProfileTarget((previous) => ({ id, creating: false, revision: previous.revision + 1 }))} />;
       case 'settings': return <SettingsView updatesConfigured={updatesConfigured} />;
       case 'activity': return <ActivityLogView />;
       case 'release-notes': return <ReleaseNotesView />;
@@ -177,17 +191,18 @@ export default function App() {
       )}
       {saveError && <div className="error-banner" role="alert">Workspace save failed. {saveError}</div>}
       <div className="app-main">
-        <Explorer onProfile={openProfile} updatesConfigured={updatesConfigured} />
+        <Explorer onProfile={openProfile} selectedProfile={profileTarget.id} updatesConfigured={updatesConfigured} />
         <EditorGrid>
-          {tabs.length ? tabs.map((tab) => {
+          {tabs.length ? tabs.filter((tab) => groups.some((group) => group.active === tab.id) || visitedTabs.has(tab.id)).map((tab) => {
             const owner = groups.findIndex((group) => group.ids.includes(tab.id));
             const active = groups[owner]?.active === tab.id;
             return (
               <section key={tab.id} data-group-surface={active ? owner : undefined} aria-label={tab.title}
+                onFocusCapture={() => { if (activeTabId !== tab.id) useWorkspaceStore.getState().setActiveTab(tab.id); }}
                 hidden={!active} data-testid="workspace-tab-content"
                 style={{ display: active ? 'flex' : 'none', flexDirection: 'column', minWidth: 0, minHeight: 0,
                   gridColumn: 2 * owner + 1, gridRow: 2, overflow: 'hidden' }}
-                onPointerDown={() => { if (activeTabId !== tab.id) useWorkspaceStore.getState().setActiveTab(tab.id); }}>
+                onPointerDownCapture={() => { if (activeTabId !== tab.id) useWorkspaceStore.getState().setActiveTab(tab.id); }}>
                 {render(tab)}
               </section>
             );
@@ -226,7 +241,7 @@ function AppMenu({ perform }: { perform(action: MenuAction): void }) {
             setMenu({ name, x: rect.left, y: rect.bottom });
           }}>{name}</button>
       ))}
-      {menu && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)}
+      {menu && <ContextMenu label={menu.name} x={menu.x} y={menu.y} onClose={() => setMenu(null)}
         items={menus[menu.name]!.map(([label, action, shortcut]) => ({
           label, shortcut, onSelect: () => perform(action),
           disabled: (action === 'split' && !canSplit) || (action === 'close-tab' && !active)

@@ -13,7 +13,7 @@ interface CacheGTest {
 }
 
 export const test = base.extend<{ cacheg: CacheGTest }>({
-  cacheg: async ({ browser }, use) => {
+  cacheg: [async ({ browser }, use) => {
     const directory = await mkdtemp(join(tmpdir(), 'cacheg-e2e-'));
     let app: App | undefined;
     let feed: string | undefined;
@@ -34,7 +34,7 @@ export const test = base.extend<{ cacheg: CacheGTest }>({
     } finally {
       try { await close(); } finally { await rm(directory, { recursive: true, force: true }); }
     }
-  },
+  }, { timeout: 15_000 }],
 });
 
 export { expect } from '@playwright/test';

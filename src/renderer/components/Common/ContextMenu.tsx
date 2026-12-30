@@ -15,11 +15,13 @@ export function ContextMenu({
   x,
   y,
   items,
+  label = 'Context menu',
   onClose,
 }: {
   x: number;
   y: number;
   items: ContextMenuItem[];
+  label?: string;
   onClose: () => void;
 }) {
   useLayoutEffect(() => {
@@ -45,7 +47,7 @@ export function ContextMenu({
   return createPortal(
     <div
       role="menu"
-      aria-label="Context menu"
+      aria-label={label}
       style={{
         position: 'fixed', left, top, zIndex: 10_000, width: 220, maxHeight: 'min(408px, calc(100vh - 24px))', overflowY: 'auto',
         padding: '5px 0', background: theme.colors.panelRaised,
@@ -62,6 +64,7 @@ export function ContextMenu({
           <button
             type="button"
             role="menuitem"
+            aria-label={item.label}
             disabled={item.disabled}
             onClick={() => {
               if (item.disabled) return;
@@ -84,7 +87,7 @@ export function ContextMenu({
             onMouseLeave={(event) => { event.currentTarget.style.background = 'transparent'; }}
           >
             <span style={{ flex: 1 }}>{item.label}</span>
-            {item.shortcut && <span style={{ color: theme.colors.textMuted, fontSize: 11 }}>{item.shortcut}</span>}
+            {item.shortcut && <span aria-hidden="true" style={{ color: theme.colors.textMuted, fontSize: 11 }}>{item.shortcut}</span>}
           </button>
         </div>
       ))}

@@ -1,3 +1,4 @@
+import { requestCloseTabs } from '../../workspace-actions.js';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
@@ -79,11 +80,10 @@ interface ScrollDrag {
 }
 
 export function TabBar({ group = 0, actions = true }: { group?: number; actions?: boolean }) {
-  const { tabs, activeTabId, focused, closeTabs, setTabPinned, renameTab, moveTab } = useWorkspaceStore(useShallow(state => ({
+  const { tabs, activeTabId, focused, setTabPinned, renameTab, moveTab } = useWorkspaceStore(useShallow(state => ({
     tabs: state.tabs,
     activeTabId: state.groups[group]?.active,
     focused: state.groups[group]?.active === state.activeTabId,
-    closeTabs: state.closeTabs,
     setTabPinned: state.setTabPinned,
     renameTab: state.renameTab,
     moveTab: state.moveTab,
@@ -220,11 +220,11 @@ export function TabBar({ group = 0, actions = true }: { group?: number; actions?
         onSelect: () => setTabPinned(tab.id, !tab.pinned),
       },
       { label: 'Split Right', disabled: groupTabs.length < 2, onSelect: () => moveTab(tabId, { group, edge: 'right' }) },
-      { label: 'Close', separatorBefore: true, onSelect: () => closeTabs([tabId]) },
-      { label: 'Close Others', disabled: others.length === 0, onSelect: () => closeTabs(others) },
-      { label: 'Close Tabs to the Left', disabled: left.length === 0, onSelect: () => closeTabs(left) },
-      { label: 'Close Tabs to the Right', disabled: right.length === 0, onSelect: () => closeTabs(right) },
-      { label: 'Close All Tabs', danger: true, separatorBefore: true, disabled: allUnpinned.length === 0, onSelect: () => closeTabs(allUnpinned) },
+      { label: 'Close', separatorBefore: true, onSelect: () => void requestCloseTabs([tabId]) },
+      { label: 'Close Others', disabled: others.length === 0, onSelect: () => void requestCloseTabs(others) },
+      { label: 'Close Tabs to the Left', disabled: left.length === 0, onSelect: () => void requestCloseTabs(left) },
+      { label: 'Close Tabs to the Right', disabled: right.length === 0, onSelect: () => void requestCloseTabs(right) },
+      { label: 'Close All Tabs', danger: true, separatorBefore: true, disabled: allUnpinned.length === 0, onSelect: () => void requestCloseTabs(allUnpinned) },
     ];
   };
 
@@ -375,10 +375,9 @@ function Tab({
   onCancelRename,
   onContextMenu,
 }: TabProps) {
-  const { setActiveTab, setTabPinned, closeTab } = useWorkspaceStore(useShallow((state) => ({
+  const { setActiveTab, setTabPinned } = useWorkspaceStore(useShallow((state) => ({
     setTabPinned: state.setTabPinned,
     setActiveTab: state.setActiveTab,
-    closeTab: state.closeTab,
   })));
   const connectionId = tab.connectionId;
   const profile = useConnectionStore(state => state.profiles.find(p => p.id === connectionId));
@@ -405,7 +404,7 @@ function Tab({
       onClick={event => {
         if (!renaming && !(event.target as Element).closest('button')) setActiveTab(tab.id);
       }}
-      onAuxClick={event => { if (event.button === 1) closeTab(tab.id); }}
+      onAuxClick={event => { if (event.button === 1) void requestCloseTabs([tab.id]); }}
       onPointerDown={event => { if (!renaming) beginTabDrag(event, tab.id); }}
       title={`${tab.kind}: ${tab.title}${tab.dirty ? ' (modified)' : ''}${profile ? ' — ' + profile.name : ''}`}
     >
@@ -470,7 +469,7 @@ function Tab({
         onClick={(event) => {
           event.stopPropagation();
           if (tab.pinned) setTabPinned(tab.id, false);
-          else closeTab(tab.id);
+          else void requestCloseTabs([tab.id]);
         }}
       >
         {tab.pinned ? <PinIcon /> : <span className="workspace-tab-cross" aria-hidden="true">&#x2715;</span>}

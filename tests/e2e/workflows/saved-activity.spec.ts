@@ -59,7 +59,9 @@ test('Activity Log summarizes, filters, expands and deletes recorded local chang
   await page.getByLabel('Filter by connection').selectOption({ label: 'Logged' });
   const log = page.getByTestId('activity-log-table');
   await expect(log.locator('[data-audit-entry]')).toHaveCount(1);
-  await log.getByText('profile.update', { exact: true }).click();
+  const action = log.getByRole('button', { name: 'profile.update', exact: true });
+  await action.click();
+  await expect(action).toHaveAttribute('aria-expanded', 'true');
   await expect(log.getByText('Update connection profile', { exact: true })).toBeVisible();
   await expect(log).not.toContainText('activity-secret-fake');
   page.once('dialog', (dialog) => void dialog.accept());

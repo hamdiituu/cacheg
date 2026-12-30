@@ -24,3 +24,8 @@ export function profileInput(fields: ConnectionFields, password: string, clear: 
     secret: password ? { action: 'replace', password } : { action: clear ? 'clear' : 'keep' },
   };
 }
+
+export function profileAddress(profile: ConnectionFields): string {
+  const host = profile.host.includes(':') && !profile.host.startsWith('[') ? `[${profile.host}]` : profile.host;
+  return `${host}:${profile.port}`;
+}

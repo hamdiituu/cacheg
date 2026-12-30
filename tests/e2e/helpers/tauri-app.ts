@@ -13,6 +13,19 @@ const TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml', '.ttf': 'font/ttf',
 };
 
+/** Stop waiting even if the browser transport or child process stops responding. */
+async function within(task: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      task.then(() => true, () => false),
+      new Promise<false>((done) => { timer = setTimeout(() => done(false), ms); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Runs before the bundled interface, providing the smallest Tauri bridge it uses. */
 function installBridge() {
   type Handler = (event: unknown) => void;
@@ -95,26 +108,34 @@ export async function launchTauri(browser: Browser, directory: string, feed?: st
   });
   backend.stdin.on('error', () => {});
   createInterface({ input: backend.stderr }).on('line', (line) => {
-    process.stderr.write(`${redactForLog(line)}
-`);
+    process.stderr.write(`${redactForLog(line)}\n`);
   });
   let page: Page | undefined;
-  const context = await browser.newContext({ viewport: { width: 1100, height: 760 } }).catch(async (error) => {
-    backend.kill();
-    server.close();
-    await exited;
-    throw error;
-  });
-  async function dispose() {
-    await context.close();
-    server.close();
-    backend.stdin.end();
-    const timeout = setTimeout(() => backend.kill(), 3_000);
-    try { await exited; } finally { clearTimeout(timeout); }
+  let context: Awaited<ReturnType<Browser['newContext']>> | undefined;
+  let disposing: Promise<void> | undefined;
+  function dispose() {
+    disposing ??= (async () => {
+      server.close();
+      server.closeAllConnections();
+      backend.stdin.end();
+      const browserClosed = context ? within(context.close(), 2_000) : Promise.resolve(true);
+      if (!await within(exited, 1_000)) {
+        backend.kill('SIGKILL');
+        backend.unref();
+        backend.stdin.destroy();
+        backend.stdout.destroy();
+        backend.stderr.destroy();
+        await within(exited, 1_000);
+      }
+      await browserClosed;
+    })();
+    return disposing;
   }
   try {
     await started;
+    context = await browser.newContext({ viewport: { width: 1100, height: 760 } });
     page = await context.newPage();
+    const windowPage = page;
     const deliver = ({ event, payload }: { event: string; payload: unknown }) =>
       (window as unknown as { deliverEvent?(event: string, payload: unknown): void }).deliverEvent?.(event, payload);
     createInterface({ input: backend.stdout }).on('line', (line) => {
@@ -138,15 +159,17 @@ export async function launchTauri(browser: Browser, directory: string, feed?: st
     return {
       page,
       async close() {
-        let deadline: ReturnType<typeof setTimeout> | undefined;
+        if (windowPage.isClosed() || !browser.isConnected()) return dispose();
+        let stop!: () => void;
+        const stopped = new Promise<void>((resolve) => { stop = resolve; });
+        windowPage.once('close', stop);
+        browser.once('disconnected', stop);
         try {
-          const ask = page!.evaluate(deliver, { event: 'cacheg:event:window-closing', payload: null });
-          await Promise.race([
-            ask.then(() => closed),
-            new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error('Close handshake timed out')), 5_000); }),
-          ]);
+          const ask = windowPage.evaluate(deliver, { event: 'cacheg:event:window-closing', payload: null });
+          await within(Promise.race([ask.then(() => closed), stopped]), 2_000);
         } finally {
-          clearTimeout(deadline);
+          windowPage.off('close', stop);
+          browser.off('disconnected', stop);
           await dispose();
         }
       },

@@ -23,7 +23,10 @@ async function feed(response: 'valid' | 'bad-checksum' | 'missing' | 'current' =
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/update`, requests,
-    close: () => new Promise<void>((done) => server.close(() => done())),
+    close: () => new Promise<void>((done) => {
+      server.close(() => done());
+      server.closeAllConnections();
+    }),
   };
 }
 
