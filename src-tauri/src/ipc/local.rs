@@ -33,7 +33,12 @@ impl Ipc {
             "workspace:load" => Ok(db.workspace()?.unwrap_or(Value::Null)),
             "settings:save" => {
                 let result = save("settings", "settings.save", "Save application settings", &|| {
-                    db.set_setting("app", &normalize_settings(&input["settings"]).to_string()).map(|()| Value::Null)
+                    let settings = normalize_settings(&input["settings"]);
+                    db.set_setting("app", &settings.to_string())?;
+                    self.connections
+                        .supervisor
+                        .set_idle_seconds(settings["connections"]["idleSeconds"].as_u64().unwrap_or(300));
+                    Ok(Value::Null)
                 });
                 self.audit.prune_safely();
                 result

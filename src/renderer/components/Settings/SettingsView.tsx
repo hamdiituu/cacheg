@@ -79,6 +79,11 @@ export function SettingsView({ updatesConfigured }: { updatesConfigured: boolean
             onChange={(minimap) => void store.setEditor({ minimap })} />
         </SettingsSection>
 
+        <SettingsSection title="Connections" description="Use 0 to keep idle connections open.">
+          <NumberSetting label="Close idle connections after (seconds)" value={settings.connections.idleSeconds}
+            min={0} max={86_400} save={store.setIdleSeconds} />
+        </SettingsSection>
+
         <SettingsSection title="Activity log" description="Choose how much local activity history to keep.">
           <div className="form-grid">
             <NumberSetting label="Retention days" value={settings.audit.retentionDays} min={1} max={36_500}

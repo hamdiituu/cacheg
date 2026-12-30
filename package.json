@@ -2,7 +2,7 @@
   "name": "cacheg",
   "productName": "CacheG",
   "version": "0.1.0",
-  "description": "Desktop client for Redis and Valkey",
+  "description": "Desktop client for Redis, Valkey, Memcached and Hazelcast",
   "author": {
     "name": "Hamdis Project",
     "email": "hamditugmobil@gmail.com",

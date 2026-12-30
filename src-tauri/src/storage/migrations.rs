@@ -1,6 +1,6 @@
 use rusqlite::{Connection, TransactionBehavior};
 
-const APP_ID: i64 = 0x43414348;
+pub(super) const APP_ID: i64 = 0x43414348;
 
 pub fn migrate_up(db: &mut Connection) -> rusqlite::Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

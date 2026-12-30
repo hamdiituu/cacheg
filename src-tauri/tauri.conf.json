@@ -29,7 +29,7 @@
     "publisher": "Hamdis Project",
     "homepage": "https://github.com/hamdisproject/cacheg",
     "license": "MIT",
-    "shortDescription": "Desktop client for Redis and Valkey",
+    "shortDescription": "Desktop client for Redis, Valkey, Memcached and Hazelcast",
     "category": "DeveloperTool",
     "copyright": "MIT",
     "icon": [

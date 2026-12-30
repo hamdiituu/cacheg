@@ -16,7 +16,7 @@ test('profiles can be created, searched, edited, grouped and deleted independent
   await view().getByLabel('Port', { exact: true }).fill('6380');
   await view().getByLabel('Username').fill('operator');
   await view().getByLabel('Colour').fill('#294fa8');
-  await view().getByLabel('TLS').check();
+  await view().getByLabel('TLS', { exact: true }).check();
   await view().getByLabel('Read-only').check();
   await view().getByRole('button', { name: 'Save Profile' }).click();
   await expect.poll(() => page.evaluate(async () => (await window.cacheg.connections.listProfiles()).find((p) => p.name === 'Staging')))

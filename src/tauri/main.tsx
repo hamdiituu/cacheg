@@ -37,6 +37,10 @@ const api: CacheGDesktopApi = {
     createProfile: (input) => call('cacheg:conn:create-profile', input),
     updateProfile: (id, input) => call('cacheg:conn:update-profile', { id, ...input }),
     deleteProfile: (id) => call('cacheg:conn:delete-profile', { id }),
+    connect: (id) => call('cacheg:conn:connect', { id }),
+    disconnect: (id) => call('cacheg:conn:disconnect', { id }),
+    test: (input, requestId, id) => call('cacheg:conn:test', { ...input, requestId, ...(id ? { id } : {}) }),
+    cancelTest: (requestId) => call('cacheg:conn:cancel-test', { requestId }),
   },
   workspace: {
     load: () => call('cacheg:workspace:load'),
@@ -67,6 +71,7 @@ const api: CacheGDesktopApi = {
     dismiss: () => call('cacheg:updates:dismiss'),
   },
   events: {
+    onConnectionState: (callback) => subscribe(IpcEvents.connectionState, callback),
     onAuditChanged: (callback) => subscribe(IpcEvents.auditChanged, callback),
     onUpdateStatus: (callback) => subscribe(IpcEvents.updateStatus, callback),
     onClosing: (callback) => subscribe(IpcEvents.closing, callback),

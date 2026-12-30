@@ -27,6 +27,7 @@ pub fn normalize_settings(source: &Value) -> Value {
             "note": source["toolbar"]["note"].as_bool().unwrap_or(true),
             "search": source["toolbar"]["search"].as_bool().unwrap_or(true),
         },
+        "connections": { "idleSeconds": integer(&source["connections"]["idleSeconds"], 0, 86_400, 300) },
         "audit": {
             "retentionDays": integer(&audit["retentionDays"], 1, 36_500, 90),
             "maxEntries": integer(&audit["maxEntries"], 100, 1_000_000, 50_000),

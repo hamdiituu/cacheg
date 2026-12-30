@@ -82,63 +82,361 @@
   },
   "cacheg:conn:create-profile": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "properties": {
-      "name": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 120,
-        "x-trim": true
-      },
-      "groupId": {
-        "anyOf": [
-          {
+    "anyOf": [
+      {
+        "type": "object",
+        "properties": {
+          "name": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 120
+            "maxLength": 120,
+            "x-trim": true
           },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "color": {
-        "anyOf": [
-          {
+          "groupId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
             "type": "string",
-            "pattern": "^#[0-9a-fA-F]{6}$"
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
+            "x-trim": true
           },
-          {
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "serverType": {
+            "type": "string",
+            "enum": [
+              "redis",
+              "valkey"
+            ]
+          },
+          "username": {
+            "type": "string",
+            "maxLength": 255,
+            "x-trim": true
+          },
+          "database": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "clusterName": {
+            "type": "string",
+            "const": ""
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "keep",
+                      "clear"
+                    ]
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "replace"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "action",
+                  "password"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "tls": {
+            "type": "boolean",
+            "const": false
+          },
+          "caFile": {
             "type": "null"
+          },
+          "tlsInsecure": {
+            "type": "boolean",
+            "const": false
           }
-        ]
+        },
+        "required": [
+          "name",
+          "groupId",
+          "color",
+          "host",
+          "port",
+          "readOnly",
+          "serverType",
+          "username",
+          "database",
+          "clusterName",
+          "secret",
+          "tls",
+          "caFile",
+          "tlsInsecure"
+        ],
+        "additionalProperties": false
       },
-      "host": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 253,
-        "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
-        "x-trim": true
+      {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "x-trim": true
+          },
+          "groupId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
+            "x-trim": true
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "serverType": {
+            "type": "string",
+            "enum": [
+              "redis",
+              "valkey"
+            ]
+          },
+          "username": {
+            "type": "string",
+            "maxLength": 255,
+            "x-trim": true
+          },
+          "database": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "clusterName": {
+            "type": "string",
+            "const": ""
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "keep",
+                      "clear"
+                    ]
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "replace"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "action",
+                  "password"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "tls": {
+            "type": "boolean",
+            "const": true
+          },
+          "caFile": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "x-trim": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tlsInsecure": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "groupId",
+          "color",
+          "host",
+          "port",
+          "readOnly",
+          "serverType",
+          "username",
+          "database",
+          "clusterName",
+          "secret",
+          "tls",
+          "caFile",
+          "tlsInsecure"
+        ],
+        "additionalProperties": false
       },
-      "port": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 65535
-      },
-      "username": {
-        "type": "string",
-        "maxLength": 255,
-        "x-trim": true
-      },
-      "tls": {
-        "type": "boolean"
-      },
-      "readOnly": {
-        "type": "boolean"
-      },
-      "secret": {
-        "anyOf": [
-          {
+      {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "x-trim": true
+          },
+          "groupId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
+            "x-trim": true
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "serverType": {
+            "type": "string",
+            "const": "memcached"
+          },
+          "username": {
+            "type": "string",
+            "const": ""
+          },
+          "database": {
+            "type": "number",
+            "const": 0
+          },
+          "tls": {
+            "type": "boolean",
+            "const": false
+          },
+          "caFile": {
+            "type": "null"
+          },
+          "tlsInsecure": {
+            "type": "boolean",
+            "const": false
+          },
+          "secret": {
             "type": "object",
             "properties": {
               "action": {
@@ -154,105 +452,516 @@
             ],
             "additionalProperties": false
           },
-          {
+          "clusterName": {
+            "type": "string",
+            "const": ""
+          }
+        },
+        "required": [
+          "name",
+          "groupId",
+          "color",
+          "host",
+          "port",
+          "readOnly",
+          "serverType",
+          "username",
+          "database",
+          "tls",
+          "caFile",
+          "tlsInsecure",
+          "secret",
+          "clusterName"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "x-trim": true
+          },
+          "groupId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
+            "x-trim": true
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "serverType": {
+            "type": "string",
+            "const": "hazelcast"
+          },
+          "username": {
+            "type": "string",
+            "const": ""
+          },
+          "database": {
+            "type": "number",
+            "const": 0
+          },
+          "tls": {
+            "type": "boolean",
+            "const": false
+          },
+          "caFile": {
+            "type": "null"
+          },
+          "tlsInsecure": {
+            "type": "boolean",
+            "const": false
+          },
+          "secret": {
             "type": "object",
             "properties": {
               "action": {
                 "type": "string",
-                "const": "replace"
-              },
-              "password": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 4096
+                "enum": [
+                  "keep",
+                  "clear"
+                ]
               }
             },
             "required": [
-              "action",
-              "password"
+              "action"
             ],
             "additionalProperties": false
+          },
+          "clusterName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "x-trim": true
           }
-        ]
+        },
+        "required": [
+          "name",
+          "groupId",
+          "color",
+          "host",
+          "port",
+          "readOnly",
+          "serverType",
+          "username",
+          "database",
+          "tls",
+          "caFile",
+          "tlsInsecure",
+          "secret",
+          "clusterName"
+        ],
+        "additionalProperties": false
       }
-    },
-    "required": [
-      "name",
-      "groupId",
-      "color",
-      "host",
-      "port",
-      "username",
-      "tls",
-      "readOnly",
-      "secret"
-    ],
-    "additionalProperties": false
+    ]
   },
   "cacheg:conn:update-profile": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "properties": {
-      "id": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 120
-      },
-      "name": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 120,
-        "x-trim": true
-      },
-      "groupId": {
-        "anyOf": [
-          {
+    "anyOf": [
+      {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "x-trim": true
+          },
+          "groupId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
+            "x-trim": true
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "id": {
             "type": "string",
             "minLength": 1,
             "maxLength": 120
           },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "color": {
-        "anyOf": [
-          {
+          "serverType": {
             "type": "string",
-            "pattern": "^#[0-9a-fA-F]{6}$"
+            "enum": [
+              "redis",
+              "valkey"
+            ]
           },
-          {
+          "username": {
+            "type": "string",
+            "maxLength": 255,
+            "x-trim": true
+          },
+          "database": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "clusterName": {
+            "type": "string",
+            "const": ""
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "keep",
+                      "clear"
+                    ]
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "replace"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "action",
+                  "password"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "tls": {
+            "type": "boolean",
+            "const": false
+          },
+          "caFile": {
             "type": "null"
+          },
+          "tlsInsecure": {
+            "type": "boolean",
+            "const": false
           }
-        ]
+        },
+        "required": [
+          "name",
+          "groupId",
+          "color",
+          "host",
+          "port",
+          "readOnly",
+          "id",
+          "serverType",
+          "username",
+          "database",
+          "clusterName",
+          "secret",
+          "tls",
+          "caFile",
+          "tlsInsecure"
+        ],
+        "additionalProperties": false
       },
-      "host": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 253,
-        "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
-        "x-trim": true
+      {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "x-trim": true
+          },
+          "groupId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
+            "x-trim": true
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "serverType": {
+            "type": "string",
+            "enum": [
+              "redis",
+              "valkey"
+            ]
+          },
+          "username": {
+            "type": "string",
+            "maxLength": 255,
+            "x-trim": true
+          },
+          "database": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "clusterName": {
+            "type": "string",
+            "const": ""
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "keep",
+                      "clear"
+                    ]
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "replace"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "action",
+                  "password"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "tls": {
+            "type": "boolean",
+            "const": true
+          },
+          "caFile": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "x-trim": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tlsInsecure": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "groupId",
+          "color",
+          "host",
+          "port",
+          "readOnly",
+          "id",
+          "serverType",
+          "username",
+          "database",
+          "clusterName",
+          "secret",
+          "tls",
+          "caFile",
+          "tlsInsecure"
+        ],
+        "additionalProperties": false
       },
-      "port": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 65535
-      },
-      "username": {
-        "type": "string",
-        "maxLength": 255,
-        "x-trim": true
-      },
-      "tls": {
-        "type": "boolean"
-      },
-      "readOnly": {
-        "type": "boolean"
-      },
-      "secret": {
-        "anyOf": [
-          {
+      {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "x-trim": true
+          },
+          "groupId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
+            "x-trim": true
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "serverType": {
+            "type": "string",
+            "const": "memcached"
+          },
+          "username": {
+            "type": "string",
+            "const": ""
+          },
+          "database": {
+            "type": "number",
+            "const": 0
+          },
+          "tls": {
+            "type": "boolean",
+            "const": false
+          },
+          "caFile": {
+            "type": "null"
+          },
+          "tlsInsecure": {
+            "type": "boolean",
+            "const": false
+          },
+          "secret": {
             "type": "object",
             "properties": {
               "action": {
@@ -268,41 +977,148 @@
             ],
             "additionalProperties": false
           },
-          {
+          "clusterName": {
+            "type": "string",
+            "const": ""
+          }
+        },
+        "required": [
+          "name",
+          "groupId",
+          "color",
+          "host",
+          "port",
+          "readOnly",
+          "id",
+          "serverType",
+          "username",
+          "database",
+          "tls",
+          "caFile",
+          "tlsInsecure",
+          "secret",
+          "clusterName"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "x-trim": true
+          },
+          "groupId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
+            "x-trim": true
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "serverType": {
+            "type": "string",
+            "const": "hazelcast"
+          },
+          "username": {
+            "type": "string",
+            "const": ""
+          },
+          "database": {
+            "type": "number",
+            "const": 0
+          },
+          "tls": {
+            "type": "boolean",
+            "const": false
+          },
+          "caFile": {
+            "type": "null"
+          },
+          "tlsInsecure": {
+            "type": "boolean",
+            "const": false
+          },
+          "secret": {
             "type": "object",
             "properties": {
               "action": {
                 "type": "string",
-                "const": "replace"
-              },
-              "password": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 4096
+                "enum": [
+                  "keep",
+                  "clear"
+                ]
               }
             },
             "required": [
-              "action",
-              "password"
+              "action"
             ],
             "additionalProperties": false
+          },
+          "clusterName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "x-trim": true
           }
-        ]
+        },
+        "required": [
+          "name",
+          "groupId",
+          "color",
+          "host",
+          "port",
+          "readOnly",
+          "id",
+          "serverType",
+          "username",
+          "database",
+          "tls",
+          "caFile",
+          "tlsInsecure",
+          "secret",
+          "clusterName"
+        ],
+        "additionalProperties": false
       }
-    },
-    "required": [
-      "id",
-      "name",
-      "groupId",
-      "color",
-      "host",
-      "port",
-      "username",
-      "tls",
-      "readOnly",
-      "secret"
-    ],
-    "additionalProperties": false
+    ]
   },
   "cacheg:conn:delete-profile": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -316,6 +1132,603 @@
     },
     "required": [
       "id"
+    ],
+    "additionalProperties": false
+  },
+  "cacheg:conn:connect": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "additionalProperties": false
+  },
+  "cacheg:conn:disconnect": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "additionalProperties": false
+  },
+  "cacheg:conn:test": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "anyOf": [
+      {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "x-trim": true
+          },
+          "groupId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
+            "x-trim": true
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "serverType": {
+            "type": "string",
+            "enum": [
+              "redis",
+              "valkey"
+            ]
+          },
+          "username": {
+            "type": "string",
+            "maxLength": 255,
+            "x-trim": true
+          },
+          "database": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "clusterName": {
+            "type": "string",
+            "const": ""
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "keep",
+                      "clear"
+                    ]
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "replace"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "action",
+                  "password"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "tls": {
+            "type": "boolean",
+            "const": false
+          },
+          "caFile": {
+            "type": "null"
+          },
+          "tlsInsecure": {
+            "type": "boolean",
+            "const": false
+          }
+        },
+        "required": [
+          "name",
+          "groupId",
+          "color",
+          "host",
+          "port",
+          "readOnly",
+          "requestId",
+          "serverType",
+          "username",
+          "database",
+          "clusterName",
+          "secret",
+          "tls",
+          "caFile",
+          "tlsInsecure"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "x-trim": true
+          },
+          "groupId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
+            "x-trim": true
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "serverType": {
+            "type": "string",
+            "enum": [
+              "redis",
+              "valkey"
+            ]
+          },
+          "username": {
+            "type": "string",
+            "maxLength": 255,
+            "x-trim": true
+          },
+          "database": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "clusterName": {
+            "type": "string",
+            "const": ""
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "keep",
+                      "clear"
+                    ]
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "replace"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "action",
+                  "password"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "tls": {
+            "type": "boolean",
+            "const": true
+          },
+          "caFile": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "x-trim": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tlsInsecure": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "groupId",
+          "color",
+          "host",
+          "port",
+          "readOnly",
+          "requestId",
+          "serverType",
+          "username",
+          "database",
+          "clusterName",
+          "secret",
+          "tls",
+          "caFile",
+          "tlsInsecure"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "x-trim": true
+          },
+          "groupId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
+            "x-trim": true
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "serverType": {
+            "type": "string",
+            "const": "memcached"
+          },
+          "username": {
+            "type": "string",
+            "const": ""
+          },
+          "database": {
+            "type": "number",
+            "const": 0
+          },
+          "tls": {
+            "type": "boolean",
+            "const": false
+          },
+          "caFile": {
+            "type": "null"
+          },
+          "tlsInsecure": {
+            "type": "boolean",
+            "const": false
+          },
+          "secret": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "keep",
+                  "clear"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          "clusterName": {
+            "type": "string",
+            "const": ""
+          }
+        },
+        "required": [
+          "name",
+          "groupId",
+          "color",
+          "host",
+          "port",
+          "readOnly",
+          "requestId",
+          "serverType",
+          "username",
+          "database",
+          "tls",
+          "caFile",
+          "tlsInsecure",
+          "secret",
+          "clusterName"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "x-trim": true
+          },
+          "groupId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:\\[\\]%-]+$",
+            "x-trim": true
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "serverType": {
+            "type": "string",
+            "const": "hazelcast"
+          },
+          "username": {
+            "type": "string",
+            "const": ""
+          },
+          "database": {
+            "type": "number",
+            "const": 0
+          },
+          "tls": {
+            "type": "boolean",
+            "const": false
+          },
+          "caFile": {
+            "type": "null"
+          },
+          "tlsInsecure": {
+            "type": "boolean",
+            "const": false
+          },
+          "secret": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "keep",
+                  "clear"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          "clusterName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "x-trim": true
+          }
+        },
+        "required": [
+          "name",
+          "groupId",
+          "color",
+          "host",
+          "port",
+          "readOnly",
+          "requestId",
+          "serverType",
+          "username",
+          "database",
+          "tls",
+          "caFile",
+          "tlsInsecure",
+          "secret",
+          "clusterName"
+        ],
+        "additionalProperties": false
+      }
+    ]
+  },
+  "cacheg:conn:cancel-test": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "requestId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "required": [
+      "requestId"
     ],
     "additionalProperties": false
   },
@@ -534,6 +1947,20 @@
             ],
             "additionalProperties": false
           },
+          "connections": {
+            "type": "object",
+            "properties": {
+              "idleSeconds": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 86400
+              }
+            },
+            "required": [
+              "idleSeconds"
+            ],
+            "additionalProperties": false
+          },
           "audit": {
             "type": "object",
             "properties": {
@@ -559,6 +1986,7 @@
           "theme",
           "editor",
           "toolbar",
+          "connections",
           "audit"
         ],
         "additionalProperties": false

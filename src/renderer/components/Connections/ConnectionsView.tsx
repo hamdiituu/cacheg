@@ -1,11 +1,12 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import type { ConnectionFields, ConnectionGroup, ConnectionProfile, ProfileInput } from '../../../shared/domain/index.js';
+import { DEFAULT_PORTS, SERVER_LABELS, SERVER_TYPES, supportsPassword, type ConnectionFields,
+  type ConnectionGroup, type ConnectionProfile, type ProfileInput, type ServerType } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
 import { confirmAction } from '../../confirm-action.js';
 import { useConnectionStore } from '../../stores/connections.js';
 import { ActionDialog } from '../Common/ActionDialog.js';
 import { Icon } from '../Common/Icon.js';
-import { profileAddress, profileFields, profileInput } from './connection-draft.js';
+import { profileEndpoint, profileFields, profileInput, switchServerType } from './connection-draft.js';
 
 export function ConnectionsView({ target, onRequest, onSelect }: {
   target: { id: string | null; creating: boolean; revision: number };
@@ -115,15 +116,19 @@ export function ConnectionsView({ target, onRequest, onSelect }: {
   );
 
   function renderProfile(profile: ConnectionProfile) {
+    const status = store.states[profile.id]?.status ?? 'disconnected';
     return (
       <button type="button" className="row-button connection-row" aria-current={profile.id === selected?.id || undefined}
-        aria-label={profile.name} key={profile.id} onClick={() => { if (profile.id !== selected?.id) onRequest(profile.id); }}>
+        aria-label={profile.name} aria-description={status} key={profile.id} onClick={() => { if (profile.id !== selected?.id) onRequest(profile.id); }}>
         <span className="profile-row">
           <Icon name="connection" />
           <span className="profile-dot" style={{ borderColor: profile.color ?? undefined }} />
           <strong>{profile.name}</strong>
         </span>
-        <span className="profile-address">{profileAddress(profile)}</span>
+        <span className="profile-address">
+          <span className="profile-endpoint">{profileEndpoint(profile)}</span>
+          <span className="profile-status">· {status}</span>
+        </span>
       </button>
     );
   }
@@ -138,11 +143,17 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
   const [fields, setFields] = useState(() => profileFields(profile));
   const [clear, setClear] = useState(false);
   const [passwordEntered, setPasswordEntered] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'save' | 'test' | 'other' | null>(null);
+  const [testId, setTestId] = useState<string>();
   const [notice, setNotice] = useState<{ error: boolean; text: string }>();
   const password = useRef<HTMLInputElement>(null);
   const groupFieldId = useId();
   const baseline = useRef(profileFields(profile));
+  const portEdited = useRef(fields.port !== DEFAULT_PORTS[fields.serverType]);
+  const live = useConnectionStore((store) => profile ? store.states[profile.id] : undefined);
+  const { testDraft, cancelTest, connect, disconnect } = useConnectionStore.getState();
+  const credentials = supportsPassword(fields.serverType);
+  const active = live?.status === 'connected' || live?.status === 'connecting';
   const groupId = groups.some((group) => group.id === fields.groupId) ? fields.groupId : null;
   const originalGroupId = groups.some((group) => group.id === baseline.current.groupId) ? baseline.current.groupId : null;
   const dirty = clear || passwordEntered || JSON.stringify({ ...fields, groupId }) !== JSON.stringify({ ...baseline.current, groupId: originalGroupId });
@@ -150,10 +161,13 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
     const latest = profileFields(profile);
     if (JSON.stringify(latest) === JSON.stringify(baseline.current)) return;
     baseline.current = latest;
-    if (!dirty) setFields(latest);
+    if (!dirty) {
+      setFields(latest);
+      portEdited.current = latest.port !== DEFAULT_PORTS[latest.serverType];
+    }
   }, [profile, dirty]);
   useLayoutEffect(() => {
-    useConnectionStore.setState({ draftDirty: dirty, draftBusy: busy });
+    useConnectionStore.setState({ draftDirty: dirty, draftBusy: busy !== null });
     return () => useConnectionStore.setState({ draftDirty: false, draftBusy: false });
   }, [dirty, busy]);
   const set = <K extends keyof ConnectionFields>(key: K, value: ConnectionFields[K]) => {
@@ -162,15 +176,43 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
   };
   const reset = (values: ConnectionFields) => {
     setFields(values);
+    portEdited.current = values.port !== DEFAULT_PORTS[values.serverType];
     setClear(false);
     setPasswordEntered(false);
     if (password.current) password.current.value = '';
   };
-  const run = async (operation: () => Promise<void>) => {
+  const run = async (operation: () => Promise<void>, kind: NonNullable<typeof busy> = 'other') => {
     setNotice(undefined);
-    setBusy(true);
-    try { await operation(); } catch (caught) { setNotice({ error: true, text: errorMessage(caught) }); }
-    finally { setBusy(false); }
+    setBusy(kind);
+    try { await operation(); } catch (caught) {
+      const ms = caught && typeof caught === 'object' && 'durationMs' in caught ? caught.durationMs : undefined;
+      setNotice({ error: true, text: errorMessage(caught) + (typeof ms === 'number' ? ` (${ms} ms)` : '') });
+    } finally { setBusy(null); }
+  };
+  const runTest = () => void run(async () => {
+    const requestId = crypto.randomUUID();
+    setTestId(requestId);
+    try {
+      const draft = profileInput({ ...fields, name: fields.name.trim() || 'Connection test', groupId }, password.current?.value ?? '', clear);
+      const server = await testDraft(draft, requestId, profile?.id);
+      setNotice({
+        error: false,
+        text: `Test succeeded in ${server.durationMs} ms. ${SERVER_LABELS[server.serverType]}${server.version ? ` ${server.version}` : ''} answered.`,
+      });
+    } finally { setTestId(undefined); }
+  }, 'test');
+  const toggleConnection = async () => {
+    if (!profile) return;
+    setNotice(undefined);
+    try {
+      if (active) await disconnect(profile.id);
+      else await connect(profile.id);
+    } catch (caught) {
+      if (caught && typeof caught === 'object' && 'category' in caught && caught.category === 'Cancelled') return;
+      if (useConnectionStore.getState().states[profile.id]?.status !== 'error') {
+        setNotice({ error: true, text: errorMessage(caught) });
+      }
+    }
   };
   return (
     <form className="connection-form" onSubmit={(event) => {
@@ -180,17 +222,17 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
         baseline.current = profileFields(saved);
         reset(baseline.current);
         setNotice({ error: false, text: 'Connection profile saved.' });
-      });
+      }, 'save');
     }}>
       <header className="connection-form-header">
         <div>
           <h2>{profile ? 'Edit Profile' : 'New Profile'}</h2>
           {profile && <p>{profile.name}</p>}
         </div>
-        {onDelete && <button className="btn btn-quiet connection-delete" type="button" disabled={busy}
+        {onDelete && <button className="btn btn-quiet connection-delete" type="button" disabled={busy !== null}
           onClick={() => void run(onDelete)}>Delete Profile</button>}
       </header>
-      <fieldset className="profile-fieldset" disabled={busy}>
+      <fieldset className="profile-fieldset" disabled={busy !== null}>
         <legend>General</legend>
         <div className="form-grid">
           <label className="form-field">Name
@@ -203,12 +245,33 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
               {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
             </select>
           </div>
-          <label className="form-field">Host
+          <label className="form-field">Server type
+            <select className="form-input" value={fields.serverType} onChange={(event) => {
+              const type = event.target.value as ServerType;
+              setFields((previous) => switchServerType(previous, type, portEdited.current));
+              if (!supportsPassword(type)) {
+                if (password.current) password.current.value = '';
+                setPasswordEntered(false);
+                setClear(false);
+              }
+              setNotice(undefined);
+            }}>
+              {SERVER_TYPES.map((type) => <option key={type} value={type}>{SERVER_LABELS[type]}</option>)}
+            </select>
+          </label>
+          <label className="form-field">{fields.serverType === 'hazelcast' ? 'Member host' : 'Host'}
             <input className="form-input" value={fields.host} required maxLength={253} spellCheck={false} onChange={(e) => set('host', e.target.value)} />
           </label>
           <label className="form-field">Port
-            <input className="form-input" type="number" value={fields.port || ''} min={1} max={65535} required onChange={(e) => set('port', e.target.valueAsNumber)} />
+            <input className="form-input" type="number" value={fields.port || ''} min={1} max={65535} required onChange={(e) => { portEdited.current = true; set('port', e.target.valueAsNumber); }} />
           </label>
+          {fields.serverType === 'hazelcast' && <label className="form-field">Cluster name
+            <input className="form-input" value={fields.clusterName} required maxLength={255} onChange={(e) => set('clusterName', e.target.value)} />
+          </label>}
+          {credentials && <label className="form-field">Database number
+            <input className="form-input" value={Number.isNaN(fields.database) ? '' : fields.database} type="number" min={0} max={2147483647} required
+              onChange={(e) => set('database', e.target.valueAsNumber)} />
+          </label>}
           <div className="actions">
             <label className="form-field">Colour
               <input className="form-input" type="color" value={fields.color ?? '#6553cb'} onChange={(e) => set('color', e.target.value)} />
@@ -218,7 +281,7 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
           <label className="profile-check"><input type="checkbox" checked={fields.readOnly} onChange={(e) => set('readOnly', e.target.checked)} /> Read-only</label>
         </div>
       </fieldset>
-      <fieldset className="profile-fieldset" disabled={busy}>
+      {credentials && <fieldset className="profile-fieldset" disabled={busy !== null}>
         <legend>Security</legend>
         <div className="form-grid">
           <label className="form-field">Username
@@ -230,6 +293,14 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
               placeholder={profile?.hasSecret ? 'Password stored' : undefined} disabled={clear} />
           </label>
           <label className="profile-check"><input type="checkbox" checked={fields.tls} onChange={(e) => set('tls', e.target.checked)} /> TLS</label>
+          {fields.tls && <>
+            <label className="form-field">CA file path (optional)
+              <input className="form-input" value={fields.caFile ?? ''} maxLength={4096} spellCheck={false}
+                onChange={(e) => set('caFile', e.target.value || null)} />
+            </label>
+            <label className="profile-check"><input type="checkbox" checked={fields.tlsInsecure}
+              onChange={(e) => set('tlsInsecure', e.target.checked)} /> Do not verify certificate (unsafe)</label>
+          </>}
           {profile?.hasSecret && <label className="profile-check"><input type="checkbox" checked={clear}
             onChange={(e) => {
               if (e.target.checked && password.current) {
@@ -239,11 +310,25 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
               setClear(e.target.checked);
             }} /> Remove stored password</label>}
         </div>
-      </fieldset>
+      </fieldset>}
+      {profile && <section className="profile-fieldset" aria-label="Connection status">
+        {live?.status === 'connected' ? <div role="status">
+          <strong>Connected · {SERVER_LABELS[live.server.serverType]} {live.server.version ?? '(version unavailable)'}</strong>
+          <div>{live.server.address}{live.server.mode ? ` · ${live.server.mode}` : ''} · {live.server.durationMs} ms</div>
+          <div>Connected since {new Date(live.connectedAt).toLocaleString()}</div>
+        </div> : live?.status === 'error' ? <div role="alert" className="error-banner">
+          Error · {live.error.message} ({live.durationMs} ms)
+        </div> : <div role="status">{live?.status === 'connecting' ? 'Connecting…' : 'Disconnected'}</div>}
+        <button type="button" className="btn" disabled={!active && (dirty || busy !== null)} onClick={() => void toggleConnection()}>
+          {live?.status === 'connecting' ? 'Cancel Connection' : active ? 'Disconnect' : 'Connect'}
+        </button>
+      </section>}
       {notice && <div role={notice.error ? 'alert' : 'status'} className={notice.error ? 'error-banner' : 'profile-success'}>{notice.text}</div>}
       <footer className="connection-form-footer">
-        {dirty && <button type="button" className="btn" disabled={busy} onClick={() => { reset(profileFields(profile)); setNotice(undefined); }}>Discard Changes</button>}
-        <button className="btn btn-primary btn-large" disabled={busy} type="submit">{busy ? 'Saving…' : 'Save Profile'}</button>
+        {dirty && <button type="button" className="btn" disabled={busy !== null} onClick={() => { reset(profileFields(profile)); setNotice(undefined); }}>Discard Changes</button>}
+        {testId ? <button type="button" className="btn" onClick={() => void cancelTest(testId)}>Cancel Test</button>
+          : <button type="button" className="btn" disabled={busy !== null} onClick={runTest}>Test Connection</button>}
+        <button className="btn btn-primary btn-large" disabled={busy !== null} type="submit">{busy === 'save' ? 'Saving…' : 'Save Profile'}</button>
       </footer>
     </form>
   );

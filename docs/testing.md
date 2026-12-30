@@ -11,7 +11,7 @@ npm test
 
 The E2E suite runs the bundled frontend in Chromium against the Rust
 `desktop-ipc` example. It covers Welcome, tabs and splits, settings, themes,
-profiles and groups, saved notes, activity and updates.
+profiles and groups, live Redis connections, saved notes, activity and updates.
 
 ```sh
 export PLAYWRIGHT_BROWSERS_PATH="$PWD/.cache/playwright"
@@ -28,3 +28,22 @@ events, system dialogs, the OS vault and platform packaging separately.
 
 To use an installed Chromium browser, run `CACHEG_E2E_CHANNEL=chrome npm run test:e2e`.
 Without this setting, Playwright uses its bundled Chromium.
+
+## Installed-server tests
+
+Run `python3 scripts/test-servers.py` from the repository root. The runner
+checks listeners with `lsof` and starts its own fixtures on free IPv4 loopback
+ports. It stops the fixtures on exit, test failure or interruption. It skips
+each unavailable server and prints a summary. No server is downloaded.
+
+| Server | Fixture location |
+| --- | --- |
+| Redis | `redis-server` on PATH or `CACHEG_REDIS_SERVER` |
+| Valkey | `valkey-server` on PATH or `CACHEG_VALKEY_SERVER` |
+| Memcached | `memcached` on PATH or `CACHEG_MEMCACHED` |
+| Hazelcast | `src-tauri/.server/hazelcast-5.7.0.jar` or `CACHEG_HAZELCAST_JAR` |
+
+The runner uses `openssl` to generate temporary TLS test certificates and Java
+17 or newer for the Hazelcast fixture. The previous ignored
+`hazelcast-trial/.server/hazelcast-5.7.0.jar` location is recognized while
+moving local setups. Chromium E2E starts a loopback Redis process when available.

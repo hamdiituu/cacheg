@@ -52,19 +52,32 @@ async fn main() {
         restart: Box::new(|| ()),
         version: env!("CARGO_PKG_VERSION").into(),
     }));
-    let runtime = tokio::runtime::Handle::current();
+    let (input, mut requests) = tokio::sync::mpsc::channel(64);
     tokio::task::spawn_blocking(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-            let Ok(mut message) = serde_json::from_str::<Value>(&line) else { continue };
-            let ipc = ipc.clone();
-            runtime.block_on(async {
-                let payload = message["payload"].take();
-                let channel = message["channel"].as_str().unwrap_or_default();
-                let result = ipc.call(channel, payload).await;
-                send(json!({ "id": message["id"], "result": result }));
-            });
+            if let Ok(message) = serde_json::from_str::<Value>(&line)
+                && input.blocking_send(message).is_err()
+            {
+                break;
+            }
         }
-    })
-    .await
-    .unwrap();
+    });
+    let mut active = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(_) = active.join_next(), if !active.is_empty() => {}
+            message = requests.recv() => {
+                let Some(mut message) = message else { break };
+                let ipc = ipc.clone();
+                active.spawn(async move {
+                    let payload = message["payload"].take();
+                    let channel = message["channel"].as_str().unwrap_or_default();
+                    let result = ipc.call(channel, payload).await;
+                    send(json!({ "id": message["id"], "result": result }));
+                });
+            }
+        }
+    }
+    ipc.close_connections();
+    while active.join_next().await.is_some() {}
 }

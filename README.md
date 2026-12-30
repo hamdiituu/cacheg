@@ -1,8 +1,9 @@
 # CacheG
 
-CacheG 0.1.0 is the desktop foundation for a Redis and Valkey client. This release
-manages local connection profiles, plain-text notes, folders, settings and
-activity. It does not open server connections.
+CacheG 0.1.0 is a desktop connection workspace for Redis, Valkey, Memcached
+and Hazelcast. Test, connect and disconnect profiles from Connections. A live
+profile shows the answering server, version, address and connection time.
+The workspace also stores plain-text notes, folders, settings and activity.
 
 The workspace supports pinned tabs, horizontal splits, light/dark/system themes,
 and a command palette. Tabs can show Welcome, Connections, Settings, Activity Log,

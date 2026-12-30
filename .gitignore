@@ -7,3 +7,5 @@ release-artifacts/
 *.log
 .DS_Store
 .cache/
+
+/hazelcast-trial/.server/

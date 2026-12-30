@@ -2,9 +2,11 @@ use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 
-use crate::error::{AppError, Result};
+use crate::error::{AppError, Category, Result};
 use crate::redaction::contains_known_secret_material;
+use crate::servers::ServerDetails;
 use crate::storage::{ConnectionFields, ConnectionGroup, ConnectionProfile, Database, SecretBlobChange};
+use crate::supervisor::{self, Supervisor};
 use crate::util::{new_id, now_ms};
 use crate::vault::SecretVault;
 
@@ -25,19 +27,24 @@ pub struct ProfileInput {
 
 pub struct Connections {
     db: Arc<Database>,
-    vault: SecretVault,
+    vault: Arc<SecretVault>,
+    pub supervisor: Arc<Supervisor>,
     mutations: Mutex<()>,
 }
 
 impl Connections {
-    pub fn new(db: Arc<Database>, vault: SecretVault) -> Self {
-        Self { db, vault, mutations: Mutex::new(()) }
+    pub fn new(db: Arc<Database>, vault: SecretVault, supervisor: Arc<Supervisor>) -> Self {
+        Self { db, vault: Arc::new(vault), supervisor, mutations: Mutex::new(()) }
     }
 
     pub fn save_profile(&self, id: Option<&str>, input: ProfileInput) -> Result<ConnectionProfile> {
         let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
         let ProfileInput { fields, secret } = input;
-        if [&fields.name, &fields.username].into_iter().any(|value| contains_known_secret_material(value)) {
+        fields.validate()?;
+        if [&fields.name, &fields.username, &fields.cluster_name]
+            .into_iter()
+            .any(|value| contains_known_secret_material(value))
+        {
             return Err(AppError::validation("Use the password field to store credentials."));
         }
         let existing = id
@@ -46,7 +53,9 @@ impl Connections {
         let now = now_ms();
         let id = id.map_or_else(new_id, str::to_owned);
         let key = format!("profile:{id}");
+        let change_secret = !matches!(secret, PasswordChange::Keep);
         let (change, has_secret) = match secret {
+            _ if !fields.server_type.supports_password() => (SecretBlobChange::Clear, false),
             PasswordChange::Keep => {
                 (SecretBlobChange::Keep, existing.as_ref().is_some_and(|profile| profile.has_secret))
             }
@@ -55,6 +64,9 @@ impl Connections {
                 (SecretBlobChange::Replace(self.vault.seal(&key, &password)?), true)
             }
         };
+        let reset_connection = existing.as_ref().is_some_and(|profile| {
+            !profile.fields.same_endpoint(&fields) || (change_secret && (profile.has_secret || has_secret))
+        });
         let profile = ConnectionProfile {
             id,
             fields,
@@ -63,12 +75,43 @@ impl Connections {
             updated_at: now,
         };
         self.db.save_profile(&profile, change)?;
+        if reset_connection {
+            self.supervisor.disconnect(&profile.id);
+        }
         Ok(profile)
     }
 
     pub fn delete_profile(&self, id: &str) -> Result<()> {
         let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
-        self.db.remove_profile(id)
+        self.db.remove_profile(id)?;
+        self.supervisor.disconnect(id);
+        Ok(())
+    }
+
+    pub async fn connect(&self, id: &str) -> Result<ServerDetails> {
+        let attempt = {
+            let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+            let profile = self.db.profile(id)?.ok_or_else(|| AppError::not_found("Connection profile not found."))?;
+            let key = profile.has_secret.then(|| format!("profile:{id}"));
+            self.supervisor.connect(id, profile.fields, read_password(self.vault.clone(), key))?
+        };
+        supervisor::wait(attempt).await
+    }
+
+    pub async fn test(&self, id: Option<&str>, request_id: &str, input: ProfileInput) -> Result<ServerDetails> {
+        let ProfileInput { fields, secret } = input;
+        fields.validate()?;
+        let key = match (fields.server_type.supports_password(), &secret, id) {
+            (true, PasswordChange::Keep, Some(id)) => Some(format!("profile:{id}")),
+            _ => None,
+        };
+        let credential = async {
+            match secret {
+                PasswordChange::Replace { password } if fields.server_type.supports_password() => Ok(Some(password)),
+                _ => read_password(self.vault.clone(), key).await,
+            }
+        };
+        self.supervisor.test(request_id, fields.clone(), credential).await
     }
 
     pub fn create_group(&self, name: &str) -> Result<ConnectionGroup> {
@@ -103,5 +146,25 @@ impl Connections {
     pub fn delete_group(&self, id: &str) -> Result<()> {
         let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
         self.db.remove_group(id)
+    }
+}
+
+async fn read_password(vault: Arc<SecretVault>, key: Option<String>) -> Result<Option<String>> {
+    let Some(key) = key else { return Ok(None) };
+    let unavailable = || {
+        AppError::new(
+            Category::SecureStorageFailure,
+            "The stored password could not be read. Enter it again in the connection profile.",
+        )
+    };
+    tokio::task::spawn_blocking(move || vault.get(&key)).await.map_err(|_| unavailable())?.map_err(|_| unavailable())
+}
+
+/// Gate for mutations against a remote server. Pass the current saved profile before dispatching a write.
+pub fn writable(profile: &ConnectionProfile) -> Result<()> {
+    if profile.fields.read_only {
+        Err(AppError::new(Category::ReadOnly, "This connection is read-only."))
+    } else {
+        Ok(())
     }
 }

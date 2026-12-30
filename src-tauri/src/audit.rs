@@ -137,6 +137,18 @@ impl AuditService {
         result
     }
 
+    pub async fn run_async<T>(&self, context: AuditContext, operation: impl Future<Output = Result<T>>) -> Result<T> {
+        let started_at = now_ms();
+        let id = self.begin(&context);
+        let result = operation.await;
+        let update = match &result {
+            Ok(_) => FinishAudit { status: "success", ..Default::default() },
+            Err(error) => failure(error),
+        };
+        self.finish(id.as_deref(), started_at, update);
+        result
+    }
+
     pub fn summary(&self, filter: &Value, bucket: &str) -> Result<Value> {
         let mut summary = self.db.audit_summary(filter, bucket)?;
         summary["health"] = match &self.state().health_message {
@@ -192,7 +204,7 @@ impl AuditService {
 
 fn failure(error: &AppError) -> FinishAudit {
     FinishAudit {
-        status: "error",
+        status: if error.category == Category::Cancelled { "cancelled" } else { "error" },
         error_category: Some(category_name(error.category)),
         error_message: Some(error.message.clone()),
         ..Default::default()

@@ -1,0 +1,319 @@
+//! One task owns each live client. A watch channel shares the first result with
+//! concurrent callers. Removing a slot invalidates that task before it can publish again.
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::json;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
+
+use crate::audit::{AuditContext, AuditService};
+use crate::error::{AppError, Category, Result};
+use crate::ipc::Emit;
+use crate::servers::{self, CONNECT_TIMEOUT, PROBE_TIMEOUT, ServerDetails};
+use crate::storage::ConnectionFields;
+use crate::util::now_ms;
+
+const MAX_CONNECTIONS: usize = 10;
+const PROBE_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+enum State<'a> {
+    Disconnected,
+    Connecting,
+    Connected {
+        server: &'a ServerDetails,
+        #[serde(rename = "connectedAt")]
+        connected_at: i64,
+    },
+    Error {
+        error: &'a AppError,
+        #[serde(rename = "durationMs")]
+        duration_ms: u64,
+    },
+}
+
+type Outcome = Option<Result<ServerDetails>>;
+type Attempt = watch::Receiver<Outcome>;
+type Cancel = watch::Sender<()>;
+
+struct Slot {
+    generation: u64,
+    _cancel: Cancel,
+    outcome: watch::Sender<Outcome>,
+    last_used: Instant,
+}
+
+#[derive(Default)]
+struct Slots {
+    closed: bool,
+    connections: HashMap<String, Slot>,
+    tests: HashMap<String, Cancel>,
+    transports: HashMap<String, Weak<AsyncMutex<()>>>,
+}
+
+pub struct Supervisor {
+    slots: Mutex<Slots>,
+    generation: AtomicU64,
+    idle_seconds: AtomicU64,
+    emit: Emit,
+    audit: Arc<AuditService>,
+    capacity: Semaphore,
+}
+
+impl Supervisor {
+    pub fn new(emit: Emit, audit: Arc<AuditService>, idle_seconds: u64) -> Arc<Self> {
+        Arc::new(Self {
+            slots: Mutex::default(),
+            generation: AtomicU64::new(0),
+            idle_seconds: AtomicU64::new(idle_seconds),
+            emit,
+            audit,
+            capacity: Semaphore::new(MAX_CONNECTIONS),
+        })
+    }
+
+    pub fn connect(
+        self: &Arc<Self>,
+        id: &str,
+        fields: ConnectionFields,
+        credential: impl Future<Output = Result<Option<String>>> + Send + 'static,
+    ) -> Result<Attempt> {
+        let mut slots = self.slots.lock().unwrap();
+        if slots.closed {
+            return Err(servers::cancelled());
+        }
+        if let Some(slot) = slots.connections.get_mut(id) {
+            slot.last_used = Instant::now();
+            return Ok(slot.outcome.subscribe());
+        }
+        if slots.connections.len() + slots.tests.len() >= MAX_CONNECTIONS {
+            let error = AppError::new(
+                Category::ConnectionLimit,
+                "The ten-connection limit is reached. Disconnect a profile or wait for a test to finish.",
+            );
+            self.emit(id, State::Error { error: &error, duration_ms: 0 });
+            return Err(error);
+        }
+        // A replacement waits for the previous task to drop its transport.
+        slots.transports.retain(|_, transport| transport.strong_count() != 0);
+        let transport = slots.transports.get(id).and_then(Weak::upgrade).unwrap_or_default();
+        slots.transports.insert(id.into(), Arc::downgrade(&transport));
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed);
+        let (cancel, mut cancelled) = watch::channel(());
+        let (outcome, attempt) = watch::channel(None);
+        slots.connections.insert(id.into(), Slot { generation, _cancel: cancel, outcome, last_used: Instant::now() });
+        self.emit(id, State::Connecting);
+
+        let supervisor = self.clone();
+        let id = id.to_owned();
+        tokio::spawn(async move {
+            // Cancellation drops the driver future or live client at any await point.
+            tokio::select! {
+                biased;
+                _ = cancelled.changed() => {},
+                _ = async {
+                    let _transport = transport.lock().await;
+                    let _permit = supervisor.capacity.acquire().await.expect("capacity semaphore stays open");
+                    supervisor.serve(&id, generation, fields, credential).await;
+                } => {},
+            }
+        });
+        Ok(attempt)
+    }
+
+    async fn serve(
+        &self,
+        id: &str,
+        generation: u64,
+        fields: ConnectionFields,
+        credential: impl Future<Output = Result<Option<String>>>,
+    ) {
+        let began = Instant::now();
+        let opened = tokio::time::timeout(CONNECT_TIMEOUT, async { servers::open(&fields, credential.await?).await })
+            .await
+            .unwrap_or_else(|_| Err(servers::timeout()));
+        let (mut client, mut details) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.fail(id, generation, error, servers::elapsed_ms(began));
+                return;
+            }
+        };
+        if !self.online(id, generation, &details) {
+            return;
+        }
+        loop {
+            tokio::time::sleep(PROBE_INTERVAL).await;
+            if self.close_if_idle(id, generation) {
+                return;
+            }
+            if tokio::time::timeout(PROBE_TIMEOUT, client.probe()).await.is_ok_and(|probe| probe.is_ok()) {
+                continue;
+            }
+            let dropped_at = Instant::now();
+            let recovered = matches!(client, servers::Client::Hazelcast(_))
+                && self.publish(id, generation, State::Connecting, None)
+                && client.recover(&mut details).await.is_ok();
+            if !recovered {
+                let error = servers::dropped();
+                if self.fail(id, generation, error.clone(), servers::elapsed_ms(dropped_at)) {
+                    self.audit.run(self.automatic(id, "Server connection dropped"), || Err::<(), _>(error)).ok();
+                }
+                return;
+            }
+            if !self.online(id, generation, &details) {
+                return;
+            }
+        }
+    }
+
+    fn online(&self, id: &str, generation: u64, details: &ServerDetails) -> bool {
+        self.publish(
+            id,
+            generation,
+            State::Connected { server: details, connected_at: now_ms() },
+            Some(Ok(details.clone())),
+        )
+    }
+
+    fn publish(&self, id: &str, generation: u64, state: State<'_>, outcome: Outcome) -> bool {
+        let mut slots = self.slots.lock().unwrap();
+        let Some(slot) = slots.connections.get_mut(id).filter(|slot| slot.generation == generation) else {
+            return false;
+        };
+        if matches!(state, State::Connected { .. }) {
+            slot.last_used = Instant::now();
+        }
+        self.emit(id, state);
+        slot.outcome.send_replace(outcome);
+        true
+    }
+
+    fn fail(&self, id: &str, generation: u64, mut error: AppError, duration_ms: u64) -> bool {
+        let mut slots = self.slots.lock().unwrap();
+        if slots.connections.get(id).is_none_or(|slot| slot.generation != generation) {
+            return false;
+        }
+        let slot = slots.connections.remove(id).unwrap();
+        error.duration_ms = Some(duration_ms);
+        self.emit(id, State::Error { error: &error, duration_ms });
+        slot.outcome.send_replace(Some(Err(error)));
+        true
+    }
+
+    fn automatic(&self, id: &str, summary: &str) -> AuditContext {
+        AuditContext {
+            connection_id: Some(id.into()),
+            origin: "system",
+            ..AuditContext::new("connection", "connection.disconnect", "connection", summary)
+        }
+    }
+
+    fn close_if_idle(&self, id: &str, generation: u64) -> bool {
+        let mut slots = self.slots.lock().unwrap();
+        let Some(slot) = slots.connections.get(id).filter(|slot| slot.generation == generation) else { return true };
+        let seconds = self.idle_seconds.load(Ordering::Relaxed);
+        if seconds != 0 && slot.last_used.elapsed() >= Duration::from_secs(seconds) {
+            slots.connections.remove(id);
+            self.emit(id, State::Disconnected);
+            drop(slots);
+            self.audit.run(self.automatic(id, "Close idle connection"), || Ok(())).ok();
+            return true;
+        }
+        false
+    }
+
+    pub fn disconnect(&self, id: &str) {
+        let mut slots = self.slots.lock().unwrap();
+        slots.connections.remove(id);
+        self.emit(id, State::Disconnected);
+    }
+
+    pub fn close_all(&self) {
+        let mut slots = self.slots.lock().unwrap();
+        slots.closed = true;
+        slots.tests.clear();
+        for (id, _) in slots.connections.drain() {
+            self.emit(&id, State::Disconnected);
+        }
+    }
+
+    pub fn set_idle_seconds(&self, seconds: u64) {
+        if self.idle_seconds.swap(seconds, Ordering::Relaxed) == seconds {
+            return;
+        }
+        for slot in self.slots.lock().unwrap().connections.values_mut() {
+            slot.last_used = Instant::now();
+        }
+    }
+
+    pub async fn test(
+        &self,
+        id: &str,
+        fields: ConnectionFields,
+        credential: impl Future<Output = Result<Option<String>>>,
+    ) -> Result<ServerDetails> {
+        let (cancel, mut cancelled) = watch::channel(());
+        {
+            let mut slots = self.slots.lock().unwrap();
+            if slots.closed {
+                return Err(servers::cancelled());
+            }
+            if slots.tests.contains_key(id) {
+                return Err(AppError::validation("A test with this request ID is already running."));
+            }
+            if slots.connections.len() + slots.tests.len() >= MAX_CONNECTIONS {
+                return Err(AppError::new(
+                    Category::ConnectionLimit,
+                    "The ten-connection limit is reached. Disconnect a profile or wait for a test to finish.",
+                ));
+            }
+            slots.tests.insert(id.into(), cancel);
+        }
+        struct Cleanup<'a>(&'a Supervisor, &'a str);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                self.0.slots.lock().unwrap().tests.remove(self.1);
+            }
+        }
+        let _cleanup = Cleanup(self, id);
+        let started = Instant::now();
+        let result = tokio::select! {
+            biased;
+            _ = cancelled.changed() => Err(servers::cancelled()),
+            tested = tokio::time::timeout(CONNECT_TIMEOUT, async {
+                let _permit = self.capacity.acquire().await.expect("capacity semaphore stays open");
+                let (_, details) = servers::open(&fields, credential.await?).await?;
+                Ok(details)
+            }) => tested.unwrap_or_else(|_| Err(servers::timeout())),
+        };
+        result.map_err(|mut error| {
+            error.duration_ms = Some(servers::elapsed_ms(started));
+            error
+        })
+    }
+
+    pub fn cancel_test(&self, id: &str) {
+        if let Some(test) = self.slots.lock().unwrap().tests.get(id) {
+            let _ = test.send(());
+        }
+    }
+
+    fn emit(&self, id: &str, state: State<'_>) {
+        (self.emit)("cacheg:event:connection-state", json!({ "id": id, "state": state }));
+    }
+}
+
+pub async fn wait(mut attempt: Attempt) -> Result<ServerDetails> {
+    loop {
+        if let Some(result) = attempt.borrow_and_update().as_ref() {
+            return result.clone();
+        }
+        attempt.changed().await.map_err(|_| servers::cancelled())?;
+    }
+}

@@ -34,6 +34,7 @@ export interface ApplicationSettings {
     wordWrap: boolean;
     minimap: boolean;
   };
+  connections: { idleSeconds: number };
   audit: { retentionDays: number; maxEntries: number };
   toolbar: { note: boolean; search: boolean };
 }
@@ -41,6 +42,7 @@ export interface ApplicationSettings {
 export const DEFAULT_SETTINGS: ApplicationSettings = {
   theme: 'dark',
   editor: { fontSize: 13, mouseWheelZoom: true, tabSize: 2, wordWrap: false, minimap: false },
+  connections: { idleSeconds: 300 },
   audit: { retentionDays: 90, maxEntries: 50_000 },
   toolbar: { note: true, search: true },
 };
@@ -53,7 +55,7 @@ export function normalizeApplicationSettings(input: unknown): ApplicationSetting
     typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? value : fallback
   );
   const flag = (value: unknown, fallback: boolean) => typeof value === 'boolean' ? value : fallback;
-  const { theme, editor, audit, toolbar } = object(input);
+  const { theme, editor, audit, toolbar, connections } = object(input);
   const e = object(editor);
   const a = object(audit);
   return {
@@ -66,6 +68,7 @@ export function normalizeApplicationSettings(input: unknown): ApplicationSetting
       minimap: flag(e.minimap, DEFAULT_SETTINGS.editor.minimap),
     },
     toolbar: { note: flag(object(toolbar).note, true), search: flag(object(toolbar).search, true) },
+    connections: { idleSeconds: integer(object(connections).idleSeconds, 0, 86_400, DEFAULT_SETTINGS.connections.idleSeconds) },
     audit: {
       retentionDays: integer(a.retentionDays, 1, 36_500, DEFAULT_SETTINGS.audit.retentionDays),
       maxEntries: integer(a.maxEntries, 100, 1_000_000, DEFAULT_SETTINGS.audit.maxEntries),

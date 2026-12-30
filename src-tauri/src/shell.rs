@@ -48,8 +48,13 @@ pub fn run(context: Context) {
                     let _ = window.close();
                 }
             }
-            RunEvent::Exit if app.state::<Restart>().0.load(Ordering::Relaxed) => {
-                tauri::process::restart(&app.env());
+            RunEvent::Exit => {
+                if let Some(ipc) = app.try_state::<Arc<Ipc>>() {
+                    ipc.close_connections();
+                }
+                if app.try_state::<Restart>().is_some_and(|state| state.0.load(Ordering::Relaxed)) {
+                    tauri::process::restart(&app.env());
+                }
             }
             _ => {}
         });
@@ -62,7 +67,26 @@ fn variable(name: &str) -> Option<String> {
 fn setup(app: &AppHandle) -> SetupResult<()> {
     let directory = app.path().config_dir()?.join("CacheG");
     std::fs::create_dir_all(&directory)?;
-    let db = Arc::new(Database::open(&directory.join("cacheg.db")).map_err(|error| error.message)?);
+    let db = match Database::open(&directory.join("cacheg.db")) {
+        Ok(db) => Arc::new(db),
+        Err(error) => {
+            let app = app.clone();
+            // Dispatch from a worker so the alert runs after the current readiness callback.
+            async_runtime::spawn(async move {
+                let closing = app.clone();
+                if app
+                    .run_on_main_thread(move || {
+                        show_database_error(&error.message);
+                        closing.exit(1);
+                    })
+                    .is_err()
+                {
+                    app.exit(1);
+                }
+            });
+            return Ok(());
+        }
+    };
 
     let address =
         variable("CACHEG_UPDATE_FEED_URL").or_else(|| option_env!("CACHEG_UPDATE_FEED_URL").map(str::to_owned));
@@ -95,6 +119,35 @@ fn setup(app: &AppHandle) -> SetupResult<()> {
     #[cfg(target_os = "macos")]
     install_menu(app)?;
     open_window(app, db)
+}
+
+#[cfg(target_os = "macos")]
+fn show_database_error(message: &str) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSAlertStyle, NSApplication};
+    use objc2_foundation::NSString;
+
+    let Some(main) = MainThreadMarker::new() else { return };
+    let alert = NSAlert::new(main);
+    alert.setAlertStyle(NSAlertStyle::Critical);
+    alert.setMessageText(&NSString::from_str("CacheG could not open its database"));
+    alert.setInformativeText(&NSString::from_str(message));
+    alert.addButtonWithTitle(&NSString::from_str("Quit"));
+    alert.layout();
+    // Put the alert in front even if Finder launched CacheG behind another app.
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(main).activateIgnoringOtherApps(true);
+    alert.window().orderFrontRegardless();
+    alert.runModal();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn show_database_error(message: &str) {
+    rfd::MessageDialog::new()
+        .set_title("CacheG could not open its database")
+        .set_description(message)
+        .set_level(MessageLevel::Error)
+        .show();
 }
 
 fn open_window(app: &AppHandle, db: Arc<Database>) -> SetupResult<()> {
@@ -130,6 +183,7 @@ fn open_window(app: &AppHandle, db: Arc<Database>) -> SetupResult<()> {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
             let window = closing.clone();
+            window.state::<Arc<Ipc>>().close_connections();
             if let Some(state) = window_state(&window) {
                 let _ = closing_db.set_setting(WINDOW_STATE, &state.to_string());
             }
@@ -249,6 +303,7 @@ fn show_window(window: WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 fn close_window(window: WebviewWindow) -> Result<(), String> {
     assert_own_page(&window)?;
+    window.state::<Arc<Ipc>>().close_connections();
     window.destroy().map_err(|error| error.to_string())
 }
 
