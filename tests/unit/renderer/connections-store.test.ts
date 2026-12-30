@@ -33,3 +33,21 @@ it('refreshes public profiles and groups after mutations', async () => {
   expect(updateGroup).toHaveBeenCalledWith({ id: 'g', name: 'Group', collapsed: false, sortOrder: 0 });
   expect(store().groups).toEqual([group]);
 });
+
+it('tracks connection events and forwards test credentials only to IPC', async () => {
+  const server = { serverType: 'redis' as const, address: 'localhost:6379', version: '8.4.0', mode: 'standalone', durationMs: 4 };
+  const test = vi.fn().mockResolvedValue(server);
+  vi.stubGlobal('window', { cacheg: { connections: { test } } });
+  store().applyState({ id: 'p', state: { status: 'connecting' } });
+  expect(store().states.p?.status).toBe('connecting');
+  store().applyState({ id: 'p', state: { status: 'connected', connectedAt: 12, server } });
+  expect(store().states.p).toMatchObject({ status: 'connected', server });
+  const input = { ...DEFAULT_PROFILE, secret: { action: 'replace' as const, password: 'distinctive-draft-value' } };
+  await expect(store().testDraft(input, 'request', 'p')).resolves.toEqual(server);
+  expect(test).toHaveBeenCalledWith(input, 'request', 'p');
+  expect(JSON.stringify(store())).not.toContain('distinctive-draft-value');
+  store().applyState({ id: 'p', state: { status: 'error', error: { category: 'Disconnected', message: 'Lost' }, durationMs: 4 } });
+  expect(store().states.p?.status).toBe('error');
+  store().applyState({ id: 'p', state: { status: 'disconnected' } });
+  expect(store().states.p).toBeUndefined();
+});

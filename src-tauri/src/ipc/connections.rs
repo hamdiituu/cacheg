@@ -6,7 +6,7 @@ use crate::error::{AppError, Result};
 use crate::settings::as_integer;
 
 impl Ipc {
-    pub(super) fn connection_request(&self, name: &str, payload: &Payload) -> Result<Value> {
+    pub(super) async fn connection_request(&self, name: &str, payload: &Payload) -> Result<Value> {
         let connections = &self.connections;
         let id = payload.text("id");
         let name_field = payload.text("name");
@@ -15,6 +15,41 @@ impl Ipc {
             ..AuditContext::new("connection", action, "connection", summary)
         };
         match name {
+            "connect" => {
+                self.audit
+                    .run_async(context("connection.connect", "Connect to server", Some(id.into())), async {
+                        connections.connect(id).await.map(|details| json!(details))
+                    })
+                    .await
+            }
+            "disconnect" => {
+                self.audit.run(context("connection.disconnect", "Disconnect from server", Some(id.into())), || {
+                    self.db.profile(id)?.ok_or_else(|| AppError::not_found("Connection profile not found."))?;
+                    connections.supervisor.disconnect(id);
+                    Ok(Value::Null)
+                })
+            }
+            "test" => {
+                self.audit
+                    .run_async(
+                        context(
+                            "connection.test",
+                            "Test server connection",
+                            payload.0["id"].as_str().map(str::to_owned),
+                        ),
+                        async {
+                            connections
+                                .test(payload.0["id"].as_str(), payload.text("requestId"), payload.parse()?)
+                                .await
+                                .map(|details| json!(details))
+                        },
+                    )
+                    .await
+            }
+            "cancel-test" => {
+                connections.supervisor.cancel_test(payload.text("requestId"));
+                Ok(Value::Null)
+            }
             "list-groups" => self.db.groups().map(|groups| json!(groups)),
             "list-profiles" => self.db.profiles().map(|profiles| json!(profiles)),
             "create-group" => self.audit.run(context("group.create", "Create connection group", None), || {

@@ -15,6 +15,7 @@ interface SettingsState {
   setEditorMouseWheelZoom: (enabled: boolean) => Promise<void>;
   setEditor: (settings: Partial<ApplicationSettings['editor']>) => Promise<void>;
   setToolbarActionVisible: (action: keyof ApplicationSettings['toolbar'], visible: boolean) => Promise<void>;
+  setIdleSeconds: (seconds: number) => Promise<void>;
   setAuditSettings: (audit: ApplicationSettings['audit']) => Promise<void>;
 }
 
@@ -104,6 +105,12 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     setToolbarActionVisible: async (action, visible) => {
       const previous = get().settings;
       await persist({ ...previous, toolbar: { ...previous.toolbar, [action]: visible } });
+    },
+
+    setIdleSeconds: async (idleSeconds) => {
+      const current = get().settings;
+      if (!Number.isInteger(idleSeconds) || idleSeconds < 0 || idleSeconds > 86_400 || idleSeconds === current.connections.idleSeconds) return;
+      await persist({ ...current, connections: { idleSeconds } });
     },
 
     setAuditSettings: async (audit) => {

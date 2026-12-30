@@ -1,4 +1,4 @@
-use crate::{Error, Result, wire::MAX_FRAME_PAYLOAD};
+use super::{Error, Result, wire::MAX_FRAME_PAYLOAD};
 
 const BOOLEAN: i32 = -4;
 const INTEGER: i32 = -7;
@@ -95,20 +95,12 @@ impl Data {
                 if size as usize != text.len() {
                     return Err(Error::Protocol("invalid serialized string length"));
                 }
-                let text = std::str::from_utf8(text)
-                    .map_err(|_| Error::Protocol("invalid serialized UTF-8"))?
-                    .to_owned();
-                if type_id == STRING {
-                    Value::String(text)
-                } else {
-                    Value::Json(text)
-                }
+                let text =
+                    std::str::from_utf8(text).map_err(|_| Error::Protocol("invalid serialized UTF-8"))?.to_owned();
+                if type_id == STRING { Value::String(text) } else { Value::Json(text) }
             }
             type_id => {
-                return Ok(Decoded::Opaque {
-                    type_id,
-                    bytes: &self.0,
-                });
+                return Ok(Decoded::Opaque { type_id, bytes: &self.0 });
             }
         };
         Ok(Decoded::Known(value))
@@ -132,19 +124,14 @@ impl Data {
 
 fn murmur3(payload: &[u8]) -> i32 {
     fn mix(word: u32) -> u32 {
-        word.wrapping_mul(0xcc9e_2d51)
-            .rotate_left(15)
-            .wrapping_mul(0x1b87_3593)
+        word.wrapping_mul(0xcc9e_2d51).rotate_left(15).wrapping_mul(0x1b87_3593)
     }
 
     let mut hash = 0x0100_0193u32;
     let (blocks, tail) = payload.as_chunks::<4>();
     for block in blocks {
         hash ^= mix(u32::from_le_bytes(*block));
-        hash = hash
-            .rotate_left(13)
-            .wrapping_mul(5)
-            .wrapping_add(0xe654_6b64);
+        hash = hash.rotate_left(13).wrapping_mul(5).wrapping_add(0xe654_6b64);
     }
     let mut word = [0; 4];
     word[..tail.len()].copy_from_slice(tail);
@@ -156,5 +143,5 @@ fn murmur3(payload: &[u8]) -> i32 {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/data.rs"]
+#[path = "tests/data.rs"]
 mod tests;

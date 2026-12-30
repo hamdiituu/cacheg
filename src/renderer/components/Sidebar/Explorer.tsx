@@ -11,7 +11,8 @@ import { CacheGBrand } from '../Brand/CacheGBrand.js';
 import { ActionDialog } from '../Common/ActionDialog.js';
 import { ContextMenu, type ContextMenuItem } from '../Common/ContextMenu.js';
 import { Chevron, Icon } from '../Common/Icon.js';
-import { profileAddress, profileFields } from '../Connections/connection-draft.js';
+import { SERVER_LABELS } from '../../../shared/domain/index.js';
+import { profileEndpoint, profileFields } from '../Connections/connection-draft.js';
 import { SavedTree } from './SavedTree.js';
 
 const SIDEBAR_MIN_WIDTH = 180;
@@ -206,7 +207,7 @@ export function Explorer({ onProfile, selectedProfile, updatesConfigured }: {
       <div key={profile.id}>
         <div className="explorer-tree-item" role="treeitem" aria-label={profile.name} aria-level={level}
           aria-expanded={expanded} aria-selected={selected} data-tree-node-key={key} data-tree-parent-key={parentKey}
-          title={profileAddress(profile)} tabIndex={0} draggable
+          title={profileEndpoint(profile)} tabIndex={0} draggable
           onClick={edit} onKeyDown={(event) => treeKeys(event, expanded, toggle, edit)}
           onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData(PROFILE_DRAG, profile.id); }}
           onDragEnd={() => setDropTarget(null)}
@@ -223,7 +224,7 @@ export function Explorer({ onProfile, selectedProfile, updatesConfigured }: {
             tabIndex={-1} onClick={(event) => { event.stopPropagation(); toggle(); }}><Chevron open={expanded} /></button>
           <Icon name="connection" />
           <span className="profile-dot" style={{ borderColor: profile.color ?? undefined, backgroundColor: selected ? profile.color ?? 'var(--color-accent-text)' : undefined }} />
-          <span className="tree-name">{profile.name}</span>
+          <span className="tree-name">{profile.name} <small>· {SERVER_LABELS[profile.serverType]}</small></span>
           <button type="button" className="sidebar-header-action tree-edit" aria-label={`Edit ${profile.name}`}
             onClick={(event) => { event.stopPropagation(); edit(); }}><Icon name="settings" /></button>
         </div>

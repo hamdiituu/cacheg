@@ -25,17 +25,9 @@ fn java_murmur_vectors_from_python_client() -> Result<()> {
 #[test]
 fn default_big_endian_serializer_vectors() -> Result<()> {
     for (value, type_id, payload) in [
-        (
-            Value::String("aé🦀".into()),
-            STRING,
-            &b"\0\0\0\x07a\xc3\xa9\xf0\x9f\xa6\x80"[..],
-        ),
+        (Value::String("aé🦀".into()), STRING, &b"\0\0\0\x07a\xc3\xa9\xf0\x9f\xa6\x80"[..]),
         (Value::I32(-2), INTEGER, b"\xff\xff\xff\xfe"),
-        (
-            Value::I64(0x1_0203_0405),
-            LONG,
-            b"\0\0\0\x01\x02\x03\x04\x05",
-        ),
+        (Value::I64(0x1_0203_0405), LONG, b"\0\0\0\x01\x02\x03\x04\x05"),
         (Value::Double(-12.5), DOUBLE, b"\xc0\x29\0\0\0\0\0\0"),
         (Value::Boolean(true), BOOLEAN, b"\x01"),
         (Value::Boolean(false), BOOLEAN, b"\0"),
@@ -46,10 +38,7 @@ fn default_big_endian_serializer_vectors() -> Result<()> {
         assert_eq!(value.encode()?.as_bytes(), expected);
         assert_eq!(Data::from_bytes(expected)?.decode()?, Decoded::Known(value));
     }
-    assert_eq!(
-        Value::Double(-0.0).encode()?.as_bytes()[8..],
-        (-0.0f64).to_be_bytes()
-    );
+    assert_eq!(Value::Double(-0.0).encode()?.as_bytes()[8..], (-0.0f64).to_be_bytes());
     Ok(())
 }
 
@@ -74,13 +63,7 @@ fn malformed_and_opaque_data() -> Result<()> {
         let original = [&12i32.to_be_bytes()[..], &id.to_be_bytes(), b"\xff\0\x0d"].concat();
         let data = Data::from_bytes(original.clone())?;
         assert_eq!(data.partition_hash(), 12);
-        assert_eq!(
-            data.decode()?,
-            Decoded::Opaque {
-                type_id: id,
-                bytes: &original
-            }
-        );
+        assert_eq!(data.decode()?, Decoded::Opaque { type_id: id, bytes: &original });
     }
     Ok(())
 }

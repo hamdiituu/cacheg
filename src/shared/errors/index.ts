@@ -1,12 +1,15 @@
 import { redactText } from '../redaction/index.js';
 
-export type ErrorCategory = 'Validation' | 'LocalPersistence' | 'SecureStorageFailure' | 'NotFound' | 'Unknown';
+export type ErrorCategory = 'Validation' | 'LocalPersistence' | 'SecureStorageFailure' | 'NotFound' | 'Unknown'
+  | 'Unreachable' | 'Timeout' | 'Authentication' | 'Tls' | 'WrongClusterName' | 'WrongServerKind'
+  | 'Cancelled' | 'ConnectionLimit' | 'Disconnected' | 'ReadOnly';
 
 export interface AppError {
   category: ErrorCategory;
   message: string;
   hint?: string;
   causeMessage?: string;
+  durationMs?: number;
 }
 
 export type IpcResult<T> = { ok: true; value: T } | { ok: false; error: AppError };

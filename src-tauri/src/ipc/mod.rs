@@ -13,6 +13,7 @@ use crate::audit::AuditService;
 use crate::connections::Connections;
 use crate::error::{AppError, Category, Result};
 use crate::storage::Database;
+use crate::supervisor::Supervisor;
 use crate::update::{Source, Updates};
 use crate::vault::SecretVault;
 
@@ -60,14 +61,21 @@ impl Ipc {
                 retention.prune_safely();
             }
         });
+        let idle = crate::settings::normalize_settings(&db.app_settings())["connections"]["idleSeconds"]
+            .as_u64()
+            .unwrap_or(300);
         Self {
-            connections: Connections::new(db.clone(), vault),
+            connections: Connections::new(db.clone(), vault, Supervisor::new(emit.clone(), audit.clone(), idle)),
             updates: Updates::new(update_source, &version, emit, restart),
             version,
             db,
             audit,
             prune,
         }
+    }
+
+    pub fn close_connections(&self) {
+        self.connections.supervisor.close_all();
     }
 
     pub async fn call(&self, channel: &str, mut payload: Value) -> Value {
@@ -80,7 +88,7 @@ impl Ipc {
             Some(Ok(())) => {
                 let payload = Payload(payload);
                 if let Some(name) = channel.strip_prefix("cacheg:conn:") {
-                    self.connection_request(name, &payload)
+                    self.connection_request(name, &payload).await
                 } else {
                     self.local_request(channel.trim_start_matches("cacheg:"), &payload).await
                 }
@@ -96,6 +104,7 @@ impl Ipc {
 impl Drop for Ipc {
     fn drop(&mut self) {
         self.prune.abort();
+        self.close_connections();
     }
 }
 
@@ -119,7 +128,8 @@ mod tests {
         });
         let mut draft = json!({
             "name": " Local ", "host": "::1", "port": 6379, "username": "operator",
-            "groupId": null, "color": null, "tls": true, "readOnly": true,
+            "groupId": null, "color": null, "tls": true, "readOnly": true, "serverType": "redis",
+            "database": 0, "caFile": null, "tlsInsecure": false, "clusterName": "",
             "secret": { "action": "replace", "password": "private-fake-value" },
         });
         let result = ipc.call("cacheg:conn:create-profile", draft.clone()).await;

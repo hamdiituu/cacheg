@@ -4,7 +4,8 @@
 `src-tauri/src/shell.rs` owns the window, native menu and confirmation dialogs.
 The shell saves window bounds and maximize state. On close it asks the interface
 to flush workspace and settings changes, with a timeout if the page stops
-responding.
+responding. The shell signals all connection tasks and pending tests to close
+when the window closes, including during a restart.
 
 The bundle identifier is `com.cacheg.desktop`. Development uses
 `http://localhost:5217` with a strict port. The packaged webview uses Tauri's

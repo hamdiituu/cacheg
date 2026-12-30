@@ -54,6 +54,7 @@ export default function App() {
     let mounted = true;
     const api = window.cacheg;
     const unlisten = api.events.onUpdateStatus(useUpdatesStore.getState().applyPayload);
+    const unlistenConnections = api.events.onConnectionState(useConnectionStore.getState().applyState);
     let prompted = false;
     const bootstrap = async () => {
       try {
@@ -90,7 +91,7 @@ export default function App() {
       }
     };
     void bootstrap();
-    return () => { mounted = false; unlisten(); };
+    return () => { mounted = false; unlisten(); unlistenConnections(); };
   }, []);
 
   useEffect(() => {

@@ -1,4 +1,4 @@
-//! Small synchronous-in-flight CP2 client on Tokio. See the crate README for limits.
+//! Small synchronous-in-flight CP2 client on Tokio. See docs/hazelcast.md for limits.
 
 mod data;
 mod wire;
@@ -11,18 +11,18 @@ use std::{
 
 use tokio::{
     io::AsyncWriteExt,
-    net::{TcpStream, ToSocketAddrs},
+    net::TcpStream,
     time::{sleep, timeout},
 };
 
 pub use data::{Data, Decoded, Value};
 use wire::{
-    BACKUP_EVENT, BEGIN, END, EVENT, EVENT_HEADER, Message, NULL, RESPONSE_HEADER, Reader, Request,
-    field, int, long,
+    BACKUP_EVENT, BEGIN, END, EVENT, EVENT_HEADER, Message, NULL, RESPONSE_HEADER, Reader, Request, field, int, long,
 };
 
 const AUTHENTICATE: i32 = 0x000100;
 const CLUSTER_VIEW: i32 = 0x000300;
+const MEMBERS_VIEW: i32 = 0x000302;
 const PARTITIONS_VIEW: i32 = 0x000303;
 const CREATE_PROXY: i32 = 0x000400;
 const DESTROY_PROXY: i32 = 0x000500;
@@ -48,11 +48,14 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
 pub enum Error {
     Io(io::Error),
+    Connect(io::Error),
     Timeout(&'static str),
     Protocol(&'static str),
     Limit(&'static str),
     InvalidInput(&'static str),
     Authentication(String),
+    WrongClusterName,
+    UnknownWriteOutcome,
     Disconnected,
     Server(Vec<ServerCause>),
 }
@@ -68,6 +71,7 @@ impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(err) => write!(out, "Hazelcast I/O: {err}"),
+            Self::Connect(err) => write!(out, "Hazelcast connect: {err}"),
             Self::Timeout(stage) => write!(out, "Hazelcast {stage} timed out"),
             Self::Protocol(reason) => write!(out, "Hazelcast protocol: {reason}"),
             Self::Limit(what) => write!(out, "Hazelcast limit exceeded: {what}"),
@@ -75,9 +79,9 @@ impl fmt::Display for Error {
             Self::Authentication(reason) => {
                 write!(out, "Hazelcast authentication failed: {reason}")
             }
-            Self::Disconnected => {
-                out.write_str("Hazelcast connection closed; reconnect before continuing")
-            }
+            Self::WrongClusterName => out.write_str("Hazelcast member rejected the cluster name"),
+            Self::UnknownWriteOutcome => out.write_str("The connection was lost before Hazelcast confirmed the write"),
+            Self::Disconnected => out.write_str("Hazelcast connection closed; reconnect before continuing"),
             Self::Server(causes) => {
                 out.write_str("Hazelcast server error")?;
                 for cause in causes {
@@ -95,7 +99,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(err) => Some(err),
+            Self::Io(err) | Self::Connect(err) => Some(err),
             _ => None,
         }
     }
@@ -124,6 +128,12 @@ struct Transport {
 
 pub struct Client {
     transport: Option<Transport>,
+    seed_address: String,
+    active_address: String,
+    cluster_name: String,
+    server_version: String,
+    member_version: Option<i32>,
+    members: Vec<String>,
     correlation: i64,
     view_listener: i64,
     deadline: Duration,
@@ -160,27 +170,30 @@ pub struct KeyPage {
 }
 
 impl Client {
-    pub async fn connect(address: impl ToSocketAddrs, cluster_name: &str) -> Result<Self> {
+    pub async fn connect(address: impl ToString, cluster_name: &str) -> Result<Self> {
         Self::connect_with_timeout(address, cluster_name, DEFAULT_TIMEOUT).await
     }
 
-    pub async fn connect_with_timeout(
-        address: impl ToSocketAddrs,
-        cluster_name: &str,
-        deadline: Duration,
-    ) -> Result<Self> {
+    pub async fn connect_with_timeout(address: impl ToString, cluster_name: &str, deadline: Duration) -> Result<Self> {
+        let address = address.to_string();
+        Self::open(&address, &address, cluster_name, deadline).await
+    }
+
+    async fn open(address: &str, seed_address: &str, cluster_name: &str, deadline: Duration) -> Result<Self> {
         let mut socket = timeout(deadline, TcpStream::connect(address))
             .await
-            .map_err(|_| Error::Timeout("connect"))??;
+            .map_err(|_| Error::Timeout("connect"))?
+            .map_err(Error::Connect)?;
         socket.set_nodelay(true)?;
-        timeout(deadline, socket.write_all(b"CP2"))
-            .await
-            .map_err(|_| Error::Timeout("preamble"))??;
+        timeout(deadline, socket.write_all(b"CP2")).await.map_err(|_| Error::Timeout("preamble"))??;
         let mut client = Self {
-            transport: Some(Transport {
-                socket,
-                reader: Reader::default(),
-            }),
+            transport: Some(Transport { socket, reader: Reader::default() }),
+            seed_address: seed_address.into(),
+            active_address: address.into(),
+            cluster_name: cluster_name.into(),
+            server_version: String::new(),
+            member_version: None,
+            members: Vec::new(),
             correlation: 0,
             view_listener: 0,
             deadline,
@@ -192,22 +205,21 @@ impl Client {
         };
         // Nullable UUID, serialization v1, unisocket routing, CP-direct disabled.
         let mut auth = vec![0; 20];
-        getrandom::fill(&mut auth[1..17]).map_err(|error| io::Error::other(error.to_string()))?;
+        auth[1..17].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
         auth[2] = (auth[2] & 0x0f) | 0x40;
         auth[16] = (auth[16] & 0x3f) | 0x80;
         auth[17] = 1;
         let mut response = client
-            .call(
+            .exchange(
                 AUTHENTICATE,
-                ANY_MEMBER,
-                auth,
+                &Request::new(AUTHENTICATE, ANY_MEMBER, auth),
                 &[
                     (0, cluster_name.as_bytes()),
                     (NULL, b""),
                     (NULL, b""),
                     (0, b"RUST"),
                     (0, env!("CARGO_PKG_VERSION").as_bytes()),
-                    (0, b"CacheG trial"),
+                    (0, b"CacheG"),
                     (BEGIN, b""),
                     (END, b""),
                 ],
@@ -216,35 +228,24 @@ impl Client {
         let fixed = &response.initial.bytes;
         match field::<1>(fixed, RESPONSE_HEADER)?[0] {
             0 => {}
-            1 => {
-                return Err(Error::Authentication(format!(
-                    "check the cluster name {cluster_name:?}; member rejected empty credentials"
-                )));
-            }
+            1 => return Err(Error::WrongClusterName),
             2 => {
-                return Err(Error::Authentication(
-                    "serialization version mismatch".into(),
-                ));
+                return Err(Error::Authentication("serialization version mismatch".into()));
             }
             3 => {
-                return Err(Error::Authentication(
-                    "client is not allowed in the cluster".into(),
-                ));
+                return Err(Error::Authentication("client is not allowed in the cluster".into()));
             }
             _ => return Err(Error::Protocol("unknown authentication status")),
         }
-        let member = uuid(&field::<17>(fixed, RESPONSE_HEADER + 1)?)?.ok_or(Error::Protocol(
-            "authentication response has no member UUID",
-        ))?;
+        let member = uuid(&field::<17>(fixed, RESPONSE_HEADER + 1)?)?
+            .ok_or(Error::Protocol("authentication response has no member UUID"))?;
         let count = int(fixed, RESPONSE_HEADER + 19)?;
         if !(1..=65_536).contains(&count) {
             return Err(Error::Protocol("invalid partition count"));
         }
         client.cluster = field(fixed, RESPONSE_HEADER + 23)?;
         if uuid(&client.cluster)?.is_none() {
-            return Err(Error::Protocol(
-                "authentication response has no cluster UUID",
-            ));
+            return Err(Error::Protocol("authentication response has no cluster UUID"));
         }
         client.member = member;
         client.partition_count = count;
@@ -255,10 +256,47 @@ impl Client {
             response.marker(BEGIN)?;
             response.skip_to_end()?;
         }
-        response.string()?; // Server version; later protocol revisions append fields.
+        client.server_version = response.string()?;
         client.view_listener = client.correlation + 1;
-        client.call(CLUSTER_VIEW, ANY_MEMBER, vec![], &[]).await?;
+        client.exchange(CLUSTER_VIEW, &Request::new(CLUSTER_VIEW, ANY_MEMBER, vec![]), &[]).await?;
         Ok(client)
+    }
+
+    pub fn server_version(&self) -> &str {
+        &self.server_version
+    }
+
+    pub fn active_address(&self) -> &str {
+        &self.active_address
+    }
+
+    pub async fn reconnect(&mut self) -> Result<()> {
+        let mut candidates = self.members.clone();
+        candidates.retain(|address| address != &self.active_address && address != &self.seed_address);
+        candidates.insert(0, self.seed_address.clone());
+        if self.active_address != self.seed_address {
+            candidates.push(self.active_address.clone());
+        }
+        let mut last_error = Error::Disconnected;
+        for (index, delay) in [50, 150, 400, 800].into_iter().enumerate() {
+            sleep(Duration::from_millis(delay)).await;
+            let address = &candidates[index % candidates.len()];
+            let attempt =
+                timeout(self.deadline, Self::open(address, &self.seed_address, &self.cluster_name, self.deadline));
+            match attempt.await {
+                Ok(Ok(client)) => {
+                    *self = client;
+                    return Ok(());
+                }
+                Ok(Err(error)) => last_error = error,
+                Err(_) => last_error = Error::Timeout("reconnect"),
+            }
+        }
+        Err(last_error)
+    }
+
+    pub async fn probe(&mut self) -> Result<()> {
+        self.exchange(PING, &Request::new(PING, ANY_MEMBER, vec![]), &[]).await?.finish()
     }
 
     /// Call periodically while idle to keep the connection active and process events.
@@ -280,9 +318,7 @@ impl Client {
     }
 
     pub async fn list_maps(&mut self) -> Result<Vec<String>> {
-        let mut response = self
-            .call(DISTRIBUTED_OBJECTS, ANY_MEMBER, vec![], &[])
-            .await?;
+        let mut response = self.call(DISTRIBUTED_OBJECTS, ANY_MEMBER, vec![], &[]).await?;
         response.marker(BEGIN)?;
         let mut names = BTreeSet::new();
         while !response.peek(END) {
@@ -308,20 +344,11 @@ impl Client {
     }
 
     async fn proxy(&mut self, kind: i32, map: &str) -> Result<()> {
-        self.call(
-            kind,
-            ANY_MEMBER,
-            vec![],
-            &[(0, map.as_bytes()), (0, MAP_SERVICE)],
-        )
-        .await?
-        .finish()
+        self.call(kind, ANY_MEMBER, vec![], &[(0, map.as_bytes()), (0, MAP_SERVICE)]).await?.finish()
     }
 
     pub async fn get(&mut self, map: &str, key: &Data) -> Result<Option<Data>> {
-        let mut response = self
-            .map_call(MAP_GET, map, key, THREAD_ID.to_vec(), None)
-            .await?;
+        let mut response = self.map_call(MAP_GET, map, key, THREAD_ID.to_vec(), None).await?;
         let value = if response.peek(NULL) {
             response.marker(NULL)?;
             None
@@ -337,30 +364,22 @@ impl Client {
         let mut fixed = THREAD_ID.to_vec();
         fixed.extend(ttl_bytes(ttl)?);
         let value = value.encode()?;
-        self.map_call(MAP_SET, map, key, fixed, Some(&value))
-            .await?
-            .finish()
+        self.map_call(MAP_SET, map, key, fixed, Some(&value)).await?.finish()
     }
 
     pub async fn set_ttl(&mut self, map: &str, key: &Data, ttl: Duration) -> Result<bool> {
-        let response = self
-            .map_call(MAP_SET_TTL, map, key, ttl_bytes(ttl)?.to_vec(), None)
-            .await?;
+        let response = self.map_call(MAP_SET_TTL, map, key, ttl_bytes(ttl)?.to_vec(), None).await?;
         let updated = boolean(field::<1>(&response.initial.bytes, RESPONSE_HEADER)?[0])?;
         response.finish()?;
         Ok(updated)
     }
 
     pub async fn delete(&mut self, map: &str, key: &Data) -> Result<()> {
-        self.map_call(MAP_DELETE, map, key, THREAD_ID.to_vec(), None)
-            .await?
-            .finish()
+        self.map_call(MAP_DELETE, map, key, THREAD_ID.to_vec(), None).await?.finish()
     }
 
     pub async fn entry_view(&mut self, map: &str, key: &Data) -> Result<Option<EntryView>> {
-        let mut response = self
-            .map_call(MAP_ENTRY_VIEW, map, key, THREAD_ID.to_vec(), None)
-            .await?;
+        let mut response = self.map_call(MAP_ENTRY_VIEW, map, key, THREAD_ID.to_vec(), None).await?;
         if response.peek(NULL) {
             response.marker(NULL)?;
             response.finish()?;
@@ -379,28 +398,19 @@ impl Client {
                 expiration
             } else {
                 let last_update = long(&fixed, 48)?;
-                let ttl_base = if last_update > 0 {
-                    last_update
-                } else {
-                    long(&fixed, 8)?
-                };
+                let ttl_base = if last_update > 0 { last_update } else { long(&fixed, 8)? };
                 ttl_base.saturating_add(ttl)
             };
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(|_| Error::InvalidInput("system clock before Unix epoch"))?;
-            Some(Duration::from_millis(
-                (expires.max(0) as u64).saturating_sub(now.as_millis() as u64),
-            ))
+            Some(Duration::from_millis((expires.max(0) as u64).saturating_sub(now.as_millis() as u64)))
         };
         let _raw_key = Data::from_bytes(response.value()?)?;
         let value = Data::from_bytes(response.value()?)?;
         response.skip_to_end()?;
         response.finish()?;
-        Ok(Some(EntryView {
-            value,
-            remaining_ttl,
-        }))
+        Ok(Some(EntryView { value, remaining_ttl }))
     }
 
     pub fn key_cursor(&self, map: impl Into<String>) -> KeyCursor {
@@ -415,6 +425,9 @@ impl Client {
     }
 
     pub async fn keys_page(&mut self, cursor: &mut KeyCursor, limit: usize) -> Result<KeyPage> {
+        if self.transport.is_none() {
+            self.reconnect().await?;
+        }
         if cursor.cluster != self.cluster || cursor.partition_count != self.partition_count {
             return Err(Error::InvalidInput("cursor belongs to a different cluster"));
         }
@@ -441,14 +454,8 @@ impl Client {
             cursor.advance(response)?;
         }
         // The member can finish a whole hash bucket even if it exceeds the request.
-        let keys = cursor
-            .pending
-            .drain(..limit.min(cursor.pending.len()))
-            .collect();
-        Ok(KeyPage {
-            keys,
-            has_more: !cursor.pending.is_empty() || cursor.partition < self.partition_count,
-        })
+        let keys = cursor.pending.drain(..limit.min(cursor.pending.len())).collect();
+        Ok(KeyPage { keys, has_more: !cursor.pending.is_empty() || cursor.partition < self.partition_count })
     }
 
     async fn map_call(
@@ -463,21 +470,31 @@ impl Client {
         if let Some(value) = value {
             fields.push((0, value.as_bytes()));
         }
-        self.call(kind, self.partition_for(key), fixed, &fields)
-            .await
+        if self.transport.is_none() {
+            self.reconnect().await?;
+        }
+        self.call(kind, self.partition_for(key), fixed, &fields).await
     }
 
-    async fn call(
-        &mut self,
-        kind: i32,
-        partition: i32,
-        fixed: Vec<u8>,
-        fields: &[(u16, &[u8])],
-    ) -> Result<Message> {
+    async fn call(&mut self, kind: i32, partition: i32, fixed: Vec<u8>, fields: &[(u16, &[u8])]) -> Result<Message> {
+        if self.transport.is_none() {
+            self.reconnect().await?;
+        }
         let request = Request::new(kind, partition, fixed);
+        let write = matches!(kind, CREATE_PROXY | DESTROY_PROXY | MAP_DELETE | MAP_SET | MAP_SET_TTL);
+        let mut retried_read = false;
         let mut delays = [25, 50, 100].into_iter();
         loop {
             let result = self.exchange(kind, &request, fields).await;
+            if !write && !retried_read && self.transport.is_none() {
+                let cluster = self.cluster;
+                self.reconnect().await?;
+                if partition >= 0 && cluster != self.cluster {
+                    return Err(Error::Disconnected);
+                }
+                retried_read = true;
+                continue;
+            }
             if partition >= 0
                 && result.as_ref().is_err_and(|error| error.partition_moved())
                 && let Some(delay) = delays.next()
@@ -490,12 +507,7 @@ impl Client {
         }
     }
 
-    async fn exchange(
-        &mut self,
-        kind: i32,
-        request: &Request,
-        fields: &[(u16, &[u8])],
-    ) -> Result<Message> {
+    async fn exchange(&mut self, kind: i32, request: &Request, fields: &[(u16, &[u8])]) -> Result<Message> {
         self.correlation = self.correlation.wrapping_add(1);
         let encoded = request.encode(self.correlation, fields)?;
         // A timeout or cancellation can leave a partially transferred message.
@@ -505,9 +517,13 @@ impl Client {
             self.receive(kind, &mut transport).await
         })
         .await
-        .map_err(|_| Error::Timeout("request"))?;
+        .unwrap_or(Err(Error::Timeout("request")));
         if matches!(result, Ok(_) | Err(Error::Server(_))) {
             self.transport = Some(transport);
+            return result;
+        }
+        if matches!(kind, CREATE_PROXY | DESTROY_PROXY | MAP_DELETE | MAP_SET | MAP_SET_TTL) {
+            return Err(Error::UnknownWriteOutcome);
         }
         result
     }
@@ -522,8 +538,12 @@ impl Client {
                 continue;
             }
             if message.initial.flags & EVENT != 0 {
-                if correlation == self.view_listener && kind == PARTITIONS_VIEW {
-                    self.update_partitions(message)?;
+                if correlation == self.view_listener {
+                    match kind {
+                        PARTITIONS_VIEW => self.update_partitions(message)?,
+                        MEMBERS_VIEW => self.update_members(message)?,
+                        _ => {}
+                    }
                 }
                 continue;
             }
@@ -541,6 +561,40 @@ impl Client {
             }
             return Ok(message);
         }
+    }
+
+    fn update_members(&mut self, mut event: Message) -> Result<()> {
+        let version = int(&event.initial.bytes, EVENT_HEADER)?;
+        if self.member_version.is_some_and(|old| version <= old) {
+            return Ok(());
+        }
+        event.marker(BEGIN)?;
+        let mut members = Vec::new();
+        while !event.peek(END) {
+            if members.len() >= 1024 {
+                return Err(Error::Limit("cluster members"));
+            }
+            event.marker(BEGIN)?; // MemberInfo
+            event.value()?; // UUID and lite member flag
+            event.marker(BEGIN)?; // Address
+            let port = int(&event.value()?, 0)?;
+            let host = event.string()?;
+            event.skip_to_end()?; // Address
+            event.skip_to_end()?; // Remaining MemberInfo fields
+            if !(1..=65535).contains(&port)
+                || host.is_empty()
+                || host.len() > 253
+                || !host.bytes().all(|ch| ch.is_ascii_alphanumeric() || b"._:%-".contains(&ch))
+            {
+                return Err(Error::Protocol("invalid member address"));
+            }
+            members.push(if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") });
+        }
+        event.marker(END)?;
+        event.finish()?;
+        self.member_version = Some(version);
+        self.members = members;
+        Ok(())
     }
 
     fn update_partitions(&mut self, mut event: Message) -> Result<()> {
@@ -570,9 +624,7 @@ impl Client {
             }
             for partition in partitions.as_chunks::<4>().0 {
                 let id = int(partition, 0)? as usize;
-                let owner = owners
-                    .get_mut(id)
-                    .ok_or(Error::Protocol("invalid partition id"))?;
+                let owner = owners.get_mut(id).ok_or(Error::Protocol("invalid partition id"))?;
                 if owner.replace(member).is_some() {
                     return Err(Error::Protocol("duplicate partition owner"));
                 }
@@ -630,8 +682,7 @@ fn uuid(bytes: &[u8]) -> Result<Option<MemberId>> {
 
 fn ttl_bytes(ttl: Duration) -> Result<[u8; 8]> {
     let millis = ttl.as_millis() + u128::from(!ttl.subsec_nanos().is_multiple_of(1_000_000));
-    let millis =
-        i64::try_from(millis).map_err(|_| Error::InvalidInput("TTL exceeds i64 milliseconds"))?;
+    let millis = i64::try_from(millis).map_err(|_| Error::InvalidInput("TTL exceeds i64 milliseconds"))?;
     Ok(millis.to_le_bytes())
 }
 
@@ -657,11 +708,7 @@ fn server_error(mut message: Message) -> Result<Error> {
             Some(message.string()?)
         };
         message.skip_to_end()?; // Stack trace and optional future fields.
-        causes.push(ServerCause {
-            code,
-            class,
-            message: detail,
-        });
+        causes.push(ServerCause { code, class, message: detail });
     }
     message.marker(END)?;
     message.finish()?;
@@ -672,5 +719,5 @@ fn server_error(mut message: Message) -> Result<Error> {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/client.rs"]
+#[path = "tests/client.rs"]
 mod tests;

@@ -17,9 +17,7 @@ async fn reply(
         if index == fields.len() {
             flags |= 0x2000;
         }
-        socket
-            .write_all(&((bytes.len() as u32 + 6).to_le_bytes()))
-            .await?;
+        socket.write_all(&((bytes.len() as u32 + 6).to_le_bytes())).await?;
         socket.write_all(&flags.to_le_bytes()).await?;
         socket.write_all(bytes).await?;
     }
@@ -42,14 +40,7 @@ async fn handshake(socket: &mut TcpStream) -> Result<()> {
     fields[1..18].copy_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     fields[18] = 1;
     fields[19..23].copy_from_slice(&1i32.to_le_bytes());
-    reply(
-        socket,
-        AUTHENTICATE + 1,
-        correlation,
-        &fields,
-        &[(NULL, b""), (0, b"fixture")],
-    )
-    .await?;
+    reply(socket, AUTHENTICATE + 1, correlation, &fields, &[(NULL, b""), (0, b"fixture")]).await?;
     let correlation = command(socket, CLUSTER_VIEW, ANY_MEMBER).await?;
     reply(socket, CLUSTER_VIEW + 1, correlation, &[], &[]).await
 }
@@ -106,10 +97,7 @@ async fn retries_explicit_wrong_target_and_displays_other_errors() -> Result<()>
     let mut client = Client::connect(addr, "dev").await?;
     client.delete("map", &Value::I32(0).encode()?).await?;
     let error = client.ping().await.unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "Hazelcast server error: ExampleException (21)"
-    );
+    assert_eq!(error.to_string(), "Hazelcast server error: ExampleException (21)");
     server.await.unwrap()?;
     Ok(())
 }
@@ -128,11 +116,8 @@ async fn times_out_and_discards_an_incomplete_exchange() -> Result<()> {
     });
     let mut client = Client::connect(addr, "dev").await?;
     client.deadline = Duration::from_millis(50);
-    assert!(matches!(
-        client.ping().await,
-        Err(Error::Timeout("request"))
-    ));
-    assert!(matches!(client.ping().await, Err(Error::Disconnected)));
+    assert!(matches!(client.probe().await, Err(Error::Timeout("request"))));
+    assert!(matches!(client.probe().await, Err(Error::Disconnected)));
     server.await.unwrap()
 }
 
@@ -156,13 +141,7 @@ async fn pages_preserve_server_bucket_overflow() -> Result<()> {
             MAP_FETCH_KEYS + 1,
             correlation,
             &[],
-            &[
-                (0, &pointer),
-                (BEGIN, b""),
-                (0, sent[0].as_bytes()),
-                (0, sent[1].as_bytes()),
-                (END, b""),
-            ],
+            &[(0, &pointer), (BEGIN, b""), (0, sent[0].as_bytes()), (0, sent[1].as_bytes()), (END, b"")],
         )
         .await
     });

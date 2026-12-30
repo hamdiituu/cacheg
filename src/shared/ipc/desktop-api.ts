@@ -1,6 +1,6 @@
 import type {
   ApplicationSettings, AuditBucket, AuditChangedEvent, AuditFilter, AuditListPage, AuditSummary,
-  ConnectionGroup, ConnectionProfile, CreateSavedFolderInput, CreateSavedItemInput, DeleteSavedFolderResult,
+  ConnectionEvent, ConnectionGroup, ServerDetails, ConnectionProfile, CreateSavedFolderInput, CreateSavedItemInput, DeleteSavedFolderResult,
   PersistedWorkspace, ProfileInput, SavedFolder, SavedItem, SavedLibrarySnapshot, UpdateSavedFolderInput, UpdateSavedItemInput,
 } from '../domain/index.js';
 import type { UpdateCheckResult, UpdateStatusPayload } from './index.js';
@@ -24,6 +24,10 @@ export interface CacheGDesktopApi {
     createProfile(input: ProfileInput): Promise<ConnectionProfile>;
     updateProfile(id: string, input: ProfileInput): Promise<ConnectionProfile>;
     deleteProfile(id: string): Promise<void>;
+    connect(id: string): Promise<ServerDetails>;
+    disconnect(id: string): Promise<void>;
+    test(input: ProfileInput, requestId: string, id?: string): Promise<ServerDetails>;
+    cancelTest(requestId: string): Promise<void>;
   };
   workspace: { load(): Promise<PersistedWorkspace | null>; save(state: PersistedWorkspace): Promise<void> };
   settings: { load(): Promise<ApplicationSettings>; save(settings: ApplicationSettings): Promise<void> };
@@ -44,6 +48,7 @@ export interface CacheGDesktopApi {
   };
   updates: { check(): Promise<UpdateCheckResult>; install(): Promise<void>; dismiss(): Promise<void> };
   events: {
+    onConnectionState(callback: (event: ConnectionEvent) => void): () => void;
     onAuditChanged(callback: (event: AuditChangedEvent) => void): () => void;
     onUpdateStatus(callback: (event: UpdateStatusPayload) => void): () => void;
     onClosing(callback: () => void): () => void;

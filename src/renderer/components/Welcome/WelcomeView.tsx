@@ -6,7 +6,7 @@ import { LATEST_RELEASE } from '../../release-notes.js';
 import { theme } from '../../theme.js';
 import { SEARCH_SHORTCUT } from '../../keyboard-shortcut.js';
 import { useCommandPaletteStore } from '../../stores/command-palette.js';
-import { profileAddress } from '../Connections/connection-draft.js';
+import { profileEndpoint } from '../Connections/connection-draft.js';
 
 const c = theme.colors;
 const heading = { fontSize: 13, fontWeight: 600, margin: '0 0 8px', color: c.textMuted };
@@ -46,7 +46,7 @@ export function WelcomeView({ onProfile }: { onProfile(id: string | null, creati
                   <span className="profile-row">
                     <span className="profile-dot" style={{ borderColor: profile.color ?? undefined }} />
                     <strong>{profile.name}</strong>
-                    <span style={{ color: c.textMuted, fontFamily: 'var(--font-mono)', fontSize: 12 }}>{profileAddress(profile)}</span>
+                    <span style={{ color: c.textMuted, fontFamily: 'var(--font-mono)', fontSize: 12 }}>{profileEndpoint(profile)}</span>
                   </span>
                 </button>
               ))}

@@ -9,6 +9,16 @@ pub enum Category {
     SecureStorageFailure,
     NotFound,
     Unknown,
+    Unreachable,
+    Timeout,
+    Authentication,
+    Tls,
+    WrongClusterName,
+    WrongServerKind,
+    Cancelled,
+    ConnectionLimit,
+    Disconnected,
+    ReadOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -18,13 +28,15 @@ pub struct AppError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 pub type Result<T, E = AppError> = std::result::Result<T, E>;
 
 impl AppError {
     pub fn new(category: Category, message: impl Into<String>) -> Self {
-        Self { category, message: message.into(), cause_message: None }
+        Self { category, message: message.into(), cause_message: None, duration_ms: None }
     }
 
     pub fn validation(message: impl Into<String>) -> Self {

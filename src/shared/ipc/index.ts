@@ -1,25 +1,39 @@
 import { z } from 'zod';
-import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, TAB_KINDS } from '../domain/index.js';
+import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, SERVER_TYPES, TAB_KINDS } from '../domain/index.js';
 
 const empty = z.strictObject({});
 const id = z.string().min(1).max(120);
 const byId = z.strictObject({ id });
 const name = z.string().trim().min(1).max(120).meta({ 'x-trim': true });
 const text = z.string().max(1_048_576);
-const fields = {
+const commonFields = {
   name,
   groupId: id.nullable(),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable(),
   host: z.string().trim().min(1).max(253).regex(/^[a-zA-Z0-9._:\[\]%-]+$/).meta({ 'x-trim': true }),
   port: z.number().int().min(1).max(65535),
-  username: z.string().trim().max(255).meta({ 'x-trim': true }),
-  tls: z.boolean(),
   readOnly: z.boolean(),
+};
+const redisFields = {
+  username: z.string().trim().max(255).meta({ 'x-trim': true }),
+  database: z.number().int().min(0).max(2_147_483_647),
+  clusterName: z.literal(''),
   secret: z.union([
     z.strictObject({ action: z.enum(['keep', 'clear']) }),
     z.strictObject({ action: z.literal('replace'), password: z.string().min(1).max(4096) }),
   ]),
 };
+const disabledTls = { tls: z.literal(false), caFile: z.null(), tlsInsecure: z.literal(false) };
+const noAuth = { username: z.literal(''), database: z.literal(0), ...disabledTls,
+  secret: z.strictObject({ action: z.enum(['keep', 'clear']) }) };
+const profileSchema = <T extends Record<string, z.ZodType>>(extra: T) => z.union([
+  z.strictObject({ ...commonFields, ...extra, serverType: z.enum([SERVER_TYPES[0], SERVER_TYPES[1]]), ...redisFields, ...disabledTls }),
+  z.strictObject({ ...commonFields, ...extra, serverType: z.enum([SERVER_TYPES[0], SERVER_TYPES[1]]), ...redisFields,
+    tls: z.literal(true), caFile: z.string().trim().min(1).max(4096).meta({ 'x-trim': true }).nullable(), tlsInsecure: z.boolean() }),
+  z.strictObject({ ...commonFields, ...extra, serverType: z.literal('memcached'), ...noAuth, clusterName: z.literal('') }),
+  z.strictObject({ ...commonFields, ...extra, serverType: z.literal('hazelcast'), ...noAuth,
+    clusterName: z.string().trim().min(1).max(255).meta({ 'x-trim': true }) }),
+]);
 const groupFields = { name, collapsed: z.boolean(), sortOrder: z.number().int().min(0).max(1_000_000) };
 const folderFields = { name, connectionId: id.nullable(), parentId: id.nullable() };
 const itemFields = {
@@ -46,6 +60,7 @@ const settings = z.strictObject({
     minimap: z.boolean(),
   }),
   toolbar: z.strictObject({ note: z.boolean(), search: z.boolean() }),
+  connections: z.strictObject({ idleSeconds: z.number().int().min(0).max(86_400) }),
   audit: z.strictObject({
     retentionDays: z.number().int().min(1).max(36_500),
     maxEntries: z.number().int().min(100).max(1_000_000),
@@ -71,9 +86,13 @@ export const ipcSchemas = {
   'cacheg:conn:update-group': z.strictObject({ id, ...groupFields }),
   'cacheg:conn:delete-group': byId,
   'cacheg:conn:list-profiles': empty,
-  'cacheg:conn:create-profile': z.strictObject(fields),
-  'cacheg:conn:update-profile': z.strictObject({ id, ...fields }),
+  'cacheg:conn:create-profile': profileSchema({}),
+  'cacheg:conn:update-profile': profileSchema({ id }),
   'cacheg:conn:delete-profile': byId,
+  'cacheg:conn:connect': byId,
+  'cacheg:conn:disconnect': byId,
+  'cacheg:conn:test': profileSchema({ id: id.optional(), requestId: id }),
+  'cacheg:conn:cancel-test': z.strictObject({ requestId: id }),
   'cacheg:workspace:load': empty,
   'cacheg:workspace:save': z.strictObject({ state: workspace }),
   'cacheg:settings:load': empty,
@@ -98,6 +117,7 @@ export const ipcSchemas = {
 } as const;
 
 export const IpcEvents = {
+  connectionState: 'cacheg:event:connection-state',
   auditChanged: 'cacheg:event:audit-changed',
   updateStatus: 'cacheg:event:update-status',
   closing: 'cacheg:event:window-closing',

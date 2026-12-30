@@ -30,6 +30,11 @@ fn profile(id: &str, name: &str) -> ConnectionProfile {
             color: None,
             host: "localhost".into(),
             port: 6379,
+            server_type: ServerType::Redis,
+            ca_file: None,
+            tls_insecure: false,
+            database: 0,
+            cluster_name: String::new(),
             username: "operator".into(),
             tls: true,
             read_only: false,
@@ -178,4 +183,20 @@ fn moves_and_deletes_nested_folders() {
     assert_eq!(deleted["deletedFolderIds"].as_array().unwrap().len(), 2);
     assert_eq!(deleted["deletedItemIds"], json!([saved["id"]]));
     assert_eq!(db.saved_library().unwrap(), json!({"folders": [], "items": []}));
+}
+
+#[test]
+fn refuses_an_old_development_database_without_changing_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("cacheg.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.pragma_update(None, "application_id", migrations::APP_ID).unwrap();
+    db.pragma_update(None, "user_version", 1).unwrap();
+    db.execute_batch("CREATE TABLE connection_profiles (id TEXT); INSERT INTO connection_profiles VALUES ('keep-me');")
+        .unwrap();
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    let error = Database::open(&path).err().unwrap();
+    assert!(error.message.contains("predates server types"));
+    assert_eq!(std::fs::read(path).unwrap(), before);
 }

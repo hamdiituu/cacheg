@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
+use rfd::{AsyncMessageDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use serde_json::{Value, json};
 use tauri::utils::config::BundleType;
 use tauri::utils::platform::bundle_type;
@@ -48,8 +48,13 @@ pub fn run(context: Context) {
                     let _ = window.close();
                 }
             }
-            RunEvent::Exit if app.state::<Restart>().0.load(Ordering::Relaxed) => {
-                tauri::process::restart(&app.env());
+            RunEvent::Exit => {
+                if let Some(ipc) = app.try_state::<Arc<Ipc>>() {
+                    ipc.close_connections();
+                }
+                if app.state::<Restart>().0.load(Ordering::Relaxed) {
+                    tauri::process::restart(&app.env());
+                }
             }
             _ => {}
         });
@@ -62,7 +67,14 @@ fn variable(name: &str) -> Option<String> {
 fn setup(app: &AppHandle) -> SetupResult<()> {
     let directory = app.path().config_dir()?.join("CacheG");
     std::fs::create_dir_all(&directory)?;
-    let db = Arc::new(Database::open(&directory.join("cacheg.db")).map_err(|error| error.message)?);
+    let db = Arc::new(Database::open(&directory.join("cacheg.db")).map_err(|error| {
+        MessageDialog::new()
+            .set_title("CacheG could not open its database")
+            .set_description(&error.message)
+            .set_level(MessageLevel::Error)
+            .show();
+        error.message
+    })?);
 
     let address =
         variable("CACHEG_UPDATE_FEED_URL").or_else(|| option_env!("CACHEG_UPDATE_FEED_URL").map(str::to_owned));
@@ -130,6 +142,7 @@ fn open_window(app: &AppHandle, db: Arc<Database>) -> SetupResult<()> {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
             let window = closing.clone();
+            window.state::<Arc<Ipc>>().close_connections();
             if let Some(state) = window_state(&window) {
                 let _ = closing_db.set_setting(WINDOW_STATE, &state.to_string());
             }
@@ -249,6 +262,7 @@ fn show_window(window: WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 fn close_window(window: WebviewWindow) -> Result<(), String> {
     assert_own_page(&window)?;
+    window.state::<Arc<Ipc>>().close_connections();
     window.destroy().map_err(|error| error.to_string())
 }
 

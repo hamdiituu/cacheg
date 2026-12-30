@@ -1,11 +1,14 @@
 pub mod audit;
 pub mod connections;
 pub mod error;
+pub mod hazelcast;
 pub mod ipc;
 pub mod redaction;
+mod servers;
 pub mod settings;
 pub mod shell;
 pub mod storage;
+pub mod supervisor;
 pub mod update;
 pub mod util;
 pub mod vault;

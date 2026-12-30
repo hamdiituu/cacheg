@@ -5,11 +5,21 @@ or the dedicated development origin. Request schemas validate known fields.
 The webview CSP restricts scripts and connections to local application resources
 and Tauri IPC. Notes remain plain text.
 
-Profile reads return a password-presence flag. The explicit password write
-request is the only credential input. Rust encrypts the password with AES-256-GCM
+Profile reads return a password-presence flag. Explicit save and test requests
+can carry a typed password. A test uses the typed password for that attempt or
+loads the saved password if the draft keeps it. Rust encrypts saved passwords
+with AES-256-GCM
 and stores the vault key in the OS credential store as
 `com.cacheg.desktop.vault` / `cacheg-vault-key`. A vault write fails if the key
 cannot be loaded or stored. Tests substitute temporary or in-memory key stores.
 
-Redaction masks known credentials in errors and audit detail. The app rejects
+Rust returns fixed, categorized connection errors in place of raw driver
+errors. Connection logs and events contain operation results and public status
+metadata. Redis and Valkey TLS uses rustls with bundled WebPKI trust roots. A
+supplied PEM CA replaces those roots. The unsafe TLS choice disables certificate verification. Plain
+connections do not encrypt traffic. The backend's `connections::writable`
+gate checks the current saved read-only flag before a remote write can be added
+to the IPC surface.
+
+Redaction masks known credentials in other errors and audit detail. The app rejects
 saved notes with detected credentials and omits that text from workspace autosave.

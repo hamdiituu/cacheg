@@ -17,7 +17,7 @@ use crate::error::{AppError, Result};
 use crate::util::now_ms;
 
 pub use audit::FinishAudit;
-pub use profiles::{ConnectionFields, ConnectionGroup, ConnectionProfile, SecretBlobChange};
+pub use profiles::{ConnectionFields, ConnectionGroup, ConnectionProfile, SecretBlobChange, ServerType};
 
 /// Shorthand for tagging a SQLite failure with what was being attempted.
 trait Persist<T> {
@@ -36,16 +36,27 @@ pub struct Database {
 
 impl Database {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::try_open(path).persist("open database")
-    }
-
-    fn try_open(path: &Path) -> rusqlite::Result<Self> {
-        let mut connection = Connection::open(path)?;
-        connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        migrations::migrate_up(&mut connection)?;
-        connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.pragma_update(None, "synchronous", "NORMAL")?;
-        connection.pragma_update(None, "foreign_keys", "ON")?;
+        let mut connection = Connection::open(path).persist("open database")?;
+        connection.busy_timeout(std::time::Duration::from_secs(5)).persist("open database")?;
+        let old_profile_schema: bool = connection
+            .query_row(
+                "SELECT (SELECT application_id FROM pragma_application_id) = ?1
+                  AND (SELECT user_version FROM pragma_user_version) = 1
+                  AND NOT EXISTS (SELECT 1 FROM pragma_table_info('connection_profiles') WHERE name = 'server_type')",
+                [migrations::APP_ID],
+                |row| row.get(0),
+            )
+            .persist("inspect database schema")?;
+        if old_profile_schema {
+            return Err(AppError::new(
+                crate::error::Category::LocalPersistence,
+                "This CacheG development database predates server types. Close CacheG and remove cacheg.db and its SQLite sidecars after backing them up.",
+            ));
+        }
+        migrations::migrate_up(&mut connection).persist("open database")?;
+        connection.pragma_update(None, "journal_mode", "WAL").persist("open database")?;
+        connection.pragma_update(None, "synchronous", "NORMAL").persist("open database")?;
+        connection.pragma_update(None, "foreign_keys", "ON").persist("open database")?;
         Ok(Self { connection: Mutex::new(connection) })
     }
 

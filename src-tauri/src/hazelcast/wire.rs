@@ -3,7 +3,7 @@ use std::vec::IntoIter;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::{Error, Result};
+use super::{Error, Result};
 
 const HEADER: usize = 6;
 pub(crate) const MAX_FRAME_PAYLOAD: usize = 4 * 1024 * 1024 - HEADER;
@@ -50,11 +50,7 @@ pub(crate) struct Request {
 
 impl Request {
     pub(crate) fn new(kind: i32, partition: i32, fixed: Vec<u8>) -> Self {
-        Self {
-            kind,
-            partition,
-            fixed,
-        }
+        Self { kind, partition, fixed }
     }
 
     pub(crate) fn encode(&self, correlation: i64, fields: &[(u16, &[u8])]) -> Result<Vec<u8>> {
@@ -79,9 +75,7 @@ impl Request {
 }
 
 fn bounded_frame_size(length: usize) -> Result<usize> {
-    let size = length
-        .checked_sub(HEADER)
-        .ok_or(Error::Protocol("invalid frame length"))?;
+    let size = length.checked_sub(HEADER).ok_or(Error::Protocol("invalid frame length"))?;
     if size > MAX_FRAME_PAYLOAD {
         return Err(Error::Limit("frame size"));
     }
@@ -117,10 +111,7 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
-    pub(crate) async fn message(
-        &mut self,
-        input: &mut (impl AsyncRead + Unpin),
-    ) -> Result<Message> {
+    pub(crate) async fn message(&mut self, input: &mut (impl AsyncRead + Unpin)) -> Result<Message> {
         loop {
             let envelope = read_frame(input).await?;
             let flags = envelope.flags;
@@ -143,9 +134,7 @@ impl Reader {
                 }
                 Frames::default()
             } else {
-                self.pending
-                    .remove(&id)
-                    .ok_or(Error::Protocol("missing first fragment"))?
+                self.pending.remove(&id).ok_or(Error::Protocol("missing first fragment"))?
             };
             read_tail(input, &mut fragment, flags).await?;
             if flags & END_FRAGMENT != 0 {
@@ -156,11 +145,7 @@ impl Reader {
     }
 }
 
-async fn read_tail(
-    input: &mut (impl AsyncRead + Unpin),
-    frames: &mut Frames,
-    mut flags: u16,
-) -> Result<()> {
+async fn read_tail(input: &mut (impl AsyncRead + Unpin), frames: &mut Frames, mut flags: u16) -> Result<()> {
     while flags & FINAL == 0 {
         let frame = read_frame(input).await?;
         flags = frame.flags;
@@ -191,9 +176,7 @@ pub(crate) struct Message {
 impl Message {
     fn new(frames: Vec<Frame>) -> Result<Self> {
         let mut rest = frames.into_iter();
-        let initial = rest
-            .next()
-            .ok_or(Error::Protocol("missing initial frame"))?;
+        let initial = rest.next().ok_or(Error::Protocol("missing initial frame"))?;
         if initial.flags & STRUCTURE != 0 {
             return Err(Error::Protocol("invalid initial frame"));
         }
@@ -201,17 +184,11 @@ impl Message {
     }
 
     pub(crate) fn peek(&self, marker: u16) -> bool {
-        self.rest
-            .as_slice()
-            .first()
-            .is_some_and(|frame| frame.flags & STRUCTURE == marker)
+        self.rest.as_slice().first().is_some_and(|frame| frame.flags & STRUCTURE == marker)
     }
 
     fn take(&mut self, marker: u16) -> Result<Vec<u8>> {
-        let frame = self
-            .rest
-            .next()
-            .ok_or(Error::Protocol("missing field frame"))?;
+        let frame = self.rest.next().ok_or(Error::Protocol("missing field frame"))?;
         if frame.flags & STRUCTURE != marker {
             return Err(Error::Protocol("unexpected field frame"));
         }
@@ -260,5 +237,5 @@ impl Message {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/wire.rs"]
+#[path = "tests/wire.rs"]
 mod tests;

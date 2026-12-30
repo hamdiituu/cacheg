@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { ConnectionGroup, ConnectionProfile, ProfileInput } from '../../shared/domain/index.js';
+import type { ConnectionEvent, ConnectionGroup, ConnectionProfile, ConnectionState, ProfileInput, ServerDetails } from '../../shared/domain/index.js';
 import { errorMessage } from '../../shared/errors/index.js';
 import { confirmAction } from '../confirm-action.js';
 import { useSavedLibraryStore } from './saved.js';
@@ -9,6 +9,12 @@ interface ConnectionsState {
   profiles: ConnectionProfile[];
   loading: boolean;
   error: string | null;
+  states: Record<string, ConnectionState>;
+  applyState(event: ConnectionEvent): void;
+  connect(id: string): Promise<ServerDetails>;
+  disconnect(id: string): Promise<void>;
+  testDraft(input: ProfileInput, requestId: string, id?: string): Promise<ServerDetails>;
+  cancelTest(requestId: string): Promise<void>;
   draftDirty: boolean;
   draftBusy: boolean;
   load(): Promise<void>;
@@ -21,6 +27,17 @@ interface ConnectionsState {
 
 export const useConnectionStore = create<ConnectionsState>()((set, get) => ({
   groups: [], profiles: [], loading: false, error: null, draftDirty: false, draftBusy: false,
+  states: {},
+  applyState: ({ id, state }) => set(({ states }) => {
+    const next = { ...states };
+    if (state.status === 'disconnected') delete next[id];
+    else next[id] = state;
+    return { states: next };
+  }),
+  connect: (id) => window.cacheg.connections.connect(id),
+  disconnect: (id) => window.cacheg.connections.disconnect(id),
+  testDraft: (input, requestId, id) => window.cacheg.connections.test(input, requestId, id),
+  cancelTest: (requestId) => window.cacheg.connections.cancelTest(requestId),
   load: async () => {
     set({ loading: true, error: null });
     try {

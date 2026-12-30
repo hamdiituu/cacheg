@@ -86,6 +86,9 @@ public class Fixture {
             while ((line = input.readLine()) != null) {
                 if (line.startsWith("verify ") && line.length() > 7) {
                     verify(first, line.substring(7));
+                } else if (line.equals("stop-first") && ports.length == 2) {
+                    first.getLifecycleService().shutdown();
+                    System.out.println("STOPPED FIRST");
                 }
             }
         } finally {
