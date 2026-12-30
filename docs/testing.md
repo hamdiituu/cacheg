@@ -67,3 +67,17 @@ The million-key tests run serially. They print seeding time, the time to exhaust
 the cursor while retaining a filtered subset, and time to reach the list cap.
 The runner samples peak resident memory for the Rust IPC test process and the
 server on macOS and Linux. This measurement excludes the renderer.
+
+The live Redis browser spec also fills the 100,000-key cap with 16,000,000 raw
+name bytes and expands the group. Chromium tracing reports the longest
+renderer main-thread task while loading and while expanding. The test samples
+JavaScript heap and backing storage at each load boundary. The server runner
+separately samples IPC test process and server RSS. A loopback TCP relay in
+the server tests verifies metadata socket reuse, database switching, failure
+on a dropped socket and recovery on the next request.
+
+The Memcached browser specs hold a dump open across pages to check that rows
+stay under the pointer, then check prefix counts after completion. The
+100,000-key snapshot test verifies that opening the full group stays
+virtualized and produces no renderer long task during expansion. TTL unit
+tests cover unit boundaries, fractional seconds, zero and expired keys.

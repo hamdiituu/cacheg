@@ -1961,7 +1961,7 @@
         "type": "array",
         "items": {
           "type": "string",
-          "maxLength": 5592408
+          "maxLength": 22369624
         }
       },
       "includeSize": {

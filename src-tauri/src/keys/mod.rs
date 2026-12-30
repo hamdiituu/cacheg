@@ -16,8 +16,8 @@ use crate::hazelcast;
 use crate::servers::{self, CONNECT_TIMEOUT};
 use crate::storage::{ConnectionFields, ServerType};
 
-const MAX_KEYS: usize = 20_000;
-const MAX_KEY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_KEYS: usize = 100_000;
+const MAX_KEY_BYTES: usize = 16 * 1024 * 1024;
 // Base64 expansion with room for padding of each of the at most 64 names.
 pub(crate) const MAX_ENCODED_NAMES: usize = MAX_KEY_BYTES.div_ceil(3) * 4 + 64 * 4;
 const PAGE_SIZE: usize = 256;
@@ -212,20 +212,26 @@ impl Listing {
         let pattern = self.search.pattern.as_bytes();
         let has_more = match &mut self.source {
             Source::Redis(client, cursor) => {
-                let mut scan = redis::cmd("SCAN");
-                scan.arg(*cursor).arg("COUNT").arg(PAGE_SIZE);
-                if !pattern.is_empty() {
-                    scan.arg("MATCH").arg(pattern);
+                // Skip sparse stretches server-side to avoid one IPC round trip per empty SCAN.
+                for _ in 0..16 {
+                    let mut scan = redis::cmd("SCAN");
+                    scan.arg(*cursor).arg("COUNT").arg(PAGE_SIZE);
+                    if !pattern.is_empty() {
+                        scan.arg("MATCH").arg(pattern);
+                    }
+                    if let Some(kind) = &self.search.key_type {
+                        scan.arg("TYPE").arg(kind);
+                    }
+                    let (next, names): (u64, Vec<Vec<u8>>) = scan.query_async(client).await.map_err(redis_error)?;
+                    *cursor = next;
+                    for name in names {
+                        add(&mut self.seen, &mut keys, Candidate::plain(name));
+                    }
+                    if *cursor == 0 || !keys.is_empty() || self.seen.capped {
+                        break;
+                    }
                 }
-                if let Some(kind) = &self.search.key_type {
-                    scan.arg("TYPE").arg(kind);
-                }
-                let (next, names): (u64, Vec<Vec<u8>>) = scan.query_async(client).await.map_err(redis_error)?;
-                *cursor = next;
-                for name in names {
-                    add(&mut self.seen, &mut keys, Candidate::plain(name));
-                }
-                next != 0
+                *cursor != 0
             }
             Source::Memcached(dump) => {
                 let mut has_more = true;
@@ -351,12 +357,35 @@ pub(crate) fn listing_stopped() -> AppError {
     AppError::new(Category::Cancelled, "Key listing stopped.")
 }
 
-pub(crate) async fn maps(address: &str, cluster: &str) -> Result<Vec<String>> {
-    let mut client = hazelcast::Client::connect(address, cluster).await.map_err(hazelcast_error)?;
-    client.list_maps().await.map_err(hazelcast_error)
+pub(crate) enum ReadClient {
+    Redis(redis::aio::MultiplexedConnection, i32),
+    Hazelcast(Box<hazelcast::Client>),
+}
+
+impl ReadClient {
+    pub(crate) async fn hazelcast<'a>(
+        cached: &'a mut Option<Self>,
+        address: &str,
+        cluster: &str,
+    ) -> Result<&'a mut hazelcast::Client> {
+        if cached.is_none() {
+            let mut client = hazelcast::Client::connect(address, cluster).await.map_err(hazelcast_error)?;
+            client.disable_read_retries();
+            *cached = Some(Self::Hazelcast(Box::new(client)));
+        }
+        match cached.as_mut() {
+            Some(Self::Hazelcast(client)) => Ok(client),
+            _ => Err(invalid_reply()),
+        }
+    }
+}
+
+pub(crate) async fn maps(cached: &mut Option<ReadClient>, address: &str, cluster: &str) -> Result<Vec<String>> {
+    ReadClient::hazelcast(cached, address, cluster).await?.list_maps().await.map_err(hazelcast_error)
 }
 
 pub(crate) async fn inspect(
+    cached: &mut Option<ReadClient>,
     mut fields: ConnectionFields,
     address: String,
     scope: Scope,
@@ -371,16 +400,24 @@ pub(crate) async fn inspect(
         let bytes = STANDARD.decode(encoded).map_err(|_| AppError::validation("Invalid key bytes."))?;
         total += bytes.len();
         if total > MAX_KEY_BYTES {
-            return Err(AppError::validation("The key metadata request exceeds 4 MiB of names."));
+            return Err(AppError::validation("The key metadata request exceeds 16 MiB of names."));
         }
         keys.push(bytes);
     }
     match scope {
         Scope::Redis { database } => {
-            fields.database = database;
-            let password = password.await?;
-            let mut client = servers::redis_connection(&fields, password.as_deref()).await?;
-            redis_metadata(&mut client, &keys, include_size).await
+            if cached.is_none() {
+                fields.database = database;
+                let password = password.await?;
+                let client = servers::redis_connection(&fields, password.as_deref()).await?;
+                *cached = Some(ReadClient::Redis(client, database));
+            }
+            let Some(ReadClient::Redis(client, selected)) = cached else { return Err(invalid_reply()) };
+            if *selected != database {
+                servers::select_database(client, database).await?;
+                *selected = database;
+            }
+            redis_metadata(client, &keys, include_size).await
         }
         Scope::Memcached if keys.len() == 1 && include_size => {
             Ok(vec![memcached::inspect(&address, &keys[0], &names[0]).await?])
@@ -388,8 +425,7 @@ pub(crate) async fn inspect(
         Scope::Hazelcast { map } if keys.len() == 1 && include_size => {
             let key = hazelcast::Data::from_bytes(keys.pop().unwrap())
                 .map_err(|_| AppError::validation("Invalid Hazelcast key bytes."))?;
-            let mut client =
-                hazelcast::Client::connect(address, &fields.cluster_name).await.map_err(hazelcast_error)?;
+            let client = ReadClient::hazelcast(cached, &address, &fields.cluster_name).await?;
             let entry = client.entry_view(&map, &key).await.map_err(hazelcast_error)?;
             Ok(vec![entry.map_or_else(KeyMetadata::missing, |entry| KeyMetadata {
                 kind: entry.value.data_type(),

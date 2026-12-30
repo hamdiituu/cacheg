@@ -3,7 +3,7 @@ import type { KeyPage, KeySearch } from '../../../src/shared/domain/index.js';
 import { startListing } from '../../../src/renderer/components/Keys/key-listing.js';
 
 const search: KeySearch = { scope: { kind: 'redis', database: 0 }, pattern: '', keyType: null };
-const result: KeyPage = { keys: [{ bytes: btoa('key') }], hasMore: false, capped: false, keyLimit: 20_000, byteLimit: 4_194_304 };
+const result: KeyPage = { keys: [{ bytes: btoa('key') }], hasMore: false, capped: false, keyLimit: 100_000, byteLimit: 16_777_216 };
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -47,4 +47,23 @@ it('registers the replacement search after a pending registration and stop', asy
   await Promise.all([waiting, loaded]);
   expect(events).toEqual(['start ', 'stop', 'start new']);
   expect(onPage).toHaveBeenCalledExactlyOnceWith(result);
+});
+
+it('keeps publishing sparse pages, pauses after about 2,000 new keys and resumes to completion', async () => {
+  const page = (count: number, hasMore = true) => ({ ...result, keys: Array(count).fill(result.keys[0]), hasMore });
+  const next = vi.fn()
+    .mockResolvedValueOnce(page(1)).mockResolvedValueOnce(page(0))
+    .mockResolvedValueOnce(page(950)).mockResolvedValueOnce(page(1090))
+    .mockResolvedValueOnce(page(7, false));
+  const onPage = vi.fn();
+  const loading = vi.fn();
+  vi.stubGlobal('window', { cacheg: { keys: { start: async () => {}, next, stop: async () => {} } } });
+  const listing = startListing('page-size', search, onPage, vi.fn(), loading);
+  await listing.next();
+  expect(onPage.mock.calls.map(([page]) => page.keys.length)).toEqual([1, 0, 950, 1090]);
+  expect(loading.mock.calls).toEqual([[true], [false]]);
+  await listing.next();
+  await listing.next();
+  expect(next).toHaveBeenCalledTimes(5);
+  expect(onPage).toHaveBeenLastCalledWith(page(7, false));
 });

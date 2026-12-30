@@ -115,7 +115,7 @@ impl Connections {
             return Err(AppError::validation("Map listing requires a Hazelcast connection."));
         }
         let address = access.address.clone();
-        access.run(keys::maps(&address, &fields.cluster_name)).await
+        access.run(async |cached| keys::maps(cached, &address, &fields.cluster_name).await).await
     }
 
     pub(crate) async fn inspect_keys(
@@ -132,14 +132,18 @@ impl Connections {
         let key = profile.has_secret.then(|| format!("profile:{id}"));
         let address = access.address.clone();
         access
-            .run(keys::inspect(
-                profile.fields,
-                address,
-                scope,
-                names,
-                include_size,
-                read_password(self.vault.clone(), key),
-            ))
+            .run(async move |cached| {
+                keys::inspect(
+                    cached,
+                    profile.fields,
+                    address,
+                    scope,
+                    names,
+                    include_size,
+                    read_password(self.vault.clone(), key),
+                )
+                .await
+            })
             .await
     }
 

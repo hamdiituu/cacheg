@@ -107,7 +107,7 @@ export const ipcSchemas = {
   'cacheg:keys:stop': z.strictObject(listingFields),
   'cacheg:keys:maps': byId,
   'cacheg:keys:inspect': z.strictObject({
-    id, scope: keyScope, names: z.array(z.string().max(5_592_408)).min(1).max(64), includeSize: z.boolean(),
+    id, scope: keyScope, names: z.array(z.string().max(22_369_624)).min(1).max(64), includeSize: z.boolean(),
   }),
   'cacheg:workspace:load': empty,
   'cacheg:workspace:save': z.strictObject({ state: workspace }),

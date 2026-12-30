@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ConnectionProfile, KeyMetadata, KeyPage, KeyScope, KeySearch } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
 import { useConnectionStore } from '../../stores/connections.js';
 import { Chevron, Icon } from '../Common/Icon.js';
 import { startListing } from './key-listing.js';
-import { byteName, compareEntries, displayName, keyBytes, keyRows, type KeyEntry, type KeyRow } from './key-names.js';
+import { compareEntries, displayName, keyBytes, keyRows, mergeEntries, type KeyEntry } from './key-names.js';
+import { formatKeyTtl } from './key-ttl.js';
 
 const rowHeight = 28;
 const overscan = 8;
@@ -82,8 +83,7 @@ function KeyBrowser({ profile, visible }: { profile: ConnectionProfile; visible:
     search: { scope, pattern: hazelcast ? '' : pattern, keyType: scope.kind === 'redis' ? type || null : null },
   }));
 
-  return <>
-    <form className="keys-controls" onSubmit={(event) => {
+  const controls = <form className="keys-controls" onSubmit={(event) => {
       event.preventDefault();
       if (hazelcast && !map) return;
       search(hazelcast ? { kind: 'hazelcast', map } : memcached ? { kind: 'memcached' } : { kind: 'redis', database: Number(database) });
@@ -120,14 +120,18 @@ function KeyBrowser({ profile, visible }: { profile: ConnectionProfile; visible:
         </label>}
         <button className="btn btn-primary" type="submit">Search</button>
       </>}
-    </form>
+    </form>;
+  return <>
+    {!memcached && controls}
     {maps.error && <p className="error-banner" role="alert">{maps.error}</p>}
-    {memcached && <p className="keys-message">Memcached lists a snapshot that may be incomplete on a busy server.</p>}
-    {query && <KeyListing key={query.revision} id={profile.id} search={query.search} visible={visible} />}
+    {query && <KeyListing key={query.revision} id={profile.id} search={query.search} visible={visible}
+      searchControls={memcached ? controls : undefined} />}
   </>;
 }
 
-function KeyListing({ id, search, visible }: { id: string; search: KeySearch; visible: boolean }) {
+function KeyListing({ id, search, visible, searchControls }: {
+  id: string; search: KeySearch; visible: boolean; searchControls?: ReactNode;
+}) {
   const active = useRef<ReturnType<typeof startListing> | null>(null);
   const [result, setResult] = useState<{ entries: KeyEntry[]; page?: Omit<KeyPage, 'keys'> }>({ entries: [] });
   const [loading, setLoading] = useState(true);
@@ -138,76 +142,120 @@ function KeyListing({ id, search, visible }: { id: string; search: KeySearch; vi
   const [manual, setManual] = useState('');
   const [manualFormat, setManualFormat] = useState('text');
   const [manualError, setManualError] = useState('');
-  const grouped = search.scope.kind === 'redis';
-  const rows = useMemo(() => keyRows(
-    grouped ? result.entries.slice().sort(compareEntries) : result.entries, grouped, expanded,
-  ), [result.entries, grouped, expanded]);
+  const groupOnArrival = search.scope.kind === 'redis';
+  const snapshotLoaded = search.scope.kind === 'memcached' && result.page?.hasMore === false;
+  // Keep snapshot rows append-only until the last page, even between loads.
+  const orderedEntries = useMemo(() => snapshotLoaded ? result.entries.slice().sort(compareEntries) : result.entries,
+    [result.entries, snapshotLoaded]);
+  const grouped = groupOnArrival || snapshotLoaded;
+  const rows = useMemo(() => keyRows(orderedEntries, grouped, expanded), [orderedEntries, grouped, expanded]);
+  const flushPage = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    const listing = startListing(id, search, ({ keys, ...page }) => {
-      const entries = keys.map((key) => ({ key, binary: atob(key.bytes) }));
-      setResult((previous) => ({ entries: entries.length ? previous.entries.concat(entries) : previous.entries, page }));
-    }, (error) => setError(errorMessage(error)), setLoading);
+    let pending: KeyEntry[] = [];
+    let page: Omit<KeyPage, 'keys'> | undefined;
+    let timer: number | undefined;
+    const publish = () => {
+      window.clearTimeout(timer);
+      timer = undefined;
+      if (!page) return;
+      const entries = pending;
+      const currentPage = page;
+      pending = [];
+      page = undefined;
+      setResult((previous) => ({
+        entries: entries.length ? mergeEntries(previous.entries, entries, groupOnArrival) : previous.entries,
+        page: currentPage,
+      }));
+    };
+    const listing = startListing(id, search, ({ keys, ...info }) => {
+      for (const key of keys) {
+        const binary = atob(key.bytes);
+        pending.push(groupOnArrival ? { binary } : { binary, label: key.label, keyType: key.keyType, snapshot: key.snapshot });
+      }
+      page = info;
+      if (timer === undefined) timer = window.setTimeout(publish, 48);
+    }, (error) => setError(errorMessage(error)), (loading) => {
+      if (!loading) publish();
+      setLoading(loading);
+    });
+    flushPage.current = publish;
     active.current = listing;
     void listing.next();
-    return () => { listing.stop(); active.current = null; };
-  }, [id, search]);
+    return () => {
+      listing.stop();
+      window.clearTimeout(timer);
+      flushPage.current = null;
+      active.current = null;
+    };
+  }, [groupOnArrival, id, search]);
 
   const page = result.page;
-  const status = page?.capped ? `List limit reached (${page.keyLimit.toLocaleString()} keys or ${page.byteLimit / 1024 / 1024} MiB of key names).`
-    : stopped ? 'Listing stopped.'
-      : loading ? 'Loading keys…'
-        : result.entries.length ? '' : page?.hasMore ? 'No matching keys in this part.' : error ? '' : 'No keys found.';
+  const canStop = loading || (search.scope.kind === 'memcached' && page?.hasMore && !stopped && !error);
+  const count = `${result.entries.length.toLocaleString()} loaded`;
+  const status = page?.capped ? `${count} · List limit reached (${page.keyLimit.toLocaleString()} keys or ${page.byteLimit / 1024 / 1024} MiB of key names).`
+    : stopped ? `${count} · Listing stopped.`
+      : loading ? `${count} · Searching for keys…`
+        : error ? count
+          : page?.hasMore ? `${count}, more available`
+            : result.entries.length ? `${count} · All keys loaded.` : 'No keys found · All keys loaded.';
   return <div className="keys-listing">
+    {searchControls && <div className="keys-memcached-controls">
+      {searchControls}
+      <form className="keys-controls" onSubmit={(event) => {
+        event.preventDefault();
+        try {
+          const binary = atob(manualFormat === 'base64' ? manual : keyBytes(manual));
+          if (binary.length < 1 || binary.length > 250) {
+            setManualError('A Memcached key must contain between 1 and 250 bytes.');
+            return;
+          }
+          setManualError('');
+          setSelected({ binary });
+        } catch {
+          setManualError('Enter a valid Base64 key name.');
+        }
+      }}>
+        <label className="form-field">Key name
+          <input className="form-input" value={manual} required maxLength={manualFormat === 'base64' ? 336 : 250}
+            onChange={(event) => { setManual(event.target.value); setManualError(''); }} />
+        </label>
+        <label className="form-field">Name format
+          <select className="form-input" aria-label="Name format" value={manualFormat}
+            onChange={(event) => { setManualFormat(event.target.value); setManualError(''); }}>
+            <option value="text">Text</option>
+            <option value="base64">Base64</option>
+          </select>
+        </label>
+        <button className="btn" type="submit">Open key</button>
+      </form>
+    </div>}
     <div className="keys-controls keys-list-actions">
-      <span role="status">{result.entries.length.toLocaleString()} loaded{status ? ` · ${status}` : ''}</span>
-      {search.scope.kind !== 'memcached' && <button className="btn" type="button"
+      <div>
+        <span role="status">{status}</span>
+        {searchControls && <p className="keys-snapshot">Memcached lists a snapshot that may be incomplete on a busy server.</p>}
+      </div>
+      <button className="btn" type="button"
         disabled={!page?.hasMore || stopped || !!error || loading}
-        onClick={() => void active.current?.next()}>Load more</button>}
-      <button className="btn" type="button" disabled={stopped || !!error || (!loading && !page?.hasMore)} onClick={() => {
+        onClick={() => void active.current?.next()}>Load more</button>
+      <button className="btn" type="button" disabled={!canStop} onClick={() => {
         active.current?.stop();
+        flushPage.current?.();
         setStopped(true);
         setLoading(false);
       }}>Stop</button>
     </div>
     {error && <p className="error-banner" role="alert">{error}</p>}
-    {search.scope.kind === 'memcached' && <form className="keys-controls" onSubmit={(event) => {
-      event.preventDefault();
-      try {
-        const binary = atob(manualFormat === 'base64' ? manual : keyBytes(manual));
-        if (binary.length < 1 || binary.length > 250) {
-          setManualError('A Memcached key must contain between 1 and 250 bytes.');
-          return;
-        }
-        setManualError('');
-        setSelected({ key: { bytes: btoa(binary) }, binary });
-      } catch {
-        setManualError('Enter a valid Base64 key name.');
-      }
-    }}>
-      <label className="form-field">Key name
-        <input className="form-input" value={manual} required maxLength={manualFormat === 'base64' ? 336 : 250}
-          onChange={(event) => { setManual(event.target.value); setManualError(''); }} />
-      </label>
-      <label className="form-field">Name format
-        <select className="form-input" aria-label="Name format" value={manualFormat}
-          onChange={(event) => { setManualFormat(event.target.value); setManualError(''); }}>
-          <option value="text">Text</option>
-          <option value="base64">Base64</option>
-        </select>
-      </label>
-      <button className="btn" type="submit">Open key</button>
-    </form>}
     {manualError && <p className="error-banner" role="alert">{manualError}</p>}
     <div className="keys-results">
-      <KeyRows id={id} scope={search.scope} rows={rows} visible={visible} selected={selected?.key.bytes}
+      <KeyRows id={id} scope={search.scope} rows={rows} visible={visible} selected={selected?.binary}
         expanded={expanded} onOpen={setSelected} onToggle={(group) => setExpanded((previous) => {
           const next = new Set(previous);
           if (next.has(group)) next.delete(group);
           else next.add(group);
           return next;
         })} />
-      {selected && <KeyDetails key={selected.key.bytes} id={id} scope={search.scope} entry={selected} />}
+      {selected && <KeyDetails key={selected.binary} id={id} scope={search.scope} entry={selected} />}
     </div>
   </div>;
 }
@@ -240,7 +288,7 @@ function useVisibleMetadata(id: string, scope: KeyScope, names: string) {
 function KeyRows({ id, scope, rows, visible, selected, expanded, onOpen, onToggle }: {
   id: string;
   scope: KeyScope;
-  rows: KeyRow[];
+  rows: ReturnType<typeof keyRows>;
   visible: boolean;
   selected?: string;
   expanded: Set<string>;
@@ -265,7 +313,7 @@ function KeyRows({ id, scope, rows, visible, selected, expanded, onOpen, onToggl
   const start = Math.max(0, first - overscan);
   const end = Math.min(rows.length, last + overscan);
   const names = scope.kind === 'redis' && visible && box.height > 0
-    ? JSON.stringify(rows.slice(first, last).flatMap((row) => 'entry' in row ? [row.entry.key.bytes] : [])) : '';
+    ? JSON.stringify(rows.slice(first, last).flatMap((row) => 'entry' in row ? [btoa(row.entry.binary)] : [])) : '';
   const metadata = useVisibleMetadata(id, scope, names === '[]' ? '' : names);
 
   function move(index: number) {
@@ -275,12 +323,12 @@ function KeyRows({ id, scope, rows, visible, selected, expanded, onOpen, onToggl
     if (top < element.scrollTop) element.scrollTop = top;
     else if (top + rowHeight > element.scrollTop + element.clientHeight) element.scrollTop = top + rowHeight - element.clientHeight;
     setBox({ top: element.scrollTop, height: element.clientHeight });
-    setFocused(rows[index]!.id);
+    setFocused(rows.at(index)!.id);
     window.requestAnimationFrame(() => element.querySelector<HTMLButtonElement>(`[data-key-index="${index}"]`)?.focus());
   }
 
   const shown = rows.slice(start, end);
-  const tabStop = shown.some((row) => row.id === focused) ? focused : rows[first]?.id;
+  const tabStop = shown.some((row) => row.id === focused) ? focused : rows.at(first)?.id;
   return <div className="keys-list">
     {metadata?.error && <p className="error-banner" role="alert">{metadata.error}</p>}
     <div className="keys-viewport" ref={viewport} role="tree" aria-label="Key list"
@@ -289,14 +337,13 @@ function KeyRows({ id, scope, rows, visible, selected, expanded, onOpen, onToggl
         {shown.map((row, index) => {
           const absolute = start + index;
           const group = 'group' in row;
-          const key = group ? undefined : row.entry.key;
-          const info = key && metadata?.rows?.get(key.bytes);
+          const key = group ? undefined : row.entry;
+          const info = key && metadata?.rows?.get(btoa(key.binary));
           const open = group && expanded.has(row.id);
-          const segment = group ? row.group.slice(row.offset) : '';
-          const name = group ? byteName(segment.slice(0, 160)) + (segment.length > 160 ? '…' : '') : displayName(row.entry, row.offset, true);
+          const name = displayName(group ? { binary: row.group } : row.entry, row.offset, true);
           const activate = () => 'group' in row ? onToggle(row.id) : onOpen(row.entry);
           return <button key={row.id} type="button" role="treeitem" aria-expanded={group ? open : undefined}
-            aria-selected={key ? key.bytes === selected : undefined} aria-level={row.depth + 1}
+            aria-selected={key ? key.binary === selected : undefined} aria-level={row.depth + 1}
             className="row-button keys-row" data-key-index={absolute} tabIndex={row.id === tabStop ? 0 : -1}
             style={{ top: absolute * rowHeight, height: rowHeight, paddingInlineStart: 8 + Math.min(row.depth, 20) * 14 }}
             onFocus={() => setFocused(row.id)} onClick={activate} onKeyDown={(event) => {
@@ -308,17 +355,15 @@ function KeyRows({ id, scope, rows, visible, selected, expanded, onOpen, onToggl
                 if (open) move(absolute + 1);
                 else activate();
               } else if (event.key === 'ArrowLeft' && open) activate();
-              else if (event.key === 'ArrowLeft' && row.depth > 0) {
-                let parent = absolute - 1;
-                while (parent >= 0 && rows[parent]!.depth >= row.depth) parent--;
-                move(parent);
-              } else return;
+              else if (event.key === 'ArrowLeft' && row.parent >= 0) move(row.parent);
+              else return;
               event.preventDefault();
             }}>
             {group ? <Chevron open={open} /> : <Icon name="key" size={12} />}
             <span className="keys-row-name">{name}</span>
+            {group && <small aria-label={`${row.count.toLocaleString()} loaded keys`}>{row.count.toLocaleString()}</small>}
             {(key?.keyType || info) && <small>{key?.keyType ?? (info?.exists ? info.kind : 'Gone')}</small>}
-            {info?.exists && <small>{formatTtl(info.ttl)}</small>}
+            {info?.exists && <small>{formatKeyTtl(info.ttl)}</small>}
           </button>;
         })}
       </div>
@@ -328,7 +373,7 @@ function KeyRows({ id, scope, rows, visible, selected, expanded, onOpen, onToggl
 
 function KeyDetails({ id, scope, entry }: { id: string; scope: KeyScope; entry: KeyEntry }) {
   const [state, setState] = useState<{ metadata?: KeyMetadata; error?: string }>();
-  const { bytes } = entry.key;
+  const bytes = btoa(entry.binary);
   useEffect(() => {
     let current = true;
     void window.cacheg.keys.inspect(id, scope, [bytes], true).then(([metadata]) => {
@@ -338,16 +383,16 @@ function KeyDetails({ id, scope, entry }: { id: string; scope: KeyScope; entry: 
     });
     return () => { current = false; };
   }, [id, scope, bytes]);
-  const snapshot = state?.metadata === undefined ? entry.key.snapshot : undefined;
+  const snapshot = state?.metadata === undefined ? entry.snapshot : undefined;
   const metadata = state?.metadata ?? snapshot;
   const large = entry.binary.length > 4096;
   return <section className="keys-details" aria-label="Key details">
     <dl>
       <dt>Name</dt><dd><code>{displayName(entry, 0, large)}</code></dd>
-      {entry.key.keyType && <><dt>Key type</dt><dd>{entry.key.keyType}</dd></>}
+      {entry.keyType && <><dt>Key type</dt><dd>{entry.keyType}</dd></>}
       {metadata?.exists && <>
         <dt>Type</dt><dd>{metadata.kind}</dd>
-        <dt>TTL</dt><dd>{formatTtl(metadata.ttl)}</dd>
+        <dt>TTL</dt><dd>{formatKeyTtl(metadata.ttl)}</dd>
         {metadata.size !== null && <><dt>Size</dt><dd>{metadata.size.toLocaleString()} bytes ({metadata.sizeKind})</dd></>}
       </>}
     </dl>
@@ -360,9 +405,4 @@ function KeyDetails({ id, scope, entry }: { id: string; scope: KeyScope; entry: 
       <textarea className="form-input" aria-label="Exact bytes (Base64)" readOnly value={bytes} rows={large ? 3 : 1} />
     </details>
   </section>;
-}
-
-function formatTtl(ttl: KeyMetadata['ttl']): string {
-  if (ttl.state !== 'expiresAt') return ttl.state === 'persistent' ? 'No expiry' : 'Unavailable';
-  return `${Math.max(0, Math.ceil((ttl.millis - Date.now()) / 1000)).toLocaleString()} s`;
 }

@@ -34,7 +34,7 @@ impl Ipc {
                 let encoded_len: usize =
                     payload.0["names"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::len).sum();
                 if encoded_len > crate::keys::MAX_ENCODED_NAMES {
-                    return Err(AppError::validation("The key metadata request exceeds 4 MiB of names."));
+                    return Err(AppError::validation("The key metadata request exceeds 16 MiB of names."));
                 }
                 let input: Inspect = payload.parse()?;
                 if input.include_size && input.names.len() != 1 {

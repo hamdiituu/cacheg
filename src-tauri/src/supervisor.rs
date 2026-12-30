@@ -13,7 +13,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 use crate::audit::{AuditContext, AuditService};
 use crate::error::{AppError, Category, Result};
 use crate::ipc::Emit;
-use crate::keys::{self, ListingHandle, Page, Search};
+use crate::keys::{self, ListingHandle, Page, ReadClient, Search};
 use crate::servers::{self, CONNECT_TIMEOUT, PROBE_TIMEOUT, ServerDetails};
 use crate::storage::ConnectionFields;
 use crate::util::now_ms;
@@ -47,7 +47,7 @@ struct Slot {
     cancel: Cancel,
     listing: Option<ListingHandle>,
     listing_transport: Arc<AsyncMutex<()>>,
-    key_requests: Arc<AsyncMutex<()>>,
+    key_requests: Arc<AsyncMutex<Option<ReadClient>>>,
     outcome: watch::Sender<Outcome>,
     last_used: Instant,
 }
@@ -205,6 +205,7 @@ impl Supervisor {
             slot.last_used = Instant::now();
         } else {
             slot.listing = None;
+            slot.key_requests = Arc::default();
         }
         self.emit(id, state);
         slot.outcome.send_replace(outcome);
@@ -397,17 +398,27 @@ fn key_slot<'a>(slots: &'a mut Slots, id: &str) -> Result<(&'a mut Slot, String)
 pub(crate) struct KeyAccess {
     pub(crate) address: String,
     cancelled: watch::Receiver<()>,
-    requests: Arc<AsyncMutex<()>>,
+    requests: Arc<AsyncMutex<Option<ReadClient>>>,
 }
 
 impl KeyAccess {
-    pub(crate) async fn run<T>(mut self, operation: impl Future<Output = Result<T>>) -> Result<T> {
+    pub(crate) async fn run<T>(
+        mut self,
+        operation: impl AsyncFnOnce(&mut Option<ReadClient>) -> Result<T>,
+    ) -> Result<T> {
         tokio::select! {
             biased;
             _ = self.cancelled.changed() => Err(servers::dropped()),
             result = tokio::time::timeout(CONNECT_TIMEOUT * 2, async {
-                let _request = self.requests.lock().await;
-                operation.await
+                let mut saved = self.requests.lock().await;
+                // A cancelled or timed-out exchange drops the socket, even if it was
+                // interrupted while switching databases or between metadata commands.
+                let mut client = saved.take();
+                let result = operation(&mut client).await;
+                if !result.as_ref().is_err_and(|error| matches!(error.category, Category::Disconnected | Category::Timeout)) {
+                    *saved = client;
+                }
+                result
             }) => result.unwrap_or_else(|_| Err(servers::timeout())),
         }
     }

@@ -137,6 +137,7 @@ pub struct Client {
     correlation: i64,
     view_listener: i64,
     deadline: Duration,
+    retry_reads: bool,
     partition_count: i32,
     cluster: [u8; 17],
     member: MemberId,
@@ -197,6 +198,7 @@ impl Client {
             correlation: 0,
             view_listener: 0,
             deadline,
+            retry_reads: true,
             partition_count: 0,
             cluster: [0; 17],
             member: [0; 16],
@@ -260,6 +262,10 @@ impl Client {
         client.view_listener = client.correlation + 1;
         client.exchange(CLUSTER_VIEW, &Request::new(CLUSTER_VIEW, ANY_MEMBER, vec![]), &[]).await?;
         Ok(client)
+    }
+
+    pub(crate) fn disable_read_retries(&mut self) {
+        self.retry_reads = false;
     }
 
     pub fn server_version(&self) -> &str {
@@ -486,7 +492,7 @@ impl Client {
         let mut delays = [25, 50, 100].into_iter();
         loop {
             let result = self.exchange(kind, &request, fields).await;
-            if !write && !retried_read && self.transport.is_none() {
+            if self.retry_reads && !write && !retried_read && self.transport.is_none() {
                 let cluster = self.cluster;
                 self.reconnect().await?;
                 if partition >= 0 && cluster != self.cluster {

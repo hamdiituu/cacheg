@@ -409,10 +409,17 @@ async fn million_redis_keys_full_cursor_and_cap() {
     let (count, capped, pages) = all(&fixture, &filtered).await;
     let scanned = started.elapsed();
     assert_eq!((count, capped), (MILLION / 100, false));
+    let mut demos = redis::pipe();
+    for n in 0..9 {
+        demos.cmd("SET").arg(format!("demo:{n}")).arg("x").ignore();
+    }
+    demos.exec_async(&mut client).await.unwrap();
+    let demo = start(&fixture, &id, redis_db(2), "demo:*", None).await;
+    assert_eq!(all(&fixture, &demo).await.0, 9);
     let started = Instant::now();
     let capped_list = start(&fixture, &id, redis_db(2), "", None).await;
     let (count, capped, _) = all(&fixture, &capped_list).await;
-    assert_eq!((count, capped), (20_000, true));
+    assert_eq!((count, capped), (100_000, true));
     let cap_time = started.elapsed();
     measure.report("Redis", seeded, scanned, pages, cap_time);
     redis::cmd("FLUSHDB").exec_async(&mut client).await.unwrap();
@@ -490,7 +497,7 @@ async fn million_memcached_keys_stream_stop_busy_exact_names_and_cap() {
     let started = Instant::now();
     let capped_list = start(&fixture, &id, memcached(), "", None).await;
     let (count, capped, _) = all(&fixture, &capped_list).await;
-    assert_eq!((count, capped), (20_000, true));
+    assert_eq!((count, capped), (100_000, true));
     let cap_time = started.elapsed();
     wait_crawler(&address, 0).await;
     assert_eq!(mem_stat(&address, "evictions").await, 0);
@@ -522,5 +529,97 @@ impl Measure {
 impl Drop for Measure {
     fn drop(&mut self) {
         fs::remove_file(&self.0).ok();
+    }
+}
+
+/// Relay real protocol traffic and allow the test to close only the metadata socket.
+async fn relay(address: &str) -> (String, mpsc::UnboundedReceiver<oneshot::Sender<()>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let local = listener.local_addr().unwrap().to_string();
+    let target = address.parse::<std::net::SocketAddr>().unwrap();
+    assert!(target.ip().is_loopback());
+    let (opened, accepted) = mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        let mut sockets = JoinSet::new();
+        loop {
+            let (mut app, _) = listener.accept().await.unwrap();
+            let mut server = TcpStream::connect(target).await.unwrap();
+            let (close, dropped) = oneshot::channel();
+            opened.send(close).unwrap();
+            sockets.spawn(async move {
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut app, &mut server) => {},
+                    _ = async { if dropped.await.is_err() { std::future::pending::<()>().await; } } => {},
+                }
+            });
+        }
+    });
+    (local, accepted, task)
+}
+
+async fn metadata_socket(sockets: &mut mpsc::UnboundedReceiver<oneshot::Sender<()>>) -> oneshot::Sender<()> {
+    tokio::time::timeout(Duration::from_secs(3), sockets.recv()).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn metadata_reuses_one_socket_switches_database_and_recovers_on_the_next_read() {
+    for (kind, variable) in
+        [("redis", "CACHEG_TEST_REDIS"), ("valkey", "CACHEG_TEST_VALKEY"), ("hazelcast", "HAZELCAST_TEST_ADDRESS")]
+    {
+        let Some(target) = server(variable) else { continue };
+        let (local, mut sockets, task) = relay(&target).await;
+        let fixture = Fixture::new();
+        let id = connected(&fixture, kind, &local).await;
+        let primary = metadata_socket(&mut sockets).await;
+        let (scope, key) = if kind == "hazelcast" {
+            let map = env::var("HAZELCAST_FIXTURE_MAP").unwrap();
+            let maps = fixture.ok("cacheg:keys:maps", json!({ "id": id })).await;
+            assert!(maps.as_array().unwrap().contains(&json!(map)));
+            let key = cacheg_lib::hazelcast::Value::String("string".into()).encode().unwrap();
+            (json!({ "kind": "hazelcast", "map": map }), key.as_bytes().to_vec())
+        } else {
+            let mut client = redis_client(&target).await;
+            redis::pipe()
+                .cmd("SELECT")
+                .arg(3)
+                .ignore()
+                .cmd("SET")
+                .arg("reuse-test")
+                .arg("db-three")
+                .ignore()
+                .exec_async(&mut client)
+                .await
+                .unwrap();
+            (redis_db(3), b"reuse-test".to_vec())
+        };
+        assert_eq!(inspect(&fixture, &id, scope.clone(), &key).await["exists"], true);
+        let metadata = metadata_socket(&mut sockets).await;
+        if kind != "hazelcast" {
+            let visible = fixture
+                .ok(
+                    INSPECT,
+                    json!({
+                        "id": id, "scope": redis_db(3), "names": [STANDARD.encode(&key)], "includeSize": false,
+                    }),
+                )
+                .await;
+            assert_eq!(visible[0]["kind"], "string");
+            assert_eq!(inspect(&fixture, &id, redis_db(0), &key).await["exists"], false);
+        }
+        assert_eq!(inspect(&fixture, &id, scope.clone(), &key).await["exists"], true);
+        assert!(sockets.try_recv().is_err(), "{kind} opened another metadata connection");
+        metadata.send(()).unwrap();
+        let input = json!({ "id": id, "scope": scope, "names": [STANDARD.encode(&key)], "includeSize": true });
+        expect_error(&fixture.ipc.call(INSPECT, input.clone()).await, "Disconnected");
+        assert!(sockets.try_recv().is_err());
+        assert_eq!(fixture.ok(INSPECT, input.clone()).await[0]["exists"], true);
+        let recovered = metadata_socket(&mut sockets).await;
+        fixture.ok(DISCONNECT, json!({ "id": id })).await;
+        expect_error(&fixture.ipc.call(INSPECT, input).await, "Disconnected");
+        // Relay tasks drop their receivers on EOF from both client transports.
+        for mut socket in [primary, recovered] {
+            tokio::time::timeout(Duration::from_secs(3), socket.closed()).await.unwrap();
+        }
+        task.abort();
     }
 }

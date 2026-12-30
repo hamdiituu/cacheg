@@ -217,19 +217,21 @@ pub(crate) async fn redis_connection(
         return Err(AppError::new(Category::Authentication, "A password is required for this Redis or Valkey user."));
     }
     if fields.database != 0 {
-        redis::cmd("SELECT").arg(fields.database).exec_async(&mut connection).await.map_err(|error| {
-            if error
-                .detail()
-                .is_some_and(|detail| detail.contains("DB index") || detail.contains("SELECT is not allowed"))
-            {
-                AppError::validation("The selected database number is unavailable on this server.")
-            } else {
-                redis_request_error(&error)
-            }
-        })?;
+        select_database(&mut connection, fields.database).await?;
     }
 
     Ok(connection)
+}
+
+pub(crate) async fn select_database(connection: &mut redis::aio::MultiplexedConnection, database: i32) -> Result<()> {
+    redis::cmd("SELECT").arg(database).exec_async(connection).await.map_err(|error| {
+        if error.detail().is_some_and(|detail| detail.contains("DB index") || detail.contains("SELECT is not allowed"))
+        {
+            AppError::validation("The selected database number is unavailable on this server.")
+        } else {
+            redis_request_error(&error)
+        }
+    })
 }
 
 fn mode(mode: Option<&str>) -> Option<&'static str> {

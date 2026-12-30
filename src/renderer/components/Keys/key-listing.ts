@@ -1,6 +1,7 @@
 import type { KeyPage, KeySearch } from '../../../shared/domain/index.js';
 
 /** Order registration and cancellation even if a tab is closed while IPC is starting. */
+const keysPerLoad = 2_000;
 const operations = new Map<string, Promise<void>>();
 
 function control(id: string, action: () => Promise<void>): Promise<void> {
@@ -28,12 +29,13 @@ export function startListing(
     onLoading(true);
     try {
       await registered;
-      while (current && more) {
+      let loaded = 0;
+      while (current && more && loaded < keysPerLoad) {
         const page = await api.next(id, requestId);
         if (!current) return;
         more = page.hasMore;
+        loaded += page.keys.length;
         onPage(page);
-        if (search.scope.kind !== 'memcached' && page.keys.length > 0) break;
       }
     } catch (error) {
       more = false;

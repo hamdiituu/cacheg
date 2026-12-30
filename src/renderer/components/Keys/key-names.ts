@@ -9,10 +9,13 @@ export function keyBytes(name: string): string {
   return btoa(binary);
 }
 
-export function quotedName(text: string): string {
-  const escaped = text.replace(/[\p{Cc}\p{Cf}\p{Zs}\p{Zl}\p{Zp}"\\]/gu, (char) => {
+const confusing = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}"'\\]|[^\S ]/u;
+const escapedCharacters = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}"\\]|[^\S ]/gu;
+
+function textName(text: string): string {
+  if (text && text === text.trim() && !confusing.test(text)) return text;
+  const escaped = text.replace(escapedCharacters, (char) => {
     if (char === '"' || char === '\\') return '\\' + char;
-    if (char === ' ') return char;
     const point = char.codePointAt(0)!;
     return point <= 127 ? '\\x' + hexByte(point) : '\\u{' + point.toString(16) + '}';
   });
@@ -20,8 +23,9 @@ export function quotedName(text: string): string {
 }
 
 export function byteName(binary: string): string {
+  if (/^[\x00-\x7f]*$/.test(binary)) return textName(binary);
   try {
-    return quotedName(decoder.decode(Uint8Array.from(binary, (char) => char.charCodeAt(0))));
+    return textName(decoder.decode(Uint8Array.from(binary, (char) => char.charCodeAt(0))));
   } catch {
     let escaped = '"';
     for (const char of binary) {
@@ -40,23 +44,42 @@ export function hexName(binary: string): string {
   return '0x' + Array.from(binary, (char) => hexByte(char.charCodeAt(0))).join('');
 }
 
-export interface KeyEntry {
-  key: KeyName;
+export interface KeyEntry extends Omit<KeyName, 'bytes'> {
   binary: string;
 }
 
 export type KeyRow =
-  | { id: string; depth: number; group: string; offset: number }
-  | { id: string; depth: number; entry: KeyEntry; offset: number };
+  | { id: string; depth: number; group: string; offset: number; count: number; parent: number }
+  | { id: string; depth: number; entry: KeyEntry; offset: number; parent: number };
 
 export function compareEntries(a: KeyEntry, b: KeyEntry): number {
   return a.binary < b.binary ? -1 : a.binary > b.binary ? 1 : 0;
 }
 
-/** Traverse visible prefixes only. Each prefix occupies a contiguous range in byte order. */
-export function keyRows(entries: KeyEntry[], grouped: boolean, expanded: ReadonlySet<string>): KeyRow[] {
-  const rows: KeyRow[] = [];
-  const stack = [{ index: 0, end: entries.length, offset: 0, depth: 0 }];
+export function mergeEntries(previous: KeyEntry[], incoming: KeyEntry[], grouped: boolean): KeyEntry[] {
+  if (!grouped) return previous.concat(incoming);
+  incoming.sort(compareEntries);
+  const result = new Array<KeyEntry>(previous.length + incoming.length);
+  let left = 0;
+  let right = 0;
+  while (left < previous.length && right < incoming.length) {
+    const index = left + right;
+    result[index] = compareEntries(previous[left]!, incoming[right]!) <= 0 ? previous[left++]! : incoming[right++]!;
+  }
+  while (left < previous.length) result[left + right] = previous[left++]!;
+  while (right < incoming.length) result[left + right] = incoming[right++]!;
+  return result;
+}
+
+type Span = { top: number; size: number } & (
+  { group: KeyRow } | { index: number; offset: number; depth: number; parent: number }
+);
+
+/** Store contiguous leaf ranges. Materialize key rows only for the viewport. */
+export function keyRows(entries: KeyEntry[], grouped: boolean, expanded: ReadonlySet<string>) {
+  const spans: Span[] = [];
+  let length = 0;
+  const stack = [{ index: 0, end: entries.length, offset: 0, depth: 0, parent: -1 }];
   while (stack.length > 0) {
     const range = stack.at(-1)!;
     if (range.index >= range.end) {
@@ -66,8 +89,12 @@ export function keyRows(entries: KeyEntry[], grouped: boolean, expanded: Readonl
     const entry = entries[range.index]!;
     const delimiter = grouped ? entry.binary.indexOf(':', range.offset) : -1;
     if (delimiter < 0) {
-      rows.push({ id: 'key:' + entry.key.bytes, depth: range.depth, entry, offset: range.offset });
-      range.index++;
+      const index = range.index++;
+      if (!grouped) range.index = range.end;
+      else while (range.index < range.end && entries[range.index]!.binary.indexOf(':', range.offset) < 0) range.index++;
+      const size = range.index - index;
+      spans.push({ top: length, size, index, offset: range.offset, depth: range.depth, parent: range.parent });
+      length += size;
       continue;
     }
 
@@ -75,18 +102,46 @@ export function keyRows(entries: KeyEntry[], grouped: boolean, expanded: Readonl
     // ':' is immediately before ';' in byte order.
     const end = lowerBound(entries, range.index + 1, range.end, group.slice(0, -1) + ';');
     const last = entries[end - 1]!.binary;
-    // Collapse a chain of folders with no siblings into one expandable path.
     let lastDelimiter = delimiter;
     for (let i = delimiter + 1; i < last.length && last[i] === entry.binary[i]; i++) {
       if (last[i] === ':') lastDelimiter = i;
     }
     if (lastDelimiter !== delimiter) group = entry.binary.slice(0, lastDelimiter + 1);
     const id = 'group:' + group;
-    rows.push({ id, group, depth: range.depth, offset: range.offset });
-    if (expanded.has(id)) stack.push({ index: range.index, end, offset: group.length, depth: range.depth + 1 });
+    const top = length++;
+    spans.push({ top, size: 1, group: {
+      id, group, depth: range.depth, offset: range.offset, count: end - range.index, parent: range.parent,
+    } });
+    if (expanded.has(id)) stack.push({ index: range.index, end, offset: group.length, depth: range.depth + 1, parent: top });
     range.index = end;
   }
-  return rows;
+
+  function at(index: number): KeyRow | undefined {
+    if (index < 0 || index >= length) return;
+    let start = 0;
+    let end = spans.length;
+    while (start < end) {
+      const middle = (start + end) >>> 1;
+      const span = spans[middle]!;
+      if (index < span.top) end = middle;
+      else if (index >= span.top + span.size) start = middle + 1;
+      else {
+        if ('group' in span) return span.group;
+        const entry = entries[span.index + index - span.top]!;
+        return { id: 'key:' + entry.binary, depth: span.depth, entry, offset: span.offset, parent: span.parent };
+      }
+    }
+  }
+
+  return {
+    length,
+    at,
+    slice(start: number, end: number): KeyRow[] {
+      const rows: KeyRow[] = [];
+      for (let index = start; index < Math.min(length, end); index++) rows.push(at(index)!);
+      return rows;
+    },
+  };
 }
 
 function lowerBound(entries: KeyEntry[], start: number, end: number, name: string): number {
@@ -99,10 +154,17 @@ function lowerBound(entries: KeyEntry[], start: number, end: number, name: strin
 }
 
 export function displayName(entry: KeyEntry, offset = 0, preview = false): string {
-  const { binary, key } = entry;
-  const name = key.label ?? binary.slice(offset);
+  const { binary, label, keyType } = entry;
+  const name = label ?? binary.slice(offset);
   const truncated = preview && name.length > 160;
-  const text = truncated ? name.slice(0, 160) : name;
-  const displayed = key.label !== undefined ? quotedName(text) : key.keyType ? hexName(text) : byteName(text);
+  let end = truncated ? 160 : name.length;
+  if (truncated) {
+    if (label !== undefined && /[\uDC00-\uDFFF]/.test(name[end]!)) end--;
+    else if (label === undefined && !keyType) {
+      while (end > 0 && (name.charCodeAt(end) & 0xc0) === 0x80) end--;
+    }
+  }
+  const text = name.slice(0, end);
+  const displayed = label !== undefined ? textName(text) : keyType ? hexName(text) : byteName(text);
   return displayed + (truncated ? '…' : '');
 }
