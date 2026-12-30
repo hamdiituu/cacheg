@@ -1,24 +1,14 @@
 ---
 name: Bug report
-about: Broken behavior in MongoG (dev or packaged)
+about: Broken behavior in CacheG
 title: "[bug] "
 labels: bug
 ---
 
 ## Environment
 
-- App version / commit:
-- Platform + arch:
-- Dev (`npm start`) or packaged (`out/…`):
+App version or commit, platform and architecture.
 
-## Repro (steps + minimal query script)
+## Steps to reproduce
 
-```js
-// paste the exact script or UI steps; keep data generic
-```
-
-## Expected vs actual
-
-## Logs (REDACTED — no credentialed URIs, certs, or tokens)
-
-<!-- Electron stdout/stderr, test-results/, or docs/debugging.md section tried -->
+Include expected and actual behavior. Remove credentials from logs and screenshots.

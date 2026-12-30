@@ -1,3 +1,4 @@
+import { requestCloseTabs } from '../../workspace-actions.js';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
@@ -8,11 +9,10 @@ import {
 import type { WorkspaceTab } from '../../../shared/domain/index.js';
 import { ContextMenu, type ContextMenuItem } from '../Common/ContextMenu.js';
 import { useCommandPaletteStore } from '../../stores/command-palette.js';
-import { useDataTransferStore } from '../../stores/data-transfer.js';
-import { useSettingsStore } from '../../stores/settings.js';
 import { Icon, type IconName } from '../Common/Icon.js';
 import { SEARCH_SHORTCUT } from '../../keyboard-shortcut.js';
 import { useConnectionStore } from '../../stores/connections.js';
+import { useSettingsStore } from '../../stores/settings.js';
 import { beginTabDrag } from './tab-drag.js';
 
 const s: Record<string, React.CSSProperties> = {
@@ -48,11 +48,6 @@ const s: Record<string, React.CSSProperties> = {
     maxWidth: 200, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
   },
   dirtyDot: { width: 6, height: 6, borderRadius: '50%', background: 'var(--color-warning)', flexShrink: 0 },
-  betaBadge: {
-    fontSize: 11, lineHeight: '14px', padding: '0 5px', borderRadius: 8,
-    border: '1px solid var(--color-accent-text)', color: 'var(--color-accent-text)',
-    textTransform: 'uppercase', letterSpacing: 0.4, flexShrink: 0,
-  },
   pinnedDivider: { width: 1, alignSelf: 'stretch', flexShrink: 0, background: 'var(--color-border-strong)' },
   renameInput: {
     width: 130, minWidth: 72, border: '1px solid var(--color-focus)', borderRadius: 2,
@@ -63,16 +58,11 @@ const s: Record<string, React.CSSProperties> = {
 
 const kindIcon: Record<WorkspaceTab['kind'], IconName> = {
   welcome: 'home',
-  query: 'query',
-  sql: 'sql',
-  collection: 'collection',
-  history: 'history',
-  'connection-settings': 'connection',
+  note: 'notes',
+  connections: 'connection',
   settings: 'settings',
+  activity: 'history',
   'release-notes': 'notes',
-  admin: 'admin',
-  'change-stream': 'stream',
-  'data-transfer': 'transfer',
   updates: 'update',
 };
 
@@ -90,11 +80,10 @@ interface ScrollDrag {
 }
 
 export function TabBar({ group = 0, actions = true }: { group?: number; actions?: boolean }) {
-  const { tabs, activeTabId, focused, closeTabs, setTabPinned, renameTab, moveTab } = useWorkspaceStore(useShallow(state => ({
+  const { tabs, activeTabId, focused, setTabPinned, renameTab, moveTab } = useWorkspaceStore(useShallow(state => ({
     tabs: state.tabs,
     activeTabId: state.groups[group]?.active,
     focused: state.groups[group]?.active === state.activeTabId,
-    closeTabs: state.closeTabs,
     setTabPinned: state.setTabPinned,
     renameTab: state.renameTab,
     moveTab: state.moveTab,
@@ -231,11 +220,11 @@ export function TabBar({ group = 0, actions = true }: { group?: number; actions?
         onSelect: () => setTabPinned(tab.id, !tab.pinned),
       },
       { label: 'Split Right', disabled: groupTabs.length < 2, onSelect: () => moveTab(tabId, { group, edge: 'right' }) },
-      { label: 'Close', separatorBefore: true, onSelect: () => closeTabs([tabId]) },
-      { label: 'Close Others', disabled: others.length === 0, onSelect: () => closeTabs(others) },
-      { label: 'Close Tabs to the Left', disabled: left.length === 0, onSelect: () => closeTabs(left) },
-      { label: 'Close Tabs to the Right', disabled: right.length === 0, onSelect: () => closeTabs(right) },
-      { label: 'Close All Tabs', danger: true, separatorBefore: true, disabled: allUnpinned.length === 0, onSelect: () => closeTabs(allUnpinned) },
+      { label: 'Close', separatorBefore: true, onSelect: () => void requestCloseTabs([tabId]) },
+      { label: 'Close Others', disabled: others.length === 0, onSelect: () => void requestCloseTabs(others) },
+      { label: 'Close Tabs to the Left', disabled: left.length === 0, onSelect: () => void requestCloseTabs(left) },
+      { label: 'Close Tabs to the Right', disabled: right.length === 0, onSelect: () => void requestCloseTabs(right) },
+      { label: 'Close All Tabs', danger: true, separatorBefore: true, disabled: allUnpinned.length === 0, onSelect: () => void requestCloseTabs(allUnpinned) },
     ];
   };
 
@@ -386,12 +375,11 @@ function Tab({
   onCancelRename,
   onContextMenu,
 }: TabProps) {
-  const { setActiveTab, setTabPinned, closeTab } = useWorkspaceStore(useShallow((state) => ({
+  const { setActiveTab, setTabPinned } = useWorkspaceStore(useShallow((state) => ({
     setTabPinned: state.setTabPinned,
     setActiveTab: state.setActiveTab,
-    closeTab: state.closeTab,
   })));
-  const connectionId = tab.kind === 'connection-settings' ? tab.profileId : tab.connectionId;
+  const connectionId = tab.connectionId;
   const profile = useConnectionStore(state => state.profiles.find(p => p.id === connectionId));
   const inputRef = useRef<HTMLInputElement>(null);
   const cancelledRef = useRef(false);
@@ -416,12 +404,12 @@ function Tab({
       onClick={event => {
         if (!renaming && !(event.target as Element).closest('button')) setActiveTab(tab.id);
       }}
-      onAuxClick={event => { if (event.button === 1) closeTab(tab.id); }}
+      onAuxClick={event => { if (event.button === 1) void requestCloseTabs([tab.id]); }}
       onPointerDown={event => { if (!renaming) beginTabDrag(event, tab.id); }}
       title={`${tab.kind}: ${tab.title}${tab.dirty ? ' (modified)' : ''}${profile ? ' — ' + profile.name : ''}`}
     >
       {profile && <span data-tab-color aria-hidden="true" style={{
-        ...s.tabColor, backgroundColor: profile.color ?? 'var(--color-success)',
+        ...s.tabColor, backgroundColor: profile.color ?? 'var(--color-accent)',
       }} />}
       {renaming ? (
         <div style={s.tabIdentity}>
@@ -481,7 +469,7 @@ function Tab({
         onClick={(event) => {
           event.stopPropagation();
           if (tab.pinned) setTabPinned(tab.id, false);
-          else closeTab(tab.id);
+          else void requestCloseTabs([tab.id]);
         }}
       >
         {tab.pinned ? <PinIcon /> : <span className="workspace-tab-cross" aria-hidden="true">&#x2715;</span>}
@@ -518,44 +506,19 @@ function PinIcon() {
 }
 
 export function WorkspaceActions() {
-  const openQuery = useWorkspaceStore(state => state.openQuery);
-  const openSql = useWorkspaceStore(state => state.openSql);
-  const openGlobalSearch = useCommandPaletteStore(state => state.open);
-  const openDataTransfer = useDataTransferStore(state => state.open);
-  const toolbar = useSettingsStore(state => state.settings.toolbar);
-  const hasToolbarActions = Object.values(toolbar).some(Boolean);
-  if (!hasToolbarActions) return null;
+  const openNote = useWorkspaceStore(state => state.openNote);
+  const openPalette = useCommandPaletteStore(state => state.open);
+  const { note, search } = useSettingsStore(state => state.settings.toolbar);
+  if (!note && !search) return null;
   return (
     <div style={s.actions} data-testid="workspace-tab-actions">
-      {toolbar.query && (
-        <button type="button" onClick={() => openQuery()} className="btn btn-quiet" title="New query tab">
-          <Icon name="query" /> <span className="workspace-action-label">New query</span>
-        </button>
-      )}
-      {toolbar.sql && (
-        <button type="button" onClick={() => openSql()} className="btn btn-quiet" title="New SQL tab (SQL is translated to MongoDB)">
-          <Icon name="sql" />
-          <span className="workspace-action-label">New SQL <span style={s.betaBadge}>beta</span></span>
-        </button>
-      )}
-      {toolbar.search && (
-        <button
-          type="button"
-          aria-label="Open global search"
-          onClick={openGlobalSearch}
-          className="btn btn-quiet"
-          title={`Global search (${SEARCH_SHORTCUT})`}
-        >
-          <Icon name="search" />
-          <span className="workspace-action-label">Search <kbd>{SEARCH_SHORTCUT}</kbd></span>
-        </button>
-      )}
-      {toolbar.transfer && (
-        <button type="button" onClick={() => openDataTransfer()} className="btn btn-quiet" title="Import files or copy collections">
-          <Icon name="transfer" />
-          <span className="workspace-action-label">Transfer</span>
-        </button>
-      )}
+      {note && <button type="button" onClick={openNote} className="btn btn-quiet" title="New note">
+        <Icon name="notes" /> <span className="workspace-action-label">New note</span>
+      </button>}
+      {search && <button type="button" aria-label="Command Palette" onClick={openPalette} className="btn btn-quiet"
+        title={`Command Palette (${SEARCH_SHORTCUT})`}>
+        <Icon name="search" /> <span className="workspace-action-label">Search <kbd>{SEARCH_SHORTCUT}</kbd></span>
+      </button>}
     </div>
   );
 }

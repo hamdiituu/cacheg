@@ -1,15 +1,4 @@
-export const AUDIT_CATEGORIES = [
-  'connection',
-  'query',
-  'cursor',
-  'documents',
-  'schema',
-  'administration',
-  'change-stream',
-  'gridfs',
-  'export',
-  'data-transfer',
-] as const;
+export const AUDIT_CATEGORIES = ['connection', 'saved', 'settings'] as const;
 
 export const AUDIT_STATUSES = [
   'running',
@@ -20,7 +9,7 @@ export const AUDIT_STATUSES = [
 ] as const;
 
 export const AUDIT_ORIGINS = ['user', 'background', 'system'] as const;
-export const AUDIT_OPERATION_CLASSES = ['read', 'write', 'connection', 'background', 'admin'] as const;
+export const AUDIT_OPERATION_CLASSES = ['write', 'connection'] as const;
 
 export type AuditCategory = typeof AUDIT_CATEGORIES[number];
 export type AuditStatus = typeof AUDIT_STATUSES[number];
@@ -29,14 +18,11 @@ export type AuditOperationClass = typeof AUDIT_OPERATION_CLASSES[number];
 
 export interface AuditLogEntry {
   id: string;
-  correlationId?: string;
   startedAt: number;
   completedAt?: number;
   durationMs?: number;
   connectionId?: string;
   connectionName: string;
-  database?: string;
-  collection?: string;
   category: AuditCategory;
   action: string;
   origin: AuditOrigin;
@@ -46,15 +32,11 @@ export interface AuditLogEntry {
   detail?: Record<string, unknown>;
   errorCategory?: string;
   errorMessage?: string;
-  resultCount?: number;
-  affectedCount?: number;
 }
 
 export interface AuditFilter {
   text?: string;
   connectionId?: string;
-  database?: string;
-  collection?: string;
   category?: AuditCategory;
   action?: string;
   origin?: AuditOrigin;
@@ -72,7 +54,6 @@ export interface AuditListPage {
 
 export interface AuditSummary {
   total: number;
-  reads: number;
   writes: number;
   connections: number;
   errors: number;

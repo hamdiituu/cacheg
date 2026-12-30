@@ -14,85 +14,55 @@ pub struct ConnectionGroup {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TlsOptions {
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allow_invalid_certificates: Option<bool>,
-}
-
-/// Non-secret driver options. Passwords and keys live in the vault only.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ConnectionOptions {
-    #[serde(rename = "connectTimeoutMS", skip_serializing_if = "Option::is_none")]
-    pub connect_timeout_ms: Option<u64>,
-    #[serde(rename = "serverSelectionTimeoutMS", skip_serializing_if = "Option::is_none")]
-    pub server_selection_timeout_ms: Option<u64>,
-    #[serde(rename = "socketTimeoutMS", skip_serializing_if = "Option::is_none")]
-    pub socket_timeout_ms: Option<u64>,
-    #[serde(rename = "timeoutMS", skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_pool_size: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub min_pool_size: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub read_preference: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_reads: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_writes: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub direct_connection: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub app_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub auth_mechanism: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub auth_source: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub username: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tls: Option<TlsOptions>,
+pub struct ConnectionFields {
+    pub group_id: Option<String>,
+    pub name: String,
+    pub color: Option<String>,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub tls: bool,
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionProfile {
     pub id: String,
-    pub group_id: Option<String>,
-    pub name: String,
-    pub color: Option<String>,
-    /// Contains no userinfo; enforced when the profile is saved.
-    pub uri_redacted: String,
-    pub default_database: Option<String>,
-    pub read_only: bool,
-    pub options: ConnectionOptions,
+    #[serde(flatten)]
+    pub fields: ConnectionFields,
     pub has_secret: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
-const PROFILE_COLUMNS: &str = "id, group_id, name, color, uri_redacted, default_database, read_only, \
-                               has_secret, options_json, created_at, updated_at";
+pub enum SecretBlobChange {
+    Keep,
+    Clear,
+    Replace(Vec<u8>),
+}
+
+const PROFILE_COLUMNS: &str = "id, group_id, name, color, host, port, username, tls, read_only, created_at, updated_at";
+const HAS_SECRET: &str = "EXISTS (SELECT 1 FROM secrets WHERE secrets.key = 'profile:' || connection_profiles.id)";
 
 fn profile(row: &Row) -> rusqlite::Result<ConnectionProfile> {
-    let options: String = row.get(8)?;
     Ok(ConnectionProfile {
-        id: row.get(0)?,
-        group_id: row.get(1)?,
-        name: row.get(2)?,
-        color: row.get(3)?,
-        uri_redacted: row.get(4)?,
-        default_database: row.get(5)?,
-        read_only: row.get(6)?,
-        has_secret: row.get(7)?,
-        options: serde_json::from_str(&options)
-            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, e.into()))?,
-        created_at: row.get(9)?,
-        updated_at: row.get(10)?,
+        id: row.get("id")?,
+        fields: ConnectionFields {
+            group_id: row.get("group_id")?,
+            name: row.get("name")?,
+            color: row.get("color")?,
+            host: row.get("host")?,
+            port: row.get("port")?,
+            username: row.get("username")?,
+            tls: row.get("tls")?,
+            read_only: row.get("read_only")?,
+        },
+        has_secret: row.get("has_secret")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
     })
 }
 
@@ -109,54 +79,80 @@ fn group(row: &Row) -> rusqlite::Result<ConnectionGroup> {
 impl Database {
     pub fn profiles(&self) -> Result<Vec<ConnectionProfile>> {
         let db = self.lock();
-        db.prepare(&format!("SELECT {PROFILE_COLUMNS} FROM connection_profiles ORDER BY name ASC"))
-            .and_then(|mut statement| statement.query_map([], profile)?.collect())
-            .persist("list profiles")
+        db.prepare(&format!(
+            "SELECT {PROFILE_COLUMNS}, {HAS_SECRET} AS has_secret FROM connection_profiles ORDER BY name ASC"
+        ))
+        .and_then(|mut statement| statement.query_map([], profile)?.collect())
+        .persist("list profiles")
     }
 
     pub fn profile(&self, id: &str) -> Result<Option<ConnectionProfile>> {
         self.lock()
-            .query_row(&format!("SELECT {PROFILE_COLUMNS} FROM connection_profiles WHERE id = ?"), [id], profile)
+            .query_row(
+                &format!("SELECT {PROFILE_COLUMNS}, {HAS_SECRET} AS has_secret FROM connection_profiles WHERE id = ?"),
+                [id],
+                profile,
+            )
             .optional()
             .persist("read profile")
     }
 
-    /// Insert the profile, or replace everything but `created_at` when it exists.
-    pub fn save_profile(&self, p: &ConnectionProfile) -> Result<()> {
-        let options =
-            serde_json::to_string(&p.options).map_err(|e| crate::error::AppError::persistence("save profile", e))?;
-        self.lock()
-            .execute(
-                &format!(
-                    "INSERT INTO connection_profiles ({PROFILE_COLUMNS})
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                     ON CONFLICT(id) DO UPDATE SET
-                       group_id = excluded.group_id, name = excluded.name, color = excluded.color,
-                       uri_redacted = excluded.uri_redacted, default_database = excluded.default_database,
-                       read_only = excluded.read_only, has_secret = excluded.has_secret,
-                       options_json = excluded.options_json, updated_at = excluded.updated_at"
-                ),
-                params![
-                    p.id,
-                    p.group_id,
-                    p.name,
-                    p.color,
-                    p.uri_redacted,
-                    p.default_database,
-                    p.read_only,
-                    p.has_secret,
-                    options,
-                    p.created_at,
-                    p.updated_at,
-                ],
-            )
-            .persist("save profile")?;
-        Ok(())
+    /// Commit the public fields and credential change together.
+    pub fn save_profile(&self, p: &ConnectionProfile, secret: SecretBlobChange) -> Result<()> {
+        let mut db = self.lock();
+        let tx = db.transaction().persist("save profile")?;
+        let f = &p.fields;
+        tx.execute(
+            &format!(
+                "INSERT INTO connection_profiles ({PROFILE_COLUMNS})
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                   group_id = excluded.group_id, name = excluded.name, color = excluded.color,
+                   host = excluded.host, port = excluded.port, username = excluded.username,
+                   tls = excluded.tls, read_only = excluded.read_only, updated_at = excluded.updated_at"
+            ),
+            params![
+                p.id,
+                f.group_id,
+                f.name,
+                f.color,
+                f.host,
+                f.port,
+                f.username,
+                f.tls,
+                f.read_only,
+                p.created_at,
+                p.updated_at
+            ],
+        )
+        .persist("save profile")?;
+        let key = format!("profile:{}", p.id);
+        match secret {
+            SecretBlobChange::Keep => {}
+            SecretBlobChange::Clear => {
+                tx.execute("DELETE FROM secrets WHERE key = ?", [key]).persist("clear password")?;
+            }
+            SecretBlobChange::Replace(blob) => {
+                tx.execute(
+                    "INSERT INTO secrets (key, blob, created_at, updated_at) VALUES (?, ?, ?3, ?3)
+                     ON CONFLICT(key) DO UPDATE SET blob = excluded.blob, updated_at = excluded.updated_at",
+                    params![key, blob, p.updated_at],
+                )
+                .persist("save password")?;
+            }
+        }
+        tx.commit().persist("save profile")
     }
 
     pub fn remove_profile(&self, id: &str) -> Result<()> {
-        self.lock().execute("DELETE FROM connection_profiles WHERE id = ?", [id]).persist("delete profile")?;
-        Ok(())
+        let mut db = self.lock();
+        let tx = db.transaction().persist("delete profile")?;
+        tx.execute("DELETE FROM secrets WHERE key = ?", [format!("profile:{id}")]).persist("delete password")?;
+        let removed = tx.execute("DELETE FROM connection_profiles WHERE id = ?", [id]).persist("delete profile")?;
+        if removed == 0 {
+            return Err(crate::error::AppError::not_found("Connection profile not found."));
+        }
+        tx.commit().persist("delete profile")
     }
 
     pub fn groups(&self) -> Result<Vec<ConnectionGroup>> {

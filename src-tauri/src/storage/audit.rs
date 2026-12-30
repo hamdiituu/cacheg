@@ -8,23 +8,17 @@ use crate::error::Result;
 pub struct FinishAudit {
     pub status: &'static str,
     pub duration_ms: Option<f64>,
-    pub operation_class: Option<&'static str>,
     pub error_category: Option<String>,
     pub error_message: Option<String>,
-    pub result_count: Option<i64>,
-    pub affected_count: Option<i64>,
 }
 
-const COLUMNS: [(&str, &str); 18] = [
+const COLUMNS: [(&str, &str); 14] = [
     ("id", "id"),
-    ("correlationId", "correlation_id"),
     ("startedAt", "started_at"),
     ("completedAt", "completed_at"),
     ("durationMs", "duration_ms"),
     ("connectionId", "connection_id"),
     ("connectionName", "connection_name"),
-    ("database", "database_name"),
-    ("collection", "collection_name"),
     ("category", "category"),
     ("action", "action"),
     ("origin", "origin"),
@@ -33,14 +27,10 @@ const COLUMNS: [(&str, &str); 18] = [
     ("summary", "summary"),
     ("errorCategory", "error_category"),
     ("errorMessage", "error_message"),
-    ("resultCount", "result_count"),
 ];
 
 fn entry(row: &Row) -> rusqlite::Result<Value> {
     let mut out = row_to_json(row, &COLUMNS, &[])?;
-    if let Some(count) = row.get::<_, Option<i64>>("affected_count")? {
-        out.insert("affectedCount".into(), count.into());
-    }
     if let Some(text) = row.get::<_, Option<String>>("detail_json")? {
         match serde_json::from_str::<Value>(&text) {
             Ok(detail @ Value::Object(_)) => out.insert("detail".into(), detail),
@@ -57,14 +47,12 @@ fn build_where(filter: &Value) -> Where {
     if let Some(text) = filter["text"].as_str().map(str::trim).filter(|text| !text.is_empty()) {
         out.and(
             "?1 IS NOT NULL AND (summary LIKE ?1 OR action LIKE ?1 OR connection_name LIKE ?1 \
-             OR database_name LIKE ?1 OR collection_name LIKE ?1 OR detail_json LIKE ?1)",
+             OR detail_json LIKE ?1)",
             format!("%{text}%"),
         );
     }
     for (key, column) in [
         ("connectionId", "connection_id"),
-        ("database", "database_name"),
-        ("collection", "collection_name"),
         ("category", "category"),
         ("action", "action"),
         ("origin", "origin"),
@@ -90,17 +78,14 @@ impl Database {
         self.lock()
             .execute(
                 "INSERT INTO operation_audit
-                   (id, correlation_id, started_at, connection_id, connection_name, database_name,
-                    collection_name, category, action, origin, operation_class, status, summary, detail_json)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)",
+                   (id, started_at, connection_id, connection_name, category, action, origin,
+                    operation_class, status, summary, detail_json)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)",
                 params![
                     text("id"),
-                    text("correlationId"),
                     entry.get("startedAt").and_then(Value::as_i64),
                     text("connectionId"),
                     text("connectionName"),
-                    text("database"),
-                    text("collection"),
                     text("category"),
                     text("action"),
                     text("origin"),
@@ -118,18 +103,14 @@ impl Database {
             .execute(
                 "UPDATE operation_audit SET
                    completed_at = ?, duration_ms = ?, status = ?,
-                   operation_class = COALESCE(?, operation_class),
-                   error_category = ?, error_message = ?, result_count = ?, affected_count = ?
+                   error_category = ?, error_message = ?
                  WHERE id = ?",
                 params![
                     completed_at,
                     update.duration_ms,
                     update.status,
-                    update.operation_class,
                     update.error_category,
                     update.error_message,
-                    update.result_count,
-                    update.affected_count,
                     id,
                 ],
             )
@@ -181,7 +162,6 @@ impl Database {
             let mut out = db.query_row(
                 &format!(
                     "SELECT COUNT(*) AS total,
-                       COALESCE(SUM(operation_class = 'read'), 0) AS reads,
                        COALESCE(SUM(operation_class = 'write'), 0) AS writes,
                        COALESCE(SUM(operation_class = 'connection'), 0) AS connections,
                        COALESCE(SUM(status IN ('error','interrupted')), 0) AS errors,
@@ -192,7 +172,6 @@ impl Database {
                 |row| {
                     let columns = [
                         ("total", "total"),
-                        ("reads", "reads"),
                         ("writes", "writes"),
                         ("connections", "connections"),
                         ("errors", "errors"),

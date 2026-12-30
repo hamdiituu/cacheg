@@ -52,31 +52,6 @@ export function requireTarget(platform, arch) {
   return { platform, arch };
 }
 
-export function packagedApplication(platform, arch, root = rootDirectory) {
-  requireTarget(platform, arch);
-  const directory = path.join(root, 'out', `MongoG-${platform}-${arch}`);
-  if (platform === 'darwin') {
-    return {
-      directory,
-      executable: path.join(directory, 'MongoG.app', 'Contents', 'MacOS', 'MongoG'),
-      resources: path.join(directory, 'MongoG.app', 'Contents', 'Resources'),
-      bundle: path.join(directory, 'MongoG.app'),
-    };
-  }
-  const executableCandidates = platform === 'win32'
-    ? ['MongoG.exe', 'mongog.exe']
-    : ['mongog', 'MongoG'];
-  const executable = executableCandidates
-    .map((name) => path.join(directory, name))
-    .find(existsSync) ?? path.join(directory, executableCandidates[0]);
-  return {
-    directory,
-    executable,
-    resources: path.join(directory, 'resources'),
-    bundle: directory,
-  };
-}
-
 export function walkFiles(directory) {
   if (!existsSync(directory)) return [];
   const result = [];
@@ -93,12 +68,12 @@ export function releaseAssetNames(platform, arch, version = packageMetadata.vers
   const unsigned = options.unsigned === true;
   const marker = unsigned ? '-UNSIGNED' : '';
   if (platform === 'darwin') {
-    return [`MongoG-${version}${marker}-macOS-${arch}.dmg`, `MongoG-${version}${marker}-macOS-${arch}.zip`];
+    return [`CacheG-${version}${marker}-macOS-${arch}.dmg`, `CacheG-${version}${marker}-macOS-${arch}.zip`];
   }
   if (platform === 'win32') {
-    return [`MongoG-Setup-${version}${marker}-win-${arch}.exe`];
+    return [`CacheG-Setup-${version}${marker}-win-${arch}.exe`];
   }
-  return [`mongog-${version}${marker}-1.x86_64.rpm`];
+  return [`cacheg-${version}${marker}-1.x86_64.rpm`];
 }
 
 export function expectedReleaseAssetNames(version = packageMetadata.version, options = {}) {
@@ -127,8 +102,4 @@ export function releaseTagVersion(tag) {
     throw new Error(`Release tag must use vX.Y.Z syntax: ${tag || '<empty>'}`);
   }
   return tag.slice(1);
-}
-
-export function isRecoverableDmgDetachFailure(output) {
-  return output.includes('hdiutil detach') && output.includes('No such file or directory');
 }

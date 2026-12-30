@@ -1,213 +1,94 @@
-import { APP_VERSION } from '../fixtures/app-version.js';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { expect, test } from '../fixtures/cacheg-test.js';
+import { openView } from '../helpers/ui.js';
 
-import type { Locator } from '@playwright/test';
-import { MongoClient } from 'mongodb';
-
-import { expect, test } from '../fixtures/mongog-test.js';
-import { redirectOpenDialogs, redirectSaveDialogs } from '../helpers/dialogs.js';
-import { removeElectronUserData } from '../helpers/electron-lifecycle.js';
-import { createE2EHarness } from '../helpers/harness.js';
-import {
-  collectionColumnNames,
-  dragHorizontalSeparator,
-  dragVerticalSeparator,
-  expectCancelBelowSpinner,
-  expectQueryColumnsFillWidth,
-  expectQueryEditorFullHeight,
-  expectQueryErrorOnLine,
-  expectViewportLocked,
-  expectWorkspaceSurfaceFullWidth,
-  queryColumnNames,
-  setEditorValueByLabel,
-  setMonacoValue,
-  setQueryEditorValue,
-} from '../helpers/ui.js';
-import { usesTauri } from '../helpers/tauri-app.js';
-import { inspectUpdateConfiguration, startUpdateFeed } from '../helpers/updates.js';
-
-test('update available is surfaced in the sidebar after consent is declined', async ({ mongog }) => {
-  const harness = createE2EHarness(mongog);
-  const { launch, closeApplication, mongoUri, userDataPath, databaseName } = harness;
-  const page = await launch({ MONGOG_UPDATE_E2E_VERSION: '9.9.9' });
-  const websiteDelivery = process.platform === 'win32';
-  // Decline the startup action; the update stays 'available' and the sidebar
-  // badge + Updates tab remain reachable.
-  page.once('dialog', (dialog) => dialog.dismiss());
-
-  const updateButton = page.getByRole('button', {
-    name: 'Update 9.9.9 available',
-  });
-  await expect(updateButton).toBeVisible();
-  await expect(page.getByTitle(/MongoG version /)).toContainText(`v${APP_VERSION}`);
-
-  await updateButton.click();
-  await expect(page.getByTestId('updates-view')).toBeVisible();
-  await expect(page.locator('[data-tab-kind="updates"]')).toHaveCount(1);
-  await expect(page.getByText('A new version (v9.9.9) is available.', { exact: true })).toBeVisible();
-  if (websiteDelivery) {
-    const downloadLink = page.getByRole('link', { name: 'Download from mongog.com' });
-    await expect(downloadLink).toHaveAttribute('href', 'https://mongog.com/releases');
-    await expect(downloadLink).toHaveAttribute('target', '_blank');
-    await expect(page.getByRole('button', { name: 'Download now' })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Restart & Install' })).toHaveCount(0);
-  } else {
-    await expect(page.getByRole('button', { name: 'Download now' })).toBeVisible();
-  }
-  await expect(page.getByRole('button', { name: 'Remind me later' })).toBeVisible();
-  await expect(page.getByText("What's new in v9.9.9", { exact: true })).toBeVisible();
-
-  await page.getByRole('button', { name: 'Remind me later' }).click();
-  await expect(updateButton).toHaveCount(0);
-});
-
-test('update available exposes the platform delivery action', async ({ mongog }) => {
-  const harness = createE2EHarness(mongog);
-  const { launch, closeApplication, mongoUri, userDataPath, databaseName } = harness;
-  const page = await launch({ MONGOG_UPDATE_E2E_VERSION: '9.9.9' });
-  const websiteDelivery = process.platform === 'win32';
-  // If the startup consent prompt appears before we attach this handler,
-  // Playwright auto-dismisses it (declare intent explicitly for clarity): that
-  // keeps the phase 'available' so we can inspect the platform action below.
-  page.once('dialog', (dialog) => dialog.dismiss());
-
-  const sidebarBadge = page.getByRole('button', {
-    name: 'Update 9.9.9 available',
-  });
-  await expect(sidebarBadge).toBeVisible();
-  await sidebarBadge.click();
-  await expect(page.getByTestId('updates-view')).toBeVisible();
-  await expect(page.locator('[data-tab-kind="updates"]')).toHaveCount(1);
-  if (websiteDelivery) {
-    const downloadLink = page.getByRole('link', { name: 'Download from mongog.com' });
-    await expect(downloadLink).toHaveAttribute('href', 'https://mongog.com/releases');
-    await expect(page.getByRole('button', { name: 'Download now' })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Restart & Install' })).toHaveCount(0);
-  } else {
-    const downloadButton = page.getByRole('button', { name: 'Download now' });
-    await expect(downloadButton).toBeVisible();
-    await downloadButton.click();
-    const restartButton = page.getByRole('button', { name: 'Restart & Install' });
-    await expect(restartButton).toBeVisible();
-    await expect(page.getByText('Download finished. Restart the app to install.', { exact: true }))
-      .toBeVisible();
-  }
-});
-
-test('packaged updater follows the platform download policy with a real generic feed', async ({ mongog }) => {
-  const harness = createE2EHarness(mongog);
-  const { launch, closeApplication, mongoUri, userDataPath, databaseName } = harness;
-  const cachePath = await mkdtemp(join(tmpdir(), 'mongog-update-cache-e2e-'));
-  const feed = await startUpdateFeed('9.9.9');
-  const websiteDelivery = process.platform === 'win32';
-  try {
-    const page = await launch({
-      MONGOG_UPDATE_FEED_URL: feed.url,
-      MONGOG_UPDATE_E2E_VERSION: '',
-      MONGOG_UPDATE_E2E_CACHE_PATH: cachePath,
-    });
-    page.once('dialog', (dialog) => dialog.dismiss());
-    if (!usesTauri) await inspectUpdateConfiguration(harness.application!, cachePath);
-
-    await expect.poll(() => feed.requests).toContain(`/update/${feed.manifest}`);
-    const manifestObservation = feed.observations.find((item) => item.path === `/update/${feed.manifest}`);
-    expect(manifestObservation?.deviceId).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
-    );
-    const badge = page.getByRole('button', {
-      name: 'Update 9.9.9 available',
-    });
-    await expect(badge).toBeVisible();
-    await badge.click();
-    if (websiteDelivery) {
-      await expect(page.getByRole('link', { name: 'Download from mongog.com' }))
-        .toHaveAttribute('href', 'https://mongog.com/releases');
-      expect(feed.requests).not.toContain(`/update/${feed.artifact}`);
-      await expect(page.getByRole('button', { name: 'Download now' })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Restart & Install' })).toHaveCount(0);
+async function feed(response: 'valid' | 'bad-checksum' | 'missing' | 'current' = 'valid') {
+  const payload = 'fake update package';
+  const hash = createHash('sha512').update(response === 'bad-checksum' ? 'different content' : payload).digest('base64');
+  const version = response === 'current' ? '0.1.0' : '0.2.0';
+  const requests: Array<{ path: string; id?: string }> = [];
+  const server = createServer((request, reply) => {
+    const path = request.url ?? '';
+    requests.push({ path, id: request.headers['x-cacheg-device-id'] as string | undefined });
+    if (/latest(?:-mac|-linux)?\.yml$/.test(path)) {
+      reply.end(`version: ${version}\nfiles:\n  - url: setup.bin\n    sha512: ${hash}\n    size: ${payload.length}\n`);
+    } else if (response === 'missing') {
+      reply.writeHead(404).end();
     } else {
-      await expect(page.getByRole('button', { name: 'Download now' })).toBeVisible();
-      expect(feed.requests).not.toContain(`/update/${feed.artifact}`);
-      await page.getByRole('button', { name: 'Download now' }).click();
-      await expect.poll(() => feed.requests).toContain(`/update/${feed.artifact}`);
-      expect(feed.observations.find((item) => item.path === `/update/${feed.artifact}`)?.deviceId)
-        .toBe(manifestObservation?.deviceId);
-      await expect(page.getByRole('button', { name: 'Restart & Install' })).toBeVisible();
-      await expect(page.getByText('Download finished. Restart the app to install.', { exact: true })).toBeVisible();
-      const downloaded = await readFile(join(cachePath, 'mongog-updater', 'pending', feed.artifact));
-      expect(createHash('sha512').update(downloaded).digest('base64')).toBe(feed.sha512);
+      reply.end(payload);
     }
-    const manifestCount = feed.observations.filter((item) => item.path === `/update/${feed.manifest}`).length;
-    const relaunched = await mongog.relaunch({
-      MONGOG_UPDATE_FEED_URL: feed.url,
-      MONGOG_UPDATE_E2E_VERSION: '',
-      MONGOG_UPDATE_E2E_CACHE_PATH: cachePath,
-    });
-    relaunched.page.once('dialog', (dialog) => dialog.dismiss());
-    await expect.poll(() => feed.observations.filter((item) => item.path === `/update/${feed.manifest}`).length)
-      .toBeGreaterThan(manifestCount);
-    expect(feed.observations.filter((item) => item.path === `/update/${feed.manifest}`).at(-1)?.deviceId)
-      .toBe(manifestObservation?.deviceId);
-    // Deliberately do not install the fixture. Real NSIS/Squirrel/RPM installation
-    // remains protected by the separate user restart action.
-  } finally {
-    try { await closeApplication(); } finally {
-      await feed.close();
-      await removeElectronUserData(cachePath);
-    }
-  }
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/update`, requests,
+    close: () => new Promise<void>((done) => {
+      server.close(() => done());
+      server.closeAllConnections();
+    }),
+  };
+}
+
+test('without a feed startup makes no check and update actions are hidden', async ({ cacheg }) => {
+  const server = await feed();
+  try {
+    const { page } = await cacheg.launch();
+    await openView(page, 'Settings');
+    await expect(page.getByRole('heading', { name: 'About & updates', exact: true })).toBeVisible();
+    await expect(page.getByTestId('settings-view').getByText('CacheG 0.1.0', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Updates|Check for updates/, exact: true })).toHaveCount(0);
+    const result = await page.evaluate(() => window.cacheg.updates.check());
+    expect(result.phase).toBe('not-supported');
+    expect(server.requests).toEqual([]);
+  } finally { await server.close(); }
 });
 
-for (const failure of ['checksum', 'http'] as const) {
-  test(`packaged updater rejects a real ${failure} download failure`, async ({ mongog }) => {
-    test.skip(process.platform === 'win32', 'Windows never downloads update artifacts in-app.');
-    const harness = createE2EHarness(mongog);
-    const { launch, closeApplication } = harness;
-    const cachePath = await mkdtemp(join(tmpdir(), 'mongog-update-failure-e2e-'));
-    const feed = await startUpdateFeed('9.9.9', failure);
-    try {
-      const page = await launch({
-        MONGOG_UPDATE_FEED_URL: feed.url,
-        MONGOG_UPDATE_E2E_VERSION: '',
-        MONGOG_UPDATE_E2E_CACHE_PATH: cachePath,
-      });
-      page.once('dialog', (dialog) => dialog.dismiss());
-      if (!usesTauri) await inspectUpdateConfiguration(harness.application!, cachePath);
-      await page.getByRole('button', { name: 'Update 9.9.9 available' }).click();
-      expect(feed.requests).not.toContain(`/update/${feed.artifact}`);
-      await page.getByRole('button', { name: 'Download now' }).click();
-      await expect.poll(() => feed.requests).toContain(`/update/${feed.artifact}`);
-      await expect(page.getByTestId('updates-view')).toContainText(failure === 'checksum' ? /checksum mismatch/i : /503/);
-      await expect(page.getByRole('button', { name: 'Restart & Install' })).toHaveCount(0);
-      await expect(page.getByText('Download finished. Restart the app to install.', { exact: true })).toHaveCount(0);
-      expect(existsSync(join(cachePath, 'mongog-updater', 'pending', feed.artifact))).toBe(false);
-    } finally {
-      try { await closeApplication(); } finally {
-        await feed.close();
-        await removeElectronUserData(cachePath);
-      }
+test('declining consent leaves the available update and supports the platform delivery action', async ({ cacheg }) => {
+  const server = await feed();
+  try {
+    const { page } = await cacheg.launch({ feed: server.url });
+    await expect(page.getByRole('button', { name: 'Update available', exact: true })).toBeVisible();
+    expect(server.requests).toHaveLength(1);
+    expect(server.requests[0]?.id).toMatch(/^[0-9a-f-]{36}$/);
+    await page.getByRole('button', { name: 'Update available', exact: true }).click();
+    const view = page.getByTestId('updates-view');
+    await expect(view.getByText(/v0\.2\.0.*available/).first()).toBeVisible();
+    if (process.platform === 'win32') {
+      await expect(view.getByRole('link', { name: 'Download installer' })).toHaveAttribute('href', `${server.url}/setup.bin`);
+    } else {
+      await view.getByRole('button', { name: 'Download now' }).click();
+      await expect(view.getByRole('button', { name: 'Restart & Install' })).toBeVisible();
+      expect(server.requests.at(-1)?.path).toBe('/update/setup.bin');
+      expect(server.requests.at(-1)?.id).toBe(server.requests[0]?.id);
     }
+  } finally { await server.close(); }
+});
+
+for (const response of ['bad-checksum', 'missing'] as const) {
+  test(`rejects a ${response} package from the injected local feed`, async ({ cacheg }) => {
+    test.skip(process.platform === 'win32', 'Windows delivers an installer link.');
+    const server = await feed(response);
+    try {
+      const { page } = await cacheg.launch({ feed: server.url });
+      await page.getByRole('button', { name: 'Update available', exact: true }).click();
+      const view = page.getByTestId('updates-view');
+      await view.getByRole('button', { name: 'Download now' }).click();
+      await expect(view.getByText(response === 'missing' ? /404/ : /checksum mismatch/)).toBeVisible();
+      await expect(view.getByRole('button', { name: 'Restart & Install' })).toHaveCount(0);
+    } finally { await server.close(); }
   });
 }
 
-test('Updates tab is reachable from Settings and shows the neutral state without a badge', async ({ mongog }) => {
-  const harness = createE2EHarness(mongog);
-  const { launch, closeApplication, mongoUri, userDataPath, databaseName } = harness;
-  const page = await launch();
-  await expect(page.getByTitle(/MongoG version /)).toContainText(`v${APP_VERSION}`);
-  await expect(page.getByRole('button', { name: /^Update .* available$/ })).toHaveCount(0);
-
-  await page.getByRole('button', { name: 'Open application settings' }).click();
-  await expect(page.getByTestId('settings-view')).toBeVisible();
-  await page.getByRole('button', { name: 'Updates', exact: true }).click();
-  await expect(page.getByTestId('updates-view')).toBeVisible();
-  await expect(page.locator('[data-tab-kind="updates"]')).toHaveCount(1);
-  // The neutral launch points at an unreachable feed, so the check errors rather
-  // than reporting an update — no success/"available" text should be shown.
-  await expect(page.getByText('You are up to date.', { exact: true })).toHaveCount(0);
-  await expect(page.getByText(/A new version/)).toHaveCount(0);
+test('configured feed keeps Updates reachable from Settings even when current', async ({ cacheg }) => {
+  const server = await feed('current');
+  try {
+    const { page } = await cacheg.launch({ feed: server.url });
+    await openView(page, 'Settings');
+    await expect(page.getByRole('heading', { name: 'About & updates', exact: true })).toBeVisible();
+    await expect(page.getByTestId('settings-view').getByText('CacheG 0.1.0', { exact: true })).toBeVisible();
+    await page.getByTestId('settings-view').getByRole('button', { name: 'Updates', exact: true }).click();
+    await expect(page.getByTestId('updates-view').getByText('You are up to date.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Update available', exact: true })).toHaveCount(0);
+  } finally { await server.close(); }
 });

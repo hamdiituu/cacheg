@@ -62,6 +62,7 @@ export function ContextMenu({
           <button
             type="button"
             role="menuitem"
+            aria-label={item.label}
             disabled={item.disabled}
             onClick={() => {
               if (item.disabled) return;
@@ -84,7 +85,7 @@ export function ContextMenu({
             onMouseLeave={(event) => { event.currentTarget.style.background = 'transparent'; }}
           >
             <span style={{ flex: 1 }}>{item.label}</span>
-            {item.shortcut && <span style={{ color: theme.colors.textMuted, fontSize: 11 }}>{item.shortcut}</span>}
+            {item.shortcut && <span aria-hidden="true" style={{ color: theme.colors.textMuted, fontSize: 11 }}>{item.shortcut}</span>}
           </button>
         </div>
       ))}

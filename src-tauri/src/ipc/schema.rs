@@ -6,17 +6,13 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Map, Value};
 
-static SCHEMAS: LazyLock<HashMap<String, Value>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../gen/script-host/ipc-schemas.json")).expect("the build writes valid JSON")
-});
-const MAX_SQL_BYTES: usize = 256 * 1024;
-const MAX_BULK_BYTES: usize = 64 * 1024 * 1024;
-
+static SCHEMAS: LazyLock<HashMap<String, Value>> =
+    LazyLock::new(|| serde_json::from_str(include_str!("../../schema/ipc.json")).expect("the build writes valid JSON"));
 /// Validate and clean a payload: known fields only, names trimmed, defaults set.
 /// `None` for a channel that does not exist, else the problems found.
 pub fn check(channel: &str, payload: &mut Value) -> Option<Result<(), String>> {
     let schema = SCHEMAS.get(channel)?;
-    let result = apply(schema, payload, "").and_then(|()| refine(channel, payload));
+    let result = apply(schema, payload, "");
     Some(result)
 }
 
@@ -75,6 +71,11 @@ fn apply(schema: &Value, value: &mut Value, path: &str) -> Result<(), String> {
             }
         }
         Value::Number(number) => {
+            let integral = if schema["type"] == "integer" {
+                crate::settings::as_integer(&Value::Number(number.clone()))
+            } else {
+                None
+            };
             let number = number.as_f64().unwrap_or(f64::NAN);
             let limit = |name: &str| schema[name].as_f64();
             if limit("minimum").is_some_and(|minimum| number < minimum)
@@ -82,6 +83,9 @@ fn apply(schema: &Value, value: &mut Value, path: &str) -> Result<(), String> {
                 || limit("maximum").is_some_and(|maximum| number > maximum)
             {
                 return fail("number out of range");
+            }
+            if let Some(integral) = integral {
+                *value = integral.into();
             }
         }
         _ => {}
@@ -129,45 +133,6 @@ fn join(path: &str, name: &str) -> String {
     if path.is_empty() { name.into() } else { format!("{path}.{name}") }
 }
 
-/// The custom refinements, which JSON Schema cannot express. Names of databases
-/// and collections are checked where they are used.
-fn refine(channel: &str, payload: &Value) -> Result<(), String> {
-    let sql = |text: &Value| match text.as_str() {
-        Some(text) if text.len() > MAX_SQL_BYTES => {
-            Err(format!("SQL source must not exceed {} KiB as UTF-8.", MAX_SQL_BYTES / 1024))
-        }
-        _ => Ok(()),
-    };
-    let tab_sql = |tab: &Value| {
-        sql(&tab["sqlEditorContent"])?;
-        if tab["kind"] == "sql" { sql(&tab["editorContent"]) } else { Ok(()) }
-    };
-    match channel {
-        "mongog:conn:execute-sql" => sql(&payload["source"]),
-        "mongog:workspace:save" => payload["state"]["tabs"].as_array().into_iter().flatten().try_for_each(tab_sql),
-        "mongog:saved:item:create" | "mongog:saved:item:update" => tab_sql(&payload["payload"]["template"]),
-        "mongog:conn:collection:paste" => {
-            let sources = payload["documentsEjson"].as_array().into_iter().flatten().filter_map(Value::as_str);
-            crate::collection::check_paste_size(sources).map_err(|error| error.message)
-        }
-        "mongog:conn:collection:bulk-update" | "mongog:conn:collection:bulk-delete"
-            if payload.to_string().len() > MAX_BULK_BYTES =>
-        {
-            Err("The selection exceeds the 64 MiB limit; select fewer documents.".into())
-        }
-        "mongog:export:collection" if payload["scope"] == "current-page" && payload["cursorId"].is_null() => {
-            Err("cursorId: Current-page export requires a cursor.".into())
-        }
-        "mongog:settings:save"
-            if crate::settings::normalize_settings(&payload["settings"])["connection"]
-                != payload["settings"]["connection"] =>
-        {
-            Err("settings.connection.idleTimeoutMS: Unsupported connection idle timeout.".into())
-        }
-        _ => Ok(()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -213,17 +178,18 @@ mod tests {
                 }
             }
         }
-        assert_eq!(SCHEMAS.len(), 92);
+        assert_eq!(SCHEMAS.len(), 27);
         SCHEMAS.values().for_each(visit);
     }
 
     #[test]
     fn payloads_are_checked_and_cleaned() {
         let check = |channel: &str, mut payload: Value| {
-            check(&format!("mongog:{channel}"), &mut payload).expect("a known channel").map(|()| payload)
+            check(&format!("cacheg:{channel}"), &mut payload).expect("a known channel").map(|()| payload)
         };
-        let group = check("conn:create-group", json!({ "name": "A", "extra": 1 })).unwrap();
+        let group = check("conn:create-group", json!({ "name": " A " })).unwrap();
         assert_eq!(group, json!({ "name": "A" }));
+        assert!(check("conn:create-group", json!({ "name": "A", "extra": 1 })).is_err());
         assert_eq!(check("conn:create-group", json!({ "name": "" })).unwrap_err(), "name: too small");
         assert_eq!(check("conn:create-group", json!({})).unwrap_err(), "name: required");
         assert_eq!(check("updates:check", json!({ "a": 1 })).unwrap_err(), "a: unrecognized key");
@@ -233,16 +199,9 @@ mod tests {
         );
         let folder = json!({ "name": "  ", "connectionId": null, "parentId": null });
         assert!(check("saved:folder:create", folder).is_err());
-        assert!(check("export:cancel", json!({ "connectionId": "c", "jobId": "x" })).is_err());
-        let sql = |source: String| {
-            check("conn:execute-sql", json!({ "connectionId": "c", "database": "d", "source": source }))
-        };
-        assert!(sql("SELECT".into()).is_ok());
-        assert!(sql("ü".repeat(MAX_SQL_BYTES / 2 + 1)).is_err());
-        let settings = crate::settings::default_settings();
+        let mut settings = crate::settings::normalize_settings(&Value::Null);
         assert!(check("settings:save", json!({ "settings": settings })).is_ok());
-        let mut settings = settings;
-        settings["connection"]["idleTimeoutMS"] = 7.into();
+        settings["editor"]["fontSize"] = 200.into();
         assert!(check("settings:save", json!({ "settings": settings })).is_err());
     }
 }

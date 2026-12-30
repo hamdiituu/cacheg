@@ -44,14 +44,14 @@ function message(error: unknown): string {
 export const useSavedLibraryStore = create<SavedLibraryState>()((set, get) => ({
   folders: [],
   items: [],
-  expandedNodeIds: new Set(),
+  expandedNodeIds: new Set([savedRootNodeId(null)]),
   loading: false,
   error: null,
 
   load: async () => {
     set({ loading: true, error: null });
     try {
-      const snapshot = await window.mongog.saved.list();
+      const snapshot = await window.cacheg.saved.list();
       set({ folders: snapshot.folders, items: snapshot.items });
       const valid = new Set(snapshot.items.map((item) => item.id));
       const missing = useWorkspaceStore.getState().tabs
@@ -82,7 +82,7 @@ export const useSavedLibraryStore = create<SavedLibraryState>()((set, get) => ({
   createFolder: async (input) => {
     set({ error: null });
     try {
-      const folder = await window.mongog.saved.createFolder(input);
+      const folder = await window.cacheg.saved.createFolder(input);
       set((state) => ({ folders: [...state.folders, folder] }));
       get().setNodeExpanded(input.parentId ?? savedRootNodeId(input.connectionId), true);
       return folder;
@@ -95,7 +95,7 @@ export const useSavedLibraryStore = create<SavedLibraryState>()((set, get) => ({
   updateFolder: async (input) => {
     set({ error: null });
     try {
-      const folder = await window.mongog.saved.updateFolder(input);
+      const folder = await window.cacheg.saved.updateFolder(input);
       await get().load();
       return folder;
     } catch (error) {
@@ -107,7 +107,7 @@ export const useSavedLibraryStore = create<SavedLibraryState>()((set, get) => ({
   deleteFolder: async (id) => {
     set({ error: null });
     try {
-      const result = await window.mongog.saved.deleteFolder(id);
+      const result = await window.cacheg.saved.deleteFolder(id);
       const deletedFolders = new Set(result.deletedFolderIds);
       const deletedItems = new Set(result.deletedItemIds);
       set((state) => ({
@@ -124,7 +124,7 @@ export const useSavedLibraryStore = create<SavedLibraryState>()((set, get) => ({
   createItem: async (input) => {
     set({ error: null });
     try {
-      const item = await window.mongog.saved.createItem(input);
+      const item = await window.cacheg.saved.createItem(input);
       set((state) => ({ items: [...state.items, item] }));
       get().setNodeExpanded(input.folderId ?? savedRootNodeId(input.connectionId), true);
       return item;
@@ -137,9 +137,10 @@ export const useSavedLibraryStore = create<SavedLibraryState>()((set, get) => ({
   updateItem: async (input) => {
     set({ error: null });
     try {
-      const item = await window.mongog.saved.updateItem(input);
+      const previous = get().items.find((entry) => entry.id === input.id);
+      const item = await window.cacheg.saved.updateItem(input);
       set((state) => ({ items: replaceById(state.items, item) }));
-      syncOpenTabs([item]);
+      syncOpenTabs([item], previous);
       return item;
     } catch (error) {
       set({ error: message(error) });
@@ -150,7 +151,7 @@ export const useSavedLibraryStore = create<SavedLibraryState>()((set, get) => ({
   deleteItem: async (id) => {
     set({ error: null });
     try {
-      await window.mongog.saved.deleteItem(id);
+      await window.cacheg.saved.deleteItem(id);
       set((state) => ({ items: state.items.filter((item) => item.id !== id) }));
       useWorkspaceStore.getState().detachSavedItems([id]);
     } catch (error) {
@@ -167,15 +168,15 @@ export const useSavedLibraryStore = create<SavedLibraryState>()((set, get) => ({
   clearError: () => set({ error: null }),
 }));
 
-function syncOpenTabs(items: SavedItem[]): void {
+function syncOpenTabs(items: SavedItem[], previous?: SavedItem): void {
   const store = useWorkspaceStore.getState();
   for (const item of items) {
     const tab = store.tabs.find((candidate) => candidate.savedItemId === item.id);
     if (!tab) continue;
     store.updateTab(tab.id, {
       connectionId: item.connectionId,
-      database: item.database ?? undefined,
-      collection: item.collection ?? undefined,
+      title: tab.dirty && tab.title !== previous?.name ? tab.title : item.name,
+      editorContent: tab.dirty ? tab.editorContent : item.text,
     });
   }
 }

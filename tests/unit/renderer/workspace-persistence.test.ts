@@ -1,48 +1,22 @@
-import { describe, expect, it } from 'vitest';
-import type { WorkspaceTab } from '../../../src/shared/domain/index.js';
-import { persistedWorkspaceFingerprint } from '../../../src/renderer/workspace-persistence.js';
+import { expect, it } from 'vitest';
+import { workspaceSnapshot, persistedWorkspaceFingerprint } from '../../../src/renderer/workspace-persistence.js';
+import { useWorkspaceStore } from '../../../src/renderer/stores/workspace.js';
+import { ipcSchemas } from '../../../src/shared/ipc/index.js';
 
-const tab: WorkspaceTab = {
-  id: 'tab-1',
-  kind: 'collection',
-  title: 'inventory',
-  connectionId: 'conn-1',
-  database: 'shop',
-  collection: 'inventory',
-  collectionViewMode: 'documents',
-  documentsState: {
-    draft: { filter: '{}', sort: '', projection: '' },
-    applied: { filter: '{}', sort: '', projection: '' },
-  },
-};
-const base = { tabs: [tab], activeTabId: 'tab-1', sidebarWidth: 280 };
-
-describe('persisted workspace fingerprint', () => {
-  it('ignores renderer-only tab fields that main never stores', () => {
-    const rendererOnly = {
-      ...base,
-      tabs: [{
-        ...tab,
-        documentsColumnOrder: ['_id', 'sku'],
-        documentsColumnOrderManual: true,
-        documentsCriteriaOpen: false,
-        documentsPageSizeOverride: 25,
-        autoExecuteOnOpen: true,
-      }],
-    };
-    expect(persistedWorkspaceFingerprint(rendererOnly)).toBe(persistedWorkspaceFingerprint(base));
-  });
-
-  it.each([
-    ['title', { ...base, tabs: [{ ...tab, title: 'renamed' }] }],
-    ['criteria', { ...base, tabs: [{ ...tab, documentsState: { ...tab.documentsState!, draft: { filter: '{ a: 1 }', sort: '', projection: '' } } }] }],
-    ['active tab', { ...base, activeTabId: null }],
-    ['sidebar width', { ...base, sidebarWidth: 300 }],
-  ])('changes when persisted %s changes', (_label, changed) => {
-    expect(persistedWorkspaceFingerprint(changed)).not.toBe(persistedWorkspaceFingerprint(base));
-  });
-
-  it('returns null for a state main would reject, so the save is still attempted', () => {
-    expect(persistedWorkspaceFingerprint({ ...base, sidebarWidth: 10 })).toBeNull();
-  });
+it('persists content, layout, pins and width while omitting ephemeral store fields', () => {
+  const state = useWorkspaceStore.getState();
+  const note = state.openNote();
+  state.updateTab(note, { editorContent: 'draft', dirty: true });
+  state.setTabPinned(note, true);
+  state.moveTab(note, { group: 0, edge: 'right' });
+  state.setSidebarWidth(320);
+  const snapshot = workspaceSnapshot(useWorkspaceStore.getState());
+  expect(ipcSchemas['cacheg:workspace:save'].parse({ state: snapshot }).state).toEqual(snapshot);
+  expect(snapshot).not.toHaveProperty('recent');
+  expect(snapshot.sidebarWidth).toBe(320);
+  expect(snapshot.groups).toHaveLength(2);
+  expect(snapshot.tabs.find((tab) => tab.id === note)).toMatchObject({ editorContent: 'draft', pinned: true, dirty: true });
+  expect(persistedWorkspaceFingerprint({ ...snapshot, sidebarWidth: 321 })).not.toBe(persistedWorkspaceFingerprint(snapshot));
+  state.updateTab(note, { editorContent: 'redis://u:p@host' });
+  expect(JSON.stringify(workspaceSnapshot(useWorkspaceStore.getState()))).not.toContain('u:p@');
 });

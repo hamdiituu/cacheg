@@ -1,16 +1,11 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 
 const scratchDirectories: string[] = [];
 
-export const { load: loadYaml } = createRequire(import.meta.url)('js-yaml') as {
-  load: (source: string) => unknown;
-};
-
 export function scratch(): string {
-  const directory = mkdtempSync(path.join(tmpdir(), 'mongog-release-test-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'cacheg-release-test-'));
   scratchDirectories.push(directory);
   return directory;
 }

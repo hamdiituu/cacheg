@@ -1,10 +1,12 @@
 //! Replaces the installed app by a downloaded package.
 use std::path::Path;
+#[cfg(any(not(windows), test))]
 use std::process::{Command, Output};
 
 use super::failed;
 use crate::error::Result;
 
+#[cfg(any(not(windows), test))]
 fn run(command: &mut Command) -> Result<Output> {
     let output = command.output().map_err(failed)?;
     if output.status.success() {
@@ -42,7 +44,7 @@ pub fn install(package: &Path) -> Result<()> {
 pub fn install(package: &Path) -> Result<()> {
     let executable = std::env::current_exe().map_err(failed)?;
     let app = executable.ancestors().find(|path| path.extension().is_some_and(|extension| extension == "app"));
-    replace_app(app.ok_or_else(|| failed("MongoG does not run from an app bundle."))?, package)
+    replace_app(app.ok_or_else(|| failed("CacheG does not run from an app bundle."))?, package)
 }
 
 /// Puts the app of the archive in the place of the running one if the same
@@ -52,9 +54,9 @@ pub fn install(package: &Path) -> Result<()> {
 fn replace_app(app: &Path, archive: &Path) -> Result<()> {
     let folder = app.parent().expect("an app lies in a folder");
     // Next to the app, so that moving it into place cannot stop halfway.
-    let staging = folder.join(format!(".mongog-update-{}", crate::util::new_id()));
+    let staging = folder.join(format!(".cacheg-update-{}", crate::util::new_id()));
     std::fs::create_dir(&staging).map_err(|error| {
-        failed(format!("MongoG cannot be replaced in {}: {error}. Move it to Applications.", folder.display()))
+        failed(format!("CacheG cannot be replaced in {}: {error}. Move it to Applications.", folder.display()))
     })?;
     let replaced = unpack(app, archive, &staging).and_then(|new| swap(app, &new, &staging.join("previous")));
     let _ = std::fs::remove_dir_all(&staging);
@@ -65,11 +67,11 @@ fn replace_app(app: &Path, archive: &Path) -> Result<()> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn unpack(app: &Path, archive: &Path, staging: &Path) -> Result<std::path::PathBuf> {
     run(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(archive).arg(staging))?;
-    let new = staging.join("MongoG.app");
+    let new = staging.join("CacheG.app");
     let signature = run(Command::new("/usr/bin/codesign").args(["-d", "-r-"]).arg(app))?;
     let signature = String::from_utf8_lossy(&signature.stdout).into_owned();
     let requirement = signature.lines().find_map(|line| line.trim_start_matches("# ").strip_prefix("designated => "));
-    let requirement = requirement.ok_or_else(|| failed("This copy of MongoG is not signed."))?;
+    let requirement = requirement.ok_or_else(|| failed("This copy of CacheG is not signed."))?;
     let mut verify = Command::new("/usr/bin/codesign");
     run(verify.args(["--verify", "--deep", "--strict", "-R"]).arg(format!("={requirement}")).arg(&new))?;
     Ok(new)
@@ -91,7 +93,7 @@ mod tests {
     #[test]
     fn a_failed_swap_keeps_the_app() {
         let folder = tempfile::tempdir().unwrap();
-        let [app, new, previous] = ["MongoG.app", "new", "previous"].map(|name| folder.path().join(name));
+        let [app, new, previous] = ["CacheG.app", "new", "previous"].map(|name| folder.path().join(name));
         std::fs::write(&app, "old").unwrap();
         assert!(swap(&app, &new, &previous).is_err());
         assert_eq!(std::fs::read(&app).unwrap(), b"old");

@@ -1,103 +1,73 @@
-//! What the app keeps on this computer: settings, workspace, saved items, audit log.
 use serde_json::{Value, json};
 
-use super::{Answer, Ipc, Payload};
-use crate::error::{AppError, Category, Result};
+use super::{Ipc, Payload};
+use crate::audit::AuditContext;
+use crate::error::{AppError, Result};
 use crate::redaction::value_contains_known_secret_material;
-
-const DEFAULT_SIDEBAR_WIDTH: i64 = 260;
-const SIDEBAR_WIDTHS: std::ops::RangeInclusive<i64> = 180..=520;
+use crate::settings::{as_integer, normalize_settings};
 
 impl Ipc {
-    pub(super) fn local_request<'a>(&'a self, name: &'a str, payload: &'a Payload) -> Answer<'a> {
-        Box::pin(async move {
-            let (db, input, id) = (&self.db, &payload.0, payload.text("id"));
-            match name {
-                "system:info" => Ok(self.system_info()),
-                "workspace:save" => {
-                    let state = &input["state"];
-                    db.save_workspace(&json!({
-                        "version": 1, "sidebarWidth": state["sidebarWidth"], "expandedNodeKeys": [],
-                        "groups": state["groups"], "tabs": state["tabs"], "activeTabId": state["activeTabId"],
-                    }))?;
-                    Ok(Value::Null)
+    pub(super) async fn local_request(&self, name: &str, payload: &Payload) -> Result<Value> {
+        let (db, input, id) = (&self.db, &payload.0, payload.text("id"));
+        let save = |category, action, summary, operation: &dyn Fn() -> Result<Value>| {
+            let context = AuditContext::new(category, action, "write", summary);
+            self.audit.run(context, || {
+                if value_contains_known_secret_material(input) {
+                    return Err(AppError::validation("Remove credential material before saving."));
                 }
-                "workspace:load" => Ok(db.workspace()?.map_or(Value::Null, |state| {
-                    let width = state["sidebarWidth"].as_i64().filter(|width| SIDEBAR_WIDTHS.contains(width));
-                    json!({
-                        "groups": state["groups"], "tabs": state["tabs"], "activeTabId": state["activeTabId"],
-                        "sidebarWidth": width.unwrap_or(DEFAULT_SIDEBAR_WIDTH),
-                    })
-                })),
-                "settings:save" => {
-                    let settings = &input["settings"];
-                    db.set_setting("app", &settings.to_string())?;
-                    self.supervisor.set_idle_timeout_ms(settings["connection"]["idleTimeoutMS"].as_i64().unwrap_or(0));
-                    self.audit.prune_safely();
-                    Ok(Value::Null)
-                }
-                "settings:load" => Ok(self.settings()),
-                "saved:list" => db.saved_library(),
-                "saved:folder:create" => db.create_saved_folder(input),
-                "saved:folder:update" => db.update_saved_folder(input),
-                "saved:folder:delete" => db.delete_saved_folder(id),
-                "saved:item:create" | "saved:item:update" => {
-                    self.assert_can_be_saved(&input["payload"]).await?;
-                    db.save_item(input)
-                }
-                "saved:item:delete" => db.delete_saved_item(id).map(|()| Value::Null),
-                "audit:list" => {
-                    let number = |name: &str| input[name].as_i64().unwrap_or(0);
-                    db.list_audit(&input["filter"], number("limit"), number("offset"))
-                }
-                "audit:summary" => self.audit.summary(&input["filter"], payload.text("bucket")),
-                "audit:delete" => self.audit.delete_entry(id).map(|count| json!({ "deleted": count })),
-                // Without a filter, that is for the scope "all", everything goes.
-                "audit:clear" => self.audit.clear(&input["filter"]).map(|count| json!({ "deleted": count })),
-                "updates:check" => Ok(self.updates.check().await),
-                "updates:install" => self.updates.install().await.map(|()| Value::Null),
-                "updates:dismiss" => {
-                    self.updates.dismiss();
-                    Ok(Value::Null)
-                }
-                _ => Err(AppError::new(Category::Unknown, format!("No handler for IPC channel {name}"))),
-            }
-        })
-    }
-
-    fn system_info(&self) -> Value {
-        let platform = match std::env::consts::OS {
-            "macos" => "darwin",
-            "windows" => "win32",
-            other => other,
+                operation()
+            })
         };
-        // The interface was made for Electron and expects its versions too.
-        json!({
-            "appVersion": self.version, "electron": "unknown", "chrome": "unknown", "node": "unknown",
-            "platform": platform,
-        })
-    }
-
-    async fn assert_can_be_saved(&self, payload: &Value) -> Result<()> {
-        if value_contains_known_secret_material(payload) {
-            return Err(AppError::validation(
-                "Saved content contains credential material. Remove credentials before saving.",
-            ));
-        }
-        let criteria = match payload["type"].as_str() {
-            Some("documents") => &payload["criteria"],
-            _ => &payload["template"]["documentsState"]["applied"],
-        };
-        for (name, label) in [("filter", "Filter"), ("sort", "Sort"), ("projection", "Projection")] {
-            let Some(source) = criteria[name].as_str().filter(|text| name == "filter" || !text.trim().is_empty())
-            else {
-                continue;
-            };
-            if self.expressions.document(source, label).await.is_err() {
-                let message = "Saved document criteria must contain valid data-only object expressions.";
-                return Err(AppError::validation(message));
+        match name {
+            "system:info" => Ok(json!({
+                "appVersion": self.version, "platform": std::env::consts::OS,
+                "updatesConfigured": self.updates.is_configured(),
+            })),
+            "workspace:save" => {
+                let state = &input["state"];
+                if value_contains_known_secret_material(state) {
+                    return Err(AppError::validation("Remove credential material before saving the workspace."));
+                }
+                db.save_workspace(state).map(|()| Value::Null)
             }
+            "workspace:load" => Ok(db.workspace()?.unwrap_or(Value::Null)),
+            "settings:save" => {
+                let result = save("settings", "settings.save", "Save application settings", &|| {
+                    db.set_setting("app", &normalize_settings(&input["settings"]).to_string()).map(|()| Value::Null)
+                });
+                self.audit.prune_safely();
+                result
+            }
+            "settings:load" => Ok(normalize_settings(&db.app_settings())),
+            "saved:list" => db.saved_library(),
+            "saved:folder:create" => {
+                save("saved", "folder.create", "Create saved folder", &|| db.create_saved_folder(input))
+            }
+            "saved:folder:update" => {
+                save("saved", "folder.update", "Update saved folder", &|| db.update_saved_folder(input))
+            }
+            "saved:folder:delete" => {
+                save("saved", "folder.delete", "Delete saved folder", &|| db.delete_saved_folder(id))
+            }
+            "saved:item:create" => save("saved", "note.create", "Save note", &|| db.save_item(input)),
+            "saved:item:update" => save("saved", "note.update", "Update saved note", &|| db.save_item(input)),
+            "saved:item:delete" => {
+                save("saved", "note.delete", "Delete saved note", &|| db.delete_saved_item(id).map(|()| Value::Null))
+            }
+            "audit:list" => {
+                let number = |name: &str| as_integer(&input[name]).unwrap_or_default();
+                db.list_audit(&input["filter"], number("limit"), number("offset"))
+            }
+            "audit:summary" => self.audit.summary(&input["filter"], payload.text("bucket")),
+            "audit:delete" => self.audit.delete_entry(id).map(|count| json!({ "deleted": count })),
+            "audit:clear" => self.audit.clear(&input["filter"]).map(|count| json!({ "deleted": count })),
+            "updates:check" => Ok(self.updates.check().await),
+            "updates:install" => self.updates.install().await.map(|()| Value::Null),
+            "updates:dismiss" => {
+                self.updates.dismiss();
+                Ok(Value::Null)
+            }
+            _ => Err(AppError::validation("Unknown local operation.")),
         }
-        Ok(())
     }
 }

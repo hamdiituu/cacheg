@@ -1,63 +1,57 @@
 import { describe, expect, it } from 'vitest';
 import {
-  assertUriHasNoCredentials,
   containsKnownSecretMaterial,
   redactForLog,
-  redactUri,
-  uriContainsCredentials,
+  redactText,
 } from '../../../src/shared/redaction/index.js';
 
 describe('redaction', () => {
-  it('masks userinfo in mongodb:// URIs', () => {
-    expect(redactUri('mongodb://alice:s3cret@db.example.com:27017/app')).toBe(
-      'mongodb://<redacted>@db.example.com:27017/app',
+  it('masks userinfo in redis:// URIs', () => {
+    expect(redactText('redis://alice:s3cret@db.example.com:6379/app')).toBe(
+      'redis://<redacted>@db.example.com:6379/app',
     );
   });
 
-  it('masks userinfo in mongodb+srv:// URIs', () => {
-    const r = redactUri('mongodb+srv://bob:p%40ss@cluster0.example.net/prod?retryWrites=true');
+  it('masks userinfo in rediss:// URIs', () => {
+    const r = redactText('rediss://bob:p%40ss@cluster0.example.net/prod?retryWrites=true');
     expect(r).toContain('<redacted>');
     expect(r).not.toContain('p%40ss');
     expect(r).toContain('cluster0.example.net');
   });
 
   it('masks passwords with special characters', () => {
-    const r = redactUri('mongodb://u:p@ss:word@host:27017/');
+    const r = redactText('redis://u:p@ss:word@host:6379/');
     expect(r).not.toContain('p@ss');
-    expect(r).toContain('host:27017');
+    expect(r).toContain('host:6379');
   });
 
   it('masks every part of a password that contains raw @ characters', () => {
-    expect(redactUri('mongodb://user:p@ss@host:27017/db')).toBe('mongodb://<redacted>@host:27017/db');
-    expect(redactUri('mongodb+srv://u:a@b@c@cluster.example.net/?authSource=admin')).toBe(
-      'mongodb+srv://<redacted>@cluster.example.net/?authSource=admin',
+    expect(redactText('redis://user:p@ss@host:6379/db')).toBe('redis://<redacted>@host:6379/db');
+    expect(redactText('rediss://u:a@b@c@cluster.example.net/?authSource=admin')).toBe(
+      'rediss://<redacted>@cluster.example.net/?authSource=admin',
     );
-    expect(redactUri('mongodb://user:pw@host?appName=a@b')).toBe('mongodb://<redacted>@host?appName=a@b');
-    expect(redactUri('mongodb://host/db?appName=a@b')).toBe('mongodb://host/db?appName=a@b');
+    expect(redactText('redis://user:pw@host?appName=a@b')).toBe('redis://<redacted>@host?appName=a@b');
+    expect(redactText('redis://host/db?appName=a@b')).toBe('redis://host/db?appName=a@b');
   });
 
   it('leaves credential-free URIs untouched', () => {
-    const uri = 'mongodb://localhost:27017/mydb?directConnection=true';
-    expect(redactUri(uri)).toBe(uri);
+    const uri = 'redis://localhost:6379/mydb?directConnection=true';
+    expect(redactText(uri)).toBe(uri);
   });
 
   it('redacts secret-looking key=value pairs in arbitrary text', () => {
-    expect(redactUri('connect password=hunter2 now')).toBe('connect password=<redacted> now');
+    expect(redactText('connect password=hunter2 now')).toBe('connect password=<redacted> now');
   });
 
-  it('detects credentials', () => {
-    expect(uriContainsCredentials('mongodb://u:p@h/')).toBe(true);
-    expect(uriContainsCredentials('mongodb://h/')).toBe(false);
-  });
-
-  it('assertUriHasNoCredentials rejects secret URIs', () => {
-    expect(() => assertUriHasNoCredentials('mongodb://u:p@h/db')).toThrow(/credentials/);
-    expect(() => assertUriHasNoCredentials('mongodb://h/db')).not.toThrow();
+  it('detects URI credentials for any scheme and accepts a public address', () => {
+    expect(containsKnownSecretMaterial('redis://u:p@h/')).toBe(true);
+    expect(containsKnownSecretMaterial('https://u:p@h/')).toBe(true);
+    expect(containsKnownSecretMaterial('redis://h/')).toBe(false);
   });
 
   it('redactForLog deep-redacts objects', () => {
     const out = redactForLog({
-      uri: 'mongodb://u:p@h/db',
+      uri: 'redis://u:p@h/db',
       nested: { password: 'x', list: ['token=abc', 'ok'] },
     }) as Record<string, unknown>;
     expect(JSON.stringify(out)).not.toContain('hunter');
@@ -65,8 +59,8 @@ describe('redaction', () => {
     expect((out.nested as Record<string, unknown>).password).toBe('<redacted>');
   });
 
-  it('detects persistable credentials without rejecting ordinary document fields', () => {
-    expect(containsKnownSecretMaterial({ source: 'const uri = "mongodb://user:pass@host/db"' })).toBe(true);
+  it('detects persistable credentials without rejecting ordinary labels in text', () => {
+    expect(containsKnownSecretMaterial({ source: 'const uri = "redis://user:pass@host/db"' })).toBe(true);
     expect(containsKnownSecretMaterial({ source: 'const token = "secret-value"' })).toBe(true);
     expect(containsKnownSecretMaterial({ filter: '{ token: "hashed-value" }' })).toBe(false);
   });

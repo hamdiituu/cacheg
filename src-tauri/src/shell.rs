@@ -1,10 +1,9 @@
 //! The desktop window around the interface.
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rfd::{AsyncFileDialog, AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
+use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
 use serde_json::{Value, json};
 use tauri::utils::config::BundleType;
 use tauri::utils::platform::bundle_type;
@@ -15,17 +14,17 @@ use tauri::{
 };
 use tokio::sync::{Notify, oneshot};
 
-use crate::ipc::{Config, DialogAnswer, Dialogs, Ipc, OpenDialog, SaveDialog};
+use crate::ipc::{Config, Ipc};
 use crate::settings::normalize_settings;
 use crate::storage::Database;
-use crate::update::{self, DEFAULT_FEED, Feed, Source};
+use crate::update::Feed;
 use crate::vault::{OsKeyStore, SecretVault};
 
 const WINDOW: &str = "main";
 const WINDOW_STATE: &str = "window:state";
 const WINDOW_SAVE_DELAY: Duration = Duration::from_millis(500);
 /// Asks the page to save its last changes; it answers with `close_window`.
-const CLOSING: &str = "window:closing";
+const CLOSING: &str = "cacheg:event:window-closing";
 /// A page that does not start must not keep the window hidden.
 const SHOW_LIMIT: Duration = Duration::from_secs(3);
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
@@ -38,18 +37,21 @@ type SetupResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 pub fn run(context: Context) {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![ipc, confirm, open_link, show_window, close_window])
+        .invoke_handler(tauri::generate_handler![ipc, confirm, show_window, close_window])
         .setup(|app| setup(app.handle()))
         .build(context)
-        .expect("MongoG could not start")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
-                let ipc = app.state::<Arc<Ipc>>().inner().clone();
-                let _ = async_runtime::block_on(async { tokio::time::timeout(CLOSE_LIMIT, ipc.close()).await });
-                if app.state::<Restart>().0.load(Ordering::Relaxed) {
-                    tauri::process::restart(&app.env());
+        .expect("CacheG could not start")
+        .run(|app, event| match event {
+            RunEvent::ExitRequested { api, .. } => {
+                if let Some(window) = app.get_webview_window(WINDOW) {
+                    api.prevent_exit();
+                    let _ = window.close();
                 }
             }
+            RunEvent::Exit if app.state::<Restart>().0.load(Ordering::Relaxed) => {
+                tauri::process::restart(&app.env());
+            }
+            _ => {}
         });
 }
 
@@ -58,34 +60,26 @@ fn variable(name: &str) -> Option<String> {
 }
 
 fn setup(app: &AppHandle) -> SetupResult<()> {
-    let test_data = variable("MONGOG_E2E_USER_DATA");
-    // The folder of the Electron versions, so that everything saved there stays.
-    let directory = match &test_data {
-        Some(path) => PathBuf::from(path),
-        None => app.path().config_dir()?.join("MongoG"),
-    };
+    let directory = app.path().config_dir()?.join("CacheG");
     std::fs::create_dir_all(&directory)?;
-    let db = Arc::new(Database::open(&directory.join("mongog.db")).map_err(|error| error.message)?);
+    let db = Arc::new(Database::open(&directory.join("cacheg.db")).map_err(|error| error.message)?);
 
-    // Only an isolated test run may pretend that there is an update.
-    let pretended = test_data.and_then(|_| variable("MONGOG_UPDATE_E2E_VERSION")).map(Source::Fixed);
-    // On Linux only the RPM package can be updated.
-    let updatable = !tauri::is_dev() && (!cfg!(target_os = "linux") || bundle_type() == Some(BundleType::Rpm));
-    let feed = Feed {
-        url: variable("MONGOG_UPDATE_FEED_URL").unwrap_or_else(|| DEFAULT_FEED.into()),
-        device_id: updatable.then(|| update::device_id(&db)).flatten(),
-        cache: app.path().cache_dir()?,
+    let address =
+        variable("CACHEG_UPDATE_FEED_URL").or_else(|| option_env!("CACHEG_UPDATE_FEED_URL").map(str::to_owned));
+    // In-app Linux installation is for RPM packages.
+    let update_source = if cfg!(target_os = "linux") && bundle_type() != Some(BundleType::Rpm) {
+        None
+    } else {
+        Feed::configured(address.as_deref(), &db, app.path().cache_dir()?)
     };
-    let update_source = pretended.or_else(|| updatable.then_some(Source::Feed(feed)));
     let updated = app.clone();
     let sender = app.clone();
     let config = Config {
-        vault: SecretVault::new(db.clone(), Box::new(OsKeyStore { directory })),
+        vault: SecretVault::new(db.clone(), Box::new(OsKeyStore)),
         db: db.clone(),
         emit: Arc::new(move |name, payload| {
             let _ = sender.emit_to(WINDOW, name, payload);
         }),
-        dialogs: Box::new(NativeDialogs(app.clone())),
         update_source,
         restart: Box::new(move || {
             updated.state::<Restart>().0.store(true, Ordering::Relaxed);
@@ -98,6 +92,8 @@ fn setup(app: &AppHandle) -> SetupResult<()> {
     app.manage(Restart::default());
     // The services start tasks, which needs the runtime around them.
     app.manage(Arc::new(async_runtime::block_on(async { Ipc::new(config) })));
+    #[cfg(target_os = "macos")]
+    install_menu(app)?;
     open_window(app, db)
 }
 
@@ -105,7 +101,7 @@ fn open_window(app: &AppHandle, db: Arc<Database>) -> SetupResult<()> {
     let state: Value =
         db.setting(WINDOW_STATE).ok().flatten().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::default())
-        .title("MongoG")
+        .title("CacheG")
         .inner_size(1440.0, 900.0)
         .min_inner_size(900.0, 600.0)
         .zoom_hotkeys_enabled(true)
@@ -129,10 +125,14 @@ fn open_window(app: &AppHandle, db: Arc<Database>) -> SetupResult<()> {
         let _ = hidden.show();
     });
     let closing = window.clone();
+    let closing_db = db.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
             let window = closing.clone();
+            if let Some(state) = window_state(&window) {
+                let _ = closing_db.set_setting(WINDOW_STATE, &state.to_string());
+            }
             let _ = window.emit_to(WINDOW, CLOSING, ());
             // A page that hangs must not keep the window open.
             async_runtime::spawn(async move {
@@ -197,7 +197,7 @@ fn is_own_page(url: &Url) -> bool {
     match (url.scheme(), url.host_str()) {
         ("tauri", Some("localhost")) => true,
         ("http" | "https", Some("tauri.localhost")) => true,
-        ("http", Some("localhost")) => tauri::is_dev() && url.port() == Some(5199),
+        ("http", Some("localhost")) => tauri::is_dev() && url.port() == Some(5217),
         _ => false,
     }
 }
@@ -231,20 +231,13 @@ async fn confirm(window: WebviewWindow, message: String) -> Result<bool, String>
     let answer = on_main_thread(&app, move || {
         let dialog = AsyncMessageDialog::new()
             .set_parent(&window)
-            .set_title("MongoG")
+            .set_title("CacheG")
             .set_description(message)
             .set_level(MessageLevel::Warning)
             .set_buttons(MessageButtons::OkCancel);
         dialog.show()
     });
     Ok(answer.await == Some(MessageDialogResult::Ok))
-}
-
-#[tauri::command]
-fn open_link(window: WebviewWindow, url: String) -> Result<(), String> {
-    assert_own_page(&window)?;
-    open_in_browser(&url);
-    Ok(())
 }
 
 #[tauri::command]
@@ -273,54 +266,61 @@ where
     Some(receiver.await.ok()?.await)
 }
 
-struct NativeDialogs(AppHandle);
+#[cfg(target_os = "macos")]
+fn install_menu(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 
-impl NativeDialogs {
-    fn dialog(app: &AppHandle, title: Option<&str>) -> AsyncFileDialog {
-        let mut dialog = AsyncFileDialog::new();
-        if let Some(window) = app.get_webview_window(WINDOW) {
-            dialog = dialog.set_parent(&window);
-        }
-        if let Some(title) = title { dialog.set_title(title) } else { dialog }
-    }
-}
-
-impl Dialogs for NativeDialogs {
-    fn open(&self, options: OpenDialog) -> DialogAnswer<Vec<PathBuf>> {
-        let app = self.0.clone();
-        Box::pin(async move {
-            let handle = app.clone();
-            let files = on_main_thread(&app, move || {
-                let mut dialog = Self::dialog(&handle, options.title);
-                for (name, extensions) in options.filters {
-                    dialog = dialog.add_filter(name, extensions);
-                }
-                let one = (!options.multiple).then(|| dialog.clone().pick_file());
-                let many = options.multiple.then(|| dialog.pick_files());
-                async move {
-                    match (one, many) {
-                        (Some(one), _) => one.await.map(|file| vec![file]),
-                        (_, Some(many)) => many.await,
-                        _ => None,
-                    }
-                }
-            });
-            files.await.flatten().unwrap_or_default().iter().map(|file| file.path().to_owned()).collect()
-        })
-    }
-
-    fn save(&self, options: SaveDialog) -> DialogAnswer<Option<PathBuf>> {
-        let app = self.0.clone();
-        Box::pin(async move {
-            let handle = app.clone();
-            let file = on_main_thread(&app, move || {
-                let mut dialog = Self::dialog(&handle, options.title).set_file_name(options.filename);
-                if let Some((name, extension)) = options.filter {
-                    dialog = dialog.add_filter(name, &[extension]);
-                }
-                dialog.save_file()
-            });
-            file.await.flatten().map(|file| file.path().to_owned())
-        })
-    }
+    let action = |id, label, shortcut| MenuItem::with_id(app, id, label, true, shortcut);
+    let application = Submenu::with_items(
+        app,
+        "CacheG",
+        true,
+        &[
+            &action("settings", "Settings", Some("CmdOrCtrl+,"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, None)?,
+        ],
+    )?;
+    let file = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[
+            &action("note", "New Note", Some("CmdOrCtrl+N"))?,
+            &action("save", "Save Note", Some("CmdOrCtrl+S"))?,
+            &action("save-as", "Save Note As…", Some("CmdOrCtrl+Shift+S"))?,
+            &action("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?,
+        ],
+    )?;
+    let edit = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+    let view = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[
+            &action("palette", "Command Palette", Some("CmdOrCtrl+Shift+P"))?,
+            &action("split", "Split Right", None)?,
+            &action("welcome", "Welcome", None)?,
+            &action("connections", "Connections", None)?,
+            &action("activity", "Activity Log", None)?,
+            &action("release-notes", "Release Notes", None)?,
+        ],
+    )?;
+    app.set_menu(Menu::with_items(app, &[&application, &file, &edit, &view])?)?;
+    app.on_menu_event(|app, event| {
+        let _ = app.emit_to(WINDOW, "cacheg:event:menu", event.id().as_ref());
+    });
+    Ok(())
 }

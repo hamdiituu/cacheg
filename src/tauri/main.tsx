@@ -1,51 +1,78 @@
-/** Entry of the Tauri app: gives the renderer its API over Tauri's IPC. */
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { createDesktopApi } from '../shared/ipc/desktop-api.js';
-import type { IpcResult } from '../shared/ipc/index.js';
+import { createRoot } from 'react-dom/client';
+import type { IpcResult } from '../shared/errors/index.js';
+import { IpcEvents, type CacheGDesktopApi, type ipcSchemas } from '../shared/ipc/index.js';
+import App from '../renderer/App.js';
+import '../renderer/global.css';
 
-let lastRequest: Promise<unknown> = Promise.resolve();
-const api = createDesktopApi(
-  async <T,>(channel: string, payload?: unknown): Promise<T> => {
-    const request = invoke<IpcResult<T>>('ipc', { channel, payload: payload ?? {} });
-    lastRequest = request;
-    const result = await request;
-    if (result.ok) return result.value;
-    throw result.error;
+async function call<T>(channel: keyof typeof ipcSchemas, payload: object = {}): Promise<T> {
+  const result = await invoke<IpcResult<T>>('ipc', { channel, payload });
+  if (!result.ok) throw result.error;
+  return result.value;
+}
+
+function subscribe<T>(event: string, callback: (payload: T) => void): () => void {
+  let disposed = false;
+  const subscription = listen<T>(event, ({ payload }) => { if (!disposed) callback(payload); });
+  return () => {
+    disposed = true;
+    void subscription.then((unlisten) => unlisten());
+  };
+}
+
+const api: CacheGDesktopApi = {
+  system: { info: () => call('cacheg:system:info') },
+  window: {
+    show: () => invoke('show_window'),
+    close: () => invoke('close_window'),
+    confirm: (message) => invoke('confirm', { message }),
   },
-  <T,>(channel: string, cb: (payload: T) => void) => {
-    const listening = listen<T>(channel, (event) => cb(event.payload));
-    return () => { void listening.then((stop) => stop()); };
+  connections: {
+    listGroups: () => call('cacheg:conn:list-groups'),
+    createGroup: (name) => call('cacheg:conn:create-group', { name }),
+    updateGroup: (input) => call('cacheg:conn:update-group', input),
+    deleteGroup: (id) => call('cacheg:conn:delete-group', { id }),
+    listProfiles: () => call('cacheg:conn:list-profiles'),
+    createProfile: (input) => call('cacheg:conn:create-profile', input),
+    updateProfile: (id, input) => call('cacheg:conn:update-profile', { id, ...input }),
+    deleteProfile: (id) => call('cacheg:conn:delete-profile', { id }),
   },
-);
-api.system.confirm = (message) => invoke<boolean>('confirm', { message });
-window.mongog = api;
-// WebKit, the webview of macOS and Linux, has no idle callbacks.
-window.requestIdleCallback ??= (callback) =>
-  window.setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 0 }), 200);
-window.cancelIdleCallback ??= (handle) => window.clearTimeout(handle);
-// Webviews block windows opened without a click, such as after a question.
-window.open = (url) => {
-  void invoke('open_link', { url: String(url) });
-  return null;
+  workspace: {
+    load: () => call('cacheg:workspace:load'),
+    save: (state) => call('cacheg:workspace:save', { state }),
+  },
+  settings: {
+    load: () => call('cacheg:settings:load'),
+    save: (settings) => call('cacheg:settings:save', { settings }),
+  },
+  saved: {
+    list: () => call('cacheg:saved:list'),
+    createFolder: (input) => call('cacheg:saved:folder:create', input),
+    updateFolder: (input) => call('cacheg:saved:folder:update', input),
+    deleteFolder: (id) => call('cacheg:saved:folder:delete', { id }),
+    createItem: (input) => call('cacheg:saved:item:create', input),
+    updateItem: (input) => call('cacheg:saved:item:update', input),
+    deleteItem: (id) => call('cacheg:saved:item:delete', { id }),
+  },
+  audit: {
+    list: (input) => call('cacheg:audit:list', input),
+    summary: (input) => call('cacheg:audit:summary', input),
+    delete: (id) => call('cacheg:audit:delete', { id }),
+    clear: (input) => call('cacheg:audit:clear', input),
+  },
+  updates: {
+    check: () => call('cacheg:updates:check'),
+    install: () => call('cacheg:updates:install'),
+    dismiss: () => call('cacheg:updates:dismiss'),
+  },
+  events: {
+    onAuditChanged: (callback) => subscribe(IpcEvents.auditChanged, callback),
+    onUpdateStatus: (callback) => subscribe(IpcEvents.updateStatus, callback),
+    onClosing: (callback) => subscribe(IpcEvents.closing, callback),
+    onMenu: (callback) => subscribe(IpcEvents.menu, callback),
+  },
 };
 
-// A Tauri window closes without unloading its page, where the renderer saves.
-void listen('window:closing', async () => {
-  window.dispatchEvent(new Event('beforeunload'));
-  await lastRequest.catch(() => undefined);
-  await invoke('close_window');
-});
-
-// The window stays hidden until the interface has its theme, so that it never
-// opens white. A hidden page gets no animation frames, hence the timer.
-void import('../renderer/main.js').then(async () => {
-  const { useSettingsStore } = await import('../renderer/stores/settings.js');
-  const show = () => window.setTimeout(() => void invoke('show_window'), 0);
-  if (useSettingsStore.getState().loaded) return show();
-  const stop = useSettingsStore.subscribe(({ loaded }) => {
-    if (!loaded) return;
-    stop();
-    show();
-  });
-});
+window.cacheg = api;
+createRoot(document.getElementById('root')!).render(<App />);

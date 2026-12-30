@@ -1,7 +1,6 @@
 import { create } from 'zustand';
-import type { ApplicationSettings, ToolbarAction } from '../../shared/domain/index.js';
-import type { BsonDisplayMode } from '../../shared/ejson/index.js';
-import { DEFAULT_SETTINGS, MAX_QUERY_TIMEOUT_MS, normalizeApplicationSettings } from '../../shared/domain/workspace.js';
+import type { ApplicationSettings } from '../../shared/domain/index.js';
+import { DEFAULT_SETTINGS, normalizeApplicationSettings } from '../../shared/domain/workspace.js';
 import { applyThemePreference, type ThemePreference } from '../theme.js';
 
 interface SettingsState {
@@ -10,22 +9,12 @@ interface SettingsState {
   saving: boolean;
   error: string | null;
   load: () => Promise<void>;
+  flush: () => Promise<void>;
   setTheme: (theme: ThemePreference) => Promise<void>;
   setEditorFontSize: (fontSize: number) => Promise<void>;
   setEditorMouseWheelZoom: (enabled: boolean) => Promise<void>;
-  setCriteriaOpenByDefault: (open: boolean) => Promise<void>;
-  setBsonDisplayMode: (mode: BsonDisplayMode) => Promise<void>;
-  setCollectionDefaults: (collection: Pick<ApplicationSettings['collection'], 'defaultView' | 'autoExecuteDefaultQuery'>) => Promise<void>;
-  setExplorerCollectionOpenBehavior: (
-    behavior: ApplicationSettings['collection']['explorerOpenBehavior'],
-  ) => Promise<void>;
-  setTableColumnOrder: (columnOrder: ApplicationSettings['table']['columnOrder']) => Promise<void>;
-  setDatabaseOrder: (databaseOrder: ApplicationSettings['catalog']['databaseOrder']) => Promise<void>;
-  setCollectionOrder: (collectionOrder: ApplicationSettings['catalog']['collectionOrder']) => Promise<void>;
-  setToolbarActionVisible: (action: ToolbarAction, visible: boolean) => Promise<void>;
-  setConnectionIdleTimeout: (idleTimeoutMS: number) => Promise<void>;
-  setPageSize: (pageSize: number) => Promise<void>;
-  setQueryTimeout: (timeoutMS: number) => Promise<void>;
+  setEditor: (settings: Partial<ApplicationSettings['editor']>) => Promise<void>;
+  setToolbarActionVisible: (action: keyof ApplicationSettings['toolbar'], visible: boolean) => Promise<void>;
   setAuditSettings: (audit: ApplicationSettings['audit']) => Promise<void>;
 }
 
@@ -48,7 +37,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
           const snapshot = pending;
           pending = null;
           try {
-            await window.mongog.settings.save(snapshot);
+            await window.cacheg.settings.save(snapshot);
             confirmed = snapshot;
           } catch (error) {
             // A newer snapshot includes the failed edit; let it retry without
@@ -75,9 +64,11 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     saving: false,
     error: null,
 
+    flush: async () => { await savingPromise; },
+
     load: async () => {
       try {
-        const settings = normalizeApplicationSettings(await window.mongog.settings.load());
+        const settings = normalizeApplicationSettings(await window.cacheg.settings.load());
         applyThemePreference(settings.theme);
         set({ settings, loaded: true, error: null });
       } catch (error) {
@@ -105,119 +96,14 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
       await persist({ ...previous, editor: { ...previous.editor, mouseWheelZoom } });
     },
 
-    setCriteriaOpenByDefault: async (criteriaOpenByDefault) => {
+    setEditor: async (editor) => {
       const previous = get().settings;
-      if (previous.collection.criteriaOpenByDefault === criteriaOpenByDefault) return;
-      await persist({ ...previous, collection: { ...previous.collection, criteriaOpenByDefault } });
-    },
-
-    setBsonDisplayMode: async (mode) => {
-      if (get().settings.ejson.defaultMode === mode) return;
-      const previous = get().settings;
-      const settings = { ...previous, ejson: { ...previous.ejson, defaultMode: mode } };
-      await persist(settings);
-    },
-
-    setCollectionDefaults: async (collection) => {
-      const previous = get().settings;
-      const normalized: ApplicationSettings['collection'] = {
-        ...previous.collection,
-        defaultView: collection.defaultView,
-        autoExecuteDefaultQuery: collection.defaultView === 'query'
-          ? collection.autoExecuteDefaultQuery
-          : false,
-      };
-      if (
-        previous.collection.defaultView === normalized.defaultView &&
-        previous.collection.autoExecuteDefaultQuery === normalized.autoExecuteDefaultQuery
-      ) return;
-      const settings = { ...previous, collection: normalized };
-      await persist(settings);
-    },
-
-    setExplorerCollectionOpenBehavior: async (explorerOpenBehavior) => {
-      if (
-        get().settings.collection.explorerOpenBehavior === explorerOpenBehavior
-      ) return;
-      const previous = get().settings;
-      const settings = {
-        ...previous,
-        collection: { ...previous.collection, explorerOpenBehavior },
-      };
-      await persist(settings);
-    },
-
-    setTableColumnOrder: async (columnOrder) => {
-      if (get().settings.table.columnOrder === columnOrder) return;
-      const previous = get().settings;
-      const settings = { ...previous, table: { columnOrder } };
-      await persist(settings);
-    },
-
-    setDatabaseOrder: async (databaseOrder) => {
-      const previous = get().settings;
-      if (previous.catalog.databaseOrder === databaseOrder) return;
-      await persist({
-        ...previous,
-        catalog: { ...previous.catalog, databaseOrder },
-      });
-    },
-
-    setCollectionOrder: async (collectionOrder) => {
-      const previous = get().settings;
-      if (previous.catalog.collectionOrder === collectionOrder) return;
-      await persist({
-        ...previous,
-        catalog: { ...previous.catalog, collectionOrder },
-      });
+      await persist(normalizeApplicationSettings({ ...previous, editor: { ...previous.editor, ...editor } }));
     },
 
     setToolbarActionVisible: async (action, visible) => {
       const previous = get().settings;
-      if (previous.toolbar[action] === visible) return;
-      await persist({
-        ...previous,
-        toolbar: { ...previous.toolbar, [action]: visible },
-      });
-    },
-
-    setConnectionIdleTimeout: async (idleTimeoutMS) => {
-      if (get().settings.connection.idleTimeoutMS === idleTimeoutMS) return;
-      const previous = get().settings;
-      const settings = {
-        ...previous,
-        connection: { idleTimeoutMS },
-      };
-      await persist(settings);
-    },
-
-    setPageSize: async (pageSize) => {
-      if (
-        !Number.isInteger(pageSize) ||
-        pageSize < 1 ||
-        pageSize > 500 ||
-        get().settings.execution.pageSize === pageSize
-      ) return;
-      const previous = get().settings;
-      const settings = {
-        ...previous,
-        execution: { ...previous.execution, pageSize },
-      };
-      await persist(settings);
-    },
-
-    setQueryTimeout: async (defaultTimeoutMS) => {
-      if (
-        !Number.isInteger(defaultTimeoutMS) ||
-        defaultTimeoutMS < 0 ||
-        defaultTimeoutMS > MAX_QUERY_TIMEOUT_MS ||
-        get().settings.execution.defaultTimeoutMS === defaultTimeoutMS
-      ) return;
-      const previous = get().settings;
-      await persist({
-        ...previous,
-        execution: { ...previous.execution, defaultTimeoutMS },
-      });
+      await persist({ ...previous, toolbar: { ...previous.toolbar, [action]: visible } });
     },
 
     setAuditSettings: async (audit) => {

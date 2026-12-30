@@ -1,4 +1,4 @@
-//! Credential redaction. No log line, error, history entry, profile row or
+//! Credential redaction. No log line, error, activity entry, profile row or
 //! renderer payload may contain an unredacted URI or known secret material.
 use std::sync::LazyLock;
 
@@ -13,49 +13,18 @@ macro_rules! pattern {
     };
 }
 
-pattern!(SCHEME, r"(?i)^mongodb(?:\+srv)?://");
-pattern!(USERINFO, r"(?i)^(mongodb(?:\+srv)?://)[^/?#]*@");
-pattern!(KEY_VALUE, r"(?i)(password|passwd|pwd|secret|token|aws_session_token)=([^\s&;]+)");
-pattern!(ANY_USERINFO, r"//[^/\s:]+:[^@\s]+@");
-pattern!(EMBEDDED_URI, r#"(?i)mongodb(?:\+srv)?://[^\s"'`]+"#);
-pattern!(ASSIGNMENT, r"(?i)\b(?:password|passwd|pwd|secret|token|aws_session_token)\s*=\s*([^\s,;]+)");
+pattern!(USERINFO, r#"(?i)([a-z][a-z0-9+.-]*://)[^/\s?#"'\x60]*@([^/\s?#@"'\x60]+)"#);
+pattern!(ASSIGNMENT, r"(?i)\b(password|passwd|pwd|secret|token|aws_session_token)\s*=\s*([^\s,;&]+)");
 pattern!(SECRET_KEY, r"(?i)password|secret|token|credential|passphrase");
 
-fn redact_patterns(input: &str) -> String {
-    let masked = KEY_VALUE.replace_all(input, "$1=<redacted>");
-    ANY_USERINFO.replace_all(&masked, "//<redacted>:<redacted>@").into_owned()
-}
-
-/// Mask userinfo and secret-looking `key=value` pairs in a URI or any text.
-/// The match is greedy up to the last `@`, so raw `@` in passwords is covered.
 pub fn redact_text(text: &str) -> String {
-    redact_patterns(&USERINFO.replace(text, "${1}<redacted>@"))
+    let masked = USERINFO.replace_all(text, "${1}<redacted>@${2}");
+    ASSIGNMENT.replace_all(&masked, "$1=<redacted>").into_owned()
 }
 
-/// True when the URI embeds userinfo credentials. Reads the authority directly
-/// because seed lists (`a:1,b:2`) are not valid WHATWG URLs.
-pub fn uri_contains_credentials(uri: &str) -> bool {
-    let Some(scheme) = SCHEME.find(uri) else { return false };
-    let authority = uri[scheme.end()..].split(['/', '?', '#']).next().unwrap_or("");
-    authority.contains('@')
-}
-
-/// Err when the URI has the wrong scheme or carries credentials.
-pub fn assert_uri_has_no_credentials(uri: &str) -> Result<(), String> {
-    if !SCHEME.is_match(uri) {
-        return Err(format!("Invalid MongoDB URI scheme: {}", redact_text(uri)));
-    }
-    if uri_contains_credentials(uri) {
-        return Err("URI contains credentials; store secrets via the secret vault instead.".into());
-    }
-    Ok(())
-}
-
-/// Material that must never be written to local persistence. Narrower than log
-/// redaction, so document fields such as `{ token: "hash" }` stay valid.
 pub fn contains_known_secret_material(text: &str) -> bool {
-    EMBEDDED_URI.find_iter(text).any(|uri| uri_contains_credentials(uri.as_str()))
-        || ASSIGNMENT.captures_iter(text).any(|hit| !hit[1].starts_with(MASK))
+    USERINFO.find_iter(text).any(|uri| !uri.as_str().contains("://<redacted>@"))
+        || ASSIGNMENT.captures_iter(text).any(|hit| &hit[2] != MASK)
 }
 
 pub fn value_contains_known_secret_material(value: &Value) -> bool {
@@ -91,40 +60,27 @@ mod tests {
     #[test]
     fn masks_userinfo_including_raw_at_signs() {
         for (input, expected) in [
-            ("mongodb://alice:s3cret@db.example.com:27017/app", "mongodb://<redacted>@db.example.com:27017/app"),
-            ("mongodb://user:p@ss@host:27017/db", "mongodb://<redacted>@host:27017/db"),
+            ("redis://alice:s3cret@db.example.com:6379/app", "redis://<redacted>@db.example.com:6379/app"),
+            ("redis://user:p@ss@host:6379/db", "redis://<redacted>@host:6379/db"),
             (
-                "mongodb+srv://u:a@b@c@cluster.example.net/?authSource=admin",
-                "mongodb+srv://<redacted>@cluster.example.net/?authSource=admin",
+                "rediss://u:a@b@c@cluster.example.net/?authSource=admin",
+                "rediss://<redacted>@cluster.example.net/?authSource=admin",
             ),
-            ("mongodb://user:pw@host?appName=a@b", "mongodb://<redacted>@host?appName=a@b"),
-            ("mongodb://host/db?appName=a@b", "mongodb://host/db?appName=a@b"),
-            (
-                "mongodb://localhost:27017/mydb?directConnection=true",
-                "mongodb://localhost:27017/mydb?directConnection=true",
-            ),
+            ("redis://user:pw@host?appName=a@b", "redis://<redacted>@host?appName=a@b"),
+            ("redis://host/db?appName=a@b", "redis://host/db?appName=a@b"),
+            ("redis://localhost:6379/mydb?directConnection=true", "redis://localhost:6379/mydb?directConnection=true"),
             ("connect password=hunter2 now", "connect password=<redacted> now"),
         ] {
             assert_eq!(redact_text(input), expected);
         }
-        assert!(!redact_text("mongodb+srv://bob:p%40ss@c.example.net/prod?retryWrites=true").contains("p%40ss"));
-        assert!(!redact_text("failed for mongodb://u:p@h/ here").contains("u:p@"));
-    }
-
-    #[test]
-    fn detects_credentials() {
-        assert!(uri_contains_credentials("mongodb://u:p@h/"));
-        assert!(!uri_contains_credentials("mongodb://h/"));
-        assert!(uri_contains_credentials("mongodb://u:p@a:27017,b:27017/db"));
-        assert!(assert_uri_has_no_credentials("mongodb://u:p@h/db").unwrap_err().contains("credentials"));
-        assert!(assert_uri_has_no_credentials("mongodb://a:27017,b:27018/db").is_ok());
-        assert!(assert_uri_has_no_credentials("http://h/db").is_err());
+        assert!(!redact_text("rediss://bob:p%40ss@c.example.net/prod?retryWrites=true").contains("p%40ss"));
+        assert!(!redact_text("failed for redis://u:p@h/ here").contains("u:p@"));
     }
 
     #[test]
     fn redacts_deeply() {
         let out = redact_value(&json!({
-            "uri": "mongodb://u:p@h/db",
+            "uri": "redis://u:p@h/db",
             "nested": { "password": "x", "list": ["token=abc", "ok"] },
         }));
         assert_eq!(out["nested"]["password"], "<redacted>");
@@ -133,8 +89,8 @@ mod tests {
     }
 
     #[test]
-    fn detects_persistable_credentials_without_rejecting_document_fields() {
-        assert!(contains_known_secret_material(r#"const uri = "mongodb://user:pass@host/db""#));
+    fn detects_persistable_credentials_without_rejecting_ordinary_text() {
+        assert!(contains_known_secret_material(r#"const uri = "redis://user:pass@host/db""#));
         assert!(contains_known_secret_material(r#"const token = "secret-value""#));
         assert!(!contains_known_secret_material(r#"{ token: "hashed-value" }"#));
         assert!(!contains_known_secret_material("password=<redacted>"));

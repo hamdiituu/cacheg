@@ -4,6 +4,7 @@ import type { UpdateDelivery, UpdatePhase, UpdateStatusPayload } from '../../sha
 interface UpdatesState {
   phase: UpdatePhase;
   delivery: UpdateDelivery;
+  downloadUrl: string | null;
   currentVersion: string | null;
   availableVersion: string | null;
   progress: number | null;
@@ -19,6 +20,7 @@ interface UpdatesState {
 export const useUpdatesStore = create<UpdatesState>()((set) => ({
   phase: 'idle',
   delivery: 'in-app',
+  downloadUrl: null,
   currentVersion: null,
   availableVersion: null,
   progress: null,
@@ -30,6 +32,7 @@ export const useUpdatesStore = create<UpdatesState>()((set) => ({
     set((state) => ({
       phase: payload.phase,
       delivery: payload.delivery,
+      downloadUrl: payload.downloadUrl ?? null,
       availableVersion: payload.version ?? (retainVersion ? state.availableVersion : null),
       progress: payload.phase === 'downloading' ? (payload.progress ?? state.progress) : null,
       error: payload.error ?? null,
@@ -39,10 +42,11 @@ export const useUpdatesStore = create<UpdatesState>()((set) => ({
   check: async () => {
     set({ phase: 'checking', error: null, progress: null, lastCheckedAt: Date.now() });
     try {
-      const result = await window.mongog.updates.check();
+      const result = await window.cacheg.updates.check();
       set({
         phase: result.phase,
         delivery: result.delivery,
+        downloadUrl: result.downloadUrl ?? null,
         availableVersion: result.version ?? null,
         error: result.error ?? null,
         progress: result.progress ?? null,
@@ -55,16 +59,16 @@ export const useUpdatesStore = create<UpdatesState>()((set) => ({
 
   install: async () => {
     try {
-      await window.mongog.updates.install();
+      await window.cacheg.updates.install();
     } catch (error) {
       set({ phase: 'error', error: errorMessage(error) });
     }
   },
 
   dismiss: async () => {
-    set({ phase: 'idle', availableVersion: null, progress: null, error: null });
+    set({ phase: 'idle', downloadUrl: null, availableVersion: null, progress: null, error: null });
     try {
-      await window.mongog.updates.dismiss();
+      await window.cacheg.updates.dismiss();
     } catch {
       // Dismiss is best-effort; the UI is already cleared.
     }
@@ -73,7 +77,8 @@ export const useUpdatesStore = create<UpdatesState>()((set) => ({
   reset: () => set({
     phase: 'idle',
     delivery: 'in-app',
-    currentVersion: null,
+    downloadUrl: null,
+  currentVersion: null,
     availableVersion: null,
     progress: null,
     error: null,

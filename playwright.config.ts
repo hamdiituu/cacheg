@@ -9,6 +9,7 @@ export default defineConfig({
   preserveOutput: 'failures-only',
   reporter: 'line',
   use: {
+    channel: process.env.CACHEG_E2E_CHANNEL || undefined,
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
   },

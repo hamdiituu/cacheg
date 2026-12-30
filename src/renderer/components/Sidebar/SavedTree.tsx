@@ -9,15 +9,14 @@ import type {
 import { savedFolderPath } from '../../saved-item-utils.js';
 import { useConnectionStore } from '../../stores/connections.js';
 import { savedRootNodeId, useSavedLibraryStore } from '../../stores/saved.js';
-import { useWorkspaceStore } from '../../stores/workspace.js';
 import { theme } from '../../theme.js';
 import { ActionDialog } from '../Common/ActionDialog.js';
 import { Chevron, Icon } from '../Common/Icon.js';
 import { ContextMenu, type ContextMenuItem } from '../Common/ContextMenu.js';
 import { SaveItemDialog } from '../Saved/SaveItemDialog.js';
 
-const SAVED_ITEM_MIME = 'application/x-mongog-saved-item';
-const SAVED_FOLDER_MIME = 'application/x-mongog-saved-folder';
+const SAVED_ITEM_MIME = 'application/x-cacheg-saved-item';
+const SAVED_FOLDER_MIME = 'application/x-cacheg-saved-folder';
 
 interface SavedTreeProps {
   connectionId: string | null;
@@ -277,15 +276,13 @@ export function SavedTree({
         key={item.id}
         className="explorer-tree-item"
         role="treeitem"
-        aria-label={`Saved ${itemTypeLabel(item.type)} ${item.name}`}
+        aria-label={`Saved note ${item.name}`}
         aria-level={itemLevel}
         tabIndex={0}
         draggable
         data-tree-node-key={key}
         data-tree-parent-key={parentKey}
-        data-saved-item-type={item.type}
         style={treeItemStyle}
-        title={`${itemTypeLabel(item.type)} · ${item.database ?? 'no database'}${item.collection ? `.${item.collection}` : ''}`}
         onClick={() => { openItem(item.id); }}
         onContextMenu={(event) => itemMenu(event, item)}
         onKeyDown={(event) => handleSavedTreeKeyDown(event, {
@@ -299,7 +296,7 @@ export function SavedTree({
         }}
       >
         <span style={chevronStyle} />
-        <SavedItemIcon type={item.type} />
+        <Icon name="notes" />
         <span style={nameStyle}>{item.name}</span>
       </div>
     );
@@ -387,10 +384,7 @@ export function SavedTree({
           existingId={editingItem.id}
           title="Edit Saved Item"
           onClose={() => setEditingItem(null)}
-          onSaved={(item) => {
-            syncOpenTab(item);
-            setEditingItem(null);
-          }}
+          onSaved={() => setEditingItem(null)}
         />
       )}
       {movingFolder && (
@@ -451,16 +445,6 @@ function MoveFolderDialog({ folder, onClose }: { folder: SavedFolder; onClose: (
   );
 }
 
-export function SavedItemIcon({ type }: { type: SavedItem['type'] }) {
-  return (
-    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-      {type === 'query' && <><path d="m3 4 3 4-3 4" /><path d="M8 12h5" /></>}
-      {type === 'documents' && <><path d="M3 2.5h7l3 3v8H3z" /><path d="M10 2.5v3h3" /><path d="M5.5 8h5M5.5 10.5h3" /></>}
-      {type === 'tab' && <><path d="M2.5 4h4l1-1.5h6v11h-11z" /><path d="M2.5 5.5h11" /></>}
-    </svg>
-  );
-}
-
 function SavedRootIcon() {
   return <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3h10v10H3z" /><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3" /></svg>;
 }
@@ -472,31 +456,15 @@ function EmptySaved() {
 function toCreateItem(item: SavedItem): CreateSavedItemInput {
   return {
     name: item.name,
-    type: item.type,
     folderId: item.folderId,
     connectionId: item.connectionId,
-    database: item.database,
-    collection: item.collection,
     tags: [...item.tags],
-    payload: structuredClone(item.payload),
-  } as CreateSavedItemInput;
+    text: item.text,
+  };
 }
 
 function toUpdateItem(item: SavedItem, partial: Pick<SavedItem, 'folderId' | 'connectionId'>): UpdateSavedItemInput {
-  return { ...toCreateItem(item), id: item.id, ...partial } as UpdateSavedItemInput;
-}
-
-function syncOpenTab(item: SavedItem): void {
-  const store = useWorkspaceStore.getState();
-  const tab = store.tabs.find((candidate) => candidate.savedItemId === item.id);
-  if (!tab) return;
-  store.updateTab(tab.id, {
-    connectionId: item.connectionId,
-    database: item.database ?? undefined,
-    collection: item.collection ?? undefined,
-    title: item.payload.type === 'tab' ? item.payload.template.title : item.name,
-    dirty: false,
-  });
+  return { ...toCreateItem(item), id: item.id, ...partial };
 }
 
 function descendantFolderIds(id: string, folders: SavedFolder[]): Set<string> {
@@ -524,12 +492,8 @@ function folderDeleteCounts(id: string, folders: SavedFolder[], items: SavedItem
 }
 
 function itemMatches(item: SavedItem, search: string): boolean {
-  return [item.name, item.database ?? '', item.collection ?? '', ...item.tags]
+  return [item.name, ...item.tags]
     .join(' ').toLocaleLowerCase().includes(search);
-}
-
-function itemTypeLabel(type: SavedItem['type']): string {
-  return type === 'documents' ? 'Document View' : type === 'tab' ? 'Tab Template' : 'Query';
 }
 
 function byName<T extends { name: string }>(left: T, right: T): number {
