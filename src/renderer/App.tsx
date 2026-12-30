@@ -5,6 +5,7 @@ import { errorMessage } from '../shared/errors/index.js';
 import type { MenuAction } from '../shared/ipc/index.js';
 import { ActivityLogView } from './components/Activity/ActivityLogView.js';
 import { CommandPalette } from './components/CommandPalette/CommandPalette.js';
+import { KeysView } from './components/Keys/KeysView.js';
 import { ConnectionsView } from './components/Connections/ConnectionsView.js';
 import { ReleaseNotesView } from './components/ReleaseNotes/ReleaseNotesView.js';
 import { SettingsView } from './components/Settings/SettingsView.js';
@@ -168,12 +169,13 @@ export default function App() {
     });
   }, [tabs, groups]);
 
-  const render = (tab: WorkspaceTab) => {
+  const render = (tab: WorkspaceTab, visible: boolean) => {
     switch (tab.kind) {
       case 'welcome': return <WelcomeView onProfile={openProfile} />;
       case 'note': return <Suspense fallback={<p role="status">Loading editor…</p>}><NoteView tab={tab} /></Suspense>;
       case 'connections': return <ConnectionsView target={profileTarget} onRequest={openProfile}
         onSelect={(id) => setProfileTarget((previous) => ({ id, creating: false, revision: previous.revision + 1 }))} />;
+      case 'keys': return <KeysView connectionId={tab.connectionId} visible={visible} />;
       case 'settings': return <SettingsView updatesConfigured={updatesConfigured} />;
       case 'activity': return <ActivityLogView />;
       case 'release-notes': return <ReleaseNotesView />;
@@ -202,7 +204,7 @@ export default function App() {
                 style={{ display: active ? 'flex' : 'none', flexDirection: 'column', minWidth: 0, minHeight: 0,
                   gridColumn: 2 * owner + 1, gridRow: 2, overflow: 'hidden' }}
                 onPointerDownCapture={() => { if (activeTabId !== tab.id) useWorkspaceStore.getState().setActiveTab(tab.id); }}>
-                {render(tab)}
+                {render(tab, active)}
               </section>
             );
           }) : <WelcomeView onProfile={openProfile} />}

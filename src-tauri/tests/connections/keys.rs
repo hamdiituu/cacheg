@@ -1,0 +1,526 @@
+use std::collections::HashSet;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
+
+use super::*;
+
+const START: &str = "cacheg:keys:start";
+const NEXT: &str = "cacheg:keys:next";
+const STOP: &str = "cacheg:keys:stop";
+const INSPECT: &str = "cacheg:keys:inspect";
+
+async fn connected(fixture: &Fixture, kind: &str, address: &str) -> Value {
+    let mut fields = draft(kind, address);
+    fields["readOnly"] = true.into();
+    let id = fixture.create(fields).await;
+    fixture.ok(CONNECT, id.clone()).await;
+    id["id"].clone()
+}
+
+async fn start(fixture: &Fixture, id: &Value, scope: Value, pattern: &str, kind: Option<&str>) -> Value {
+    let input = request(json!({ "id": id, "scope": scope, "pattern": pattern, "keyType": kind }));
+    fixture.ok(START, input.clone()).await;
+    json!({ "id": id, "requestId": input["requestId"] })
+}
+
+fn redis_db(database: i32) -> Value {
+    json!({ "kind": "redis", "database": database })
+}
+
+fn memcached() -> Value {
+    json!({ "kind": "memcached" })
+}
+
+fn names(page: &Value) -> impl Iterator<Item = Vec<u8>> {
+    page["keys"].as_array().unwrap().iter().map(|key| STANDARD.decode(key["bytes"].as_str().unwrap()).unwrap())
+}
+
+async fn inspect(fixture: &Fixture, id: &Value, scope: Value, key: &[u8]) -> Value {
+    fixture.ok(INSPECT, json!({ "id": id, "scope": scope, "names": [STANDARD.encode(key)], "includeSize": true })).await
+        [0]
+    .clone()
+}
+
+async fn all(fixture: &Fixture, session: &Value) -> (usize, bool, usize) {
+    let mut count = 0;
+    for number in 1..5000 {
+        let page = fixture.ok(NEXT, session.clone()).await;
+        count += page["keys"].as_array().unwrap().len();
+        if page["hasMore"] == false {
+            return (count, page["capped"].as_bool().unwrap(), number);
+        }
+    }
+    panic!("listing did not terminate");
+}
+
+async fn redis_client(address: &str) -> redis::aio::MultiplexedConnection {
+    redis::Client::open(format!("redis://{address}")).unwrap().get_multiplexed_async_connection().await.unwrap()
+}
+
+#[tokio::test]
+async fn redis_and_valkey_filters_database_metadata_and_permission() {
+    let fixture = Fixture::new();
+    for (kind, prefix) in [("redis", "CACHEG_TEST_REDIS"), ("valkey", "CACHEG_TEST_VALKEY")] {
+        let Some(address) = server(prefix) else { continue };
+        let mut data = redis_client(&address).await;
+        redis::cmd("SELECT").arg(1).exec_async(&mut data).await.unwrap();
+        let name = b"fixture:\0\xff\n:binary";
+        let other = b"fixture:\0\xfe\n:binary";
+        redis::pipe()
+            .cmd("SET")
+            .arg(name.as_slice())
+            .arg("payload")
+            .arg("EX")
+            .arg(180)
+            .ignore()
+            .cmd("SET")
+            .arg(other.as_slice())
+            .arg("payload")
+            .ignore()
+            .cmd("HSET")
+            .arg("fixture:hash")
+            .arg("field")
+            .arg("value")
+            .ignore()
+            .exec_async(&mut data)
+            .await
+            .unwrap();
+        let id = connected(&fixture, kind, &address).await;
+        let default = start(&fixture, &id, redis_db(0), "fixture:*", None).await;
+        assert_eq!(all(&fixture, &default).await.0, 0);
+        let filtered = start(&fixture, &id, redis_db(1), "fixture:*", Some("string")).await;
+        let page = fixture.ok(NEXT, filtered).await;
+        assert_eq!(names(&page).collect::<HashSet<_>>(), HashSet::from([name.to_vec(), other.to_vec()]));
+        let detail = inspect(&fixture, &id, redis_db(1), name).await;
+        assert_eq!(detail["kind"], "string");
+        assert_eq!(detail["ttl"]["state"], "expiresAt");
+        assert!(detail["size"].as_u64().unwrap() > 0);
+        assert_eq!(inspect(&fixture, &id, redis_db(1), other).await["ttl"]["state"], "persistent");
+        assert_eq!(inspect(&fixture, &id, redis_db(0), name).await["exists"], false);
+        let hash = start(&fixture, &id, redis_db(1), "fixture:*", Some("hash")).await;
+        assert_eq!(all(&fixture, &hash).await.0, 1);
+        let empty_pattern = start(&fixture, &id, redis_db(1), "no-match:*", None).await;
+        assert_eq!(all(&fixture, &empty_pattern).await.0, 0);
+        fixture.ok(DISCONNECT, json!({ "id": id })).await;
+
+        let address = env::var(format!("{prefix}_AUTH")).unwrap();
+        let mut restricted = draft(kind, &address);
+        restricted["readOnly"] = true.into();
+        restricted["username"] = "operator".into();
+        restricted["secret"] = secret(&env::var("CACHEG_TEST_ACL_PASSWORD").unwrap());
+        let id = fixture.create(restricted).await;
+        fixture.ok(CONNECT, id.clone()).await;
+        let denied = start(&fixture, &id["id"], redis_db(0), "", None).await;
+        let error = fixture.ipc.call(NEXT, denied).await;
+        expect_error(&error, "PermissionDenied");
+        assert!(error["error"]["message"].as_str().unwrap().contains("NOPERM"));
+        let metadata = fixture
+            .ipc
+            .call(
+                INSPECT,
+                json!({
+                    "id": id["id"], "scope": redis_db(0), "names": [STANDARD.encode(name)], "includeSize": true,
+                }),
+            )
+            .await;
+        expect_error(&metadata, "PermissionDenied");
+    }
+}
+
+struct Scan {
+    args: Vec<Vec<u8>>,
+    response: oneshot::Sender<Option<Vec<u8>>>,
+    closed: oneshot::Receiver<()>,
+}
+
+async fn command(socket: &mut BufReader<TcpStream>) -> std::io::Result<Option<Vec<Vec<u8>>>> {
+    let mut header = String::new();
+    if socket.read_line(&mut header).await? == 0 {
+        return Ok(None);
+    }
+    let len: usize = header.trim_end().strip_prefix('*').unwrap().parse().unwrap();
+    let mut args = Vec::new();
+    for _ in 0..len {
+        header.clear();
+        socket.read_line(&mut header).await?;
+        let len: usize = header.trim_end().strip_prefix('$').unwrap().parse().unwrap();
+        let mut arg = vec![0; len + 2];
+        socket.read_exact(&mut arg).await?;
+        assert_eq!(&arg[len..], b"\r\n");
+        arg.truncate(len);
+        args.push(arg);
+    }
+    Ok(Some(args))
+}
+
+async fn mock_redis(listener: TcpListener, scans: mpsc::UnboundedSender<Scan>) {
+    let mut sockets = JoinSet::new();
+    loop {
+        let (socket, _) = listener.accept().await.unwrap();
+        let scans = scans.clone();
+        sockets.spawn(async move {
+            let mut socket = BufReader::new(socket);
+            while let Ok(Some(args)) = command(&mut socket).await {
+                let response = match args[0].as_slice() {
+                    b"PING" => b"+PONG\r\n".to_vec(),
+                    b"HELLO" | b"INFO" => b"-NOPERM fixture\r\n".to_vec(),
+                    b"SCAN" => {
+                        let (response, on_response) = oneshot::channel();
+                        let (closed, on_close) = oneshot::channel();
+                        scans.send(Scan { args, response, closed: on_close }).unwrap();
+                        tokio::select! {
+                            reply = on_response => match reply {
+                                Ok(Some(bytes)) => bytes,
+                                _ => break,
+                            },
+                            input = socket.fill_buf() => {
+                                assert!(input.is_ok_and(|data| data.is_empty()));
+                                closed.send(()).unwrap();
+                                break;
+                            }
+                        }
+                    }
+                    _ => panic!("Unexpected key listing command"),
+                };
+                if socket.get_mut().write_all(&response).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+fn scan_response(cursor: u64, names: &[&[u8]]) -> Vec<u8> {
+    let cursor = cursor.to_string();
+    let mut response = format!("*2\r\n${}\r\n{cursor}\r\n*{}\r\n", cursor.len(), names.len()).into_bytes();
+    for name in names {
+        response.extend(format!("${}\r\n", name.len()).as_bytes());
+        response.extend(*name);
+        response.extend(b"\r\n");
+    }
+    response
+}
+
+fn pending(fixture: &Fixture, session: &Value) -> tokio::task::JoinHandle<Value> {
+    let (ipc, session) = (fixture.ipc.clone(), session.clone());
+    tokio::spawn(async move { ipc.call(NEXT, session).await })
+}
+
+async fn scan_request(rx: &mut mpsc::UnboundedReceiver<Scan>) -> Scan {
+    tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn scan_dedupe_stop_replacement_disconnect_and_dropped_transport() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (scans, mut received) = mpsc::unbounded_channel();
+    let server = tokio::spawn(mock_redis(listener, scans));
+    let fixture = Fixture::new();
+    let id = connected(&fixture, "redis", &address).await;
+    let session = start(&fixture, &id, redis_db(0), "a*", Some("string")).await;
+    let first = pending(&fixture, &session);
+    let scan = scan_request(&mut received).await;
+    assert_eq!(scan.args, [b"SCAN".as_slice(), b"0", b"COUNT", b"256", b"MATCH", b"a*", b"TYPE", b"string"]);
+    scan.response.send(Some(scan_response(17, &[b"a:\x00\xff", b"a:\x00\xff", b"a:\x00\xfe"]))).unwrap();
+    let first = ok(first.await.unwrap());
+    assert_eq!(names(&first).collect::<Vec<_>>(), [b"a:\x00\xff".to_vec(), b"a:\x00\xfe".to_vec()]);
+    let second = pending(&fixture, &session);
+    let scan = scan_request(&mut received).await;
+    assert_eq!(scan.args[1], b"17");
+    scan.response.send(Some(scan_response(21, &[b"a:\x00\xff", b"a:new"]))).unwrap();
+    assert_eq!(names(&ok(second.await.unwrap())).collect::<Vec<_>>(), [b"a:new".to_vec()]);
+
+    let third = pending(&fixture, &session);
+    let scan = scan_request(&mut received).await;
+    fixture.ok(STOP, session.clone()).await;
+    tokio::time::timeout(Duration::from_secs(2), scan.closed).await.unwrap().unwrap();
+    expect_error(&third.await.unwrap(), "Cancelled");
+
+    let previous = start(&fixture, &id, redis_db(0), "", None).await;
+    let old_reply = pending(&fixture, &previous);
+    let scan = scan_request(&mut received).await;
+    let next = start(&fixture, &id, redis_db(0), "new*", None).await;
+    tokio::time::timeout(Duration::from_secs(2), scan.closed).await.unwrap().unwrap();
+    expect_error(&old_reply.await.unwrap(), "Cancelled");
+    fixture.ok(STOP, previous).await;
+    let reply = pending(&fixture, &next);
+    scan_request(&mut received).await.response.send(None).unwrap();
+    let dropped = reply.await.unwrap();
+    expect_error(&dropped, "Disconnected");
+    assert!(dropped["error"]["message"].as_str().unwrap().contains("connection was lost"));
+
+    let next = start(&fixture, &id, redis_db(0), "", None).await;
+    let reply = pending(&fixture, &next);
+    let scan = scan_request(&mut received).await;
+    fixture.ok(DISCONNECT, json!({ "id": id })).await;
+    tokio::time::timeout(Duration::from_secs(2), scan.closed).await.unwrap().unwrap();
+    expect_error(&reply.await.unwrap(), "Disconnected");
+    server.abort();
+}
+
+#[tokio::test]
+async fn hazelcast_lists_large_maps_across_one_and_two_members() {
+    use cacheg_lib::hazelcast::{Client, Data, Value as DataValue};
+
+    for (endpoint, map_var, members) in [
+        ("HAZELCAST_TEST_ADDRESS", "HAZELCAST_SINGLE_LARGE_MAP", 1),
+        ("HAZELCAST_TEST_CLUSTER_ADDRESS", "HAZELCAST_CLUSTER_LARGE_MAP", 2),
+    ] {
+        let Some(address) = server(endpoint) else { continue };
+        let map = env::var(map_var).unwrap();
+        let fixture = Fixture::new();
+        let id = connected(&fixture, "hazelcast", &address).await;
+        let shown = fixture.ok("cacheg:keys:maps", json!({ "id": id })).await;
+        assert!(shown.as_array().unwrap().contains(&json!(map)));
+        let scope = json!({ "kind": "hazelcast", "map": map });
+        let session = start(&fixture, &id, scope.clone(), "", None).await;
+        let mut transport = Client::connect(&address, "dev").await.unwrap();
+        transport.ping().await.unwrap();
+        let owned = transport.partition_owners().iter().flatten().collect::<HashSet<_>>();
+        assert_eq!(owned.len(), members);
+
+        let mut owners = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut known = false;
+        let mut opaque = false;
+        let mut pages = 0;
+        let started = Instant::now();
+        loop {
+            let page = fixture.ok(NEXT, session.clone()).await;
+            pages += 1;
+            assert!(pages < 5000 && page["capped"] == false);
+            let keys = page["keys"].as_array().unwrap();
+            assert!(keys.len() <= 256);
+            for (key, data) in keys.iter().zip(names(&page)) {
+                let data = Data::from_bytes(data).unwrap();
+                owners.insert(transport.partition_owners()[transport.partition_for(&data) as usize].unwrap());
+                if key["label"] == "large:\0:\n:café" {
+                    known = true;
+                    let metadata = inspect(&fixture, &id, scope.clone(), data.as_bytes()).await;
+                    assert_eq!(metadata["kind"], "String");
+                    assert_eq!(metadata["ttl"]["state"], "persistent");
+                    assert!(metadata["size"].as_u64().unwrap() > 0);
+                }
+                if key["label"].is_null() {
+                    opaque = true;
+                    assert!(key["keyType"].as_str().unwrap().starts_with("Raw bytes"));
+                    let metadata = inspect(&fixture, &id, scope.clone(), data.as_bytes()).await;
+                    assert!(metadata["exists"].as_bool().unwrap());
+                    assert_eq!(metadata["kind"], "Raw bytes (type 91)");
+                }
+                assert!(seen.insert(data));
+            }
+            if page["hasMore"] == false {
+                break;
+            }
+        }
+        assert!(known && opaque && pages > 1);
+        assert_eq!(seen.len(), 12_002);
+        assert_eq!(owners.len(), members);
+        for n in 0..12_000 {
+            assert!(seen.contains(&DataValue::String(format!("large:{n}")).encode().unwrap()));
+        }
+        eprintln!(
+            "Hazelcast {members} member(s): {} keys in {pages} pages, {:?} elapsed",
+            seen.len(),
+            started.elapsed()
+        );
+    }
+}
+
+async fn mem_send(address: &str, command: &[u8]) -> BufReader<TcpStream> {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream.write_all(command).await.unwrap();
+    BufReader::new(stream)
+}
+
+async fn mem_line(reader: &mut BufReader<TcpStream>) -> String {
+    let mut line = String::new();
+    assert!(reader.read_line(&mut line).await.unwrap() > 0);
+    line
+}
+
+async fn mem_stat(address: &str, name: &str) -> u64 {
+    let mut stream = mem_send(address, b"stats\r\n").await;
+    let prefix = format!("STAT {name} ");
+    loop {
+        let line = mem_line(&mut stream).await;
+        assert_ne!(line, "END\r\n", "missing {name} stat");
+        if let Some(value) = line.strip_prefix(&prefix) {
+            return value.trim().parse().unwrap();
+        }
+    }
+}
+
+async fn wait_crawler(address: &str, running: u64) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while mem_stat(address, "lru_crawler_running").await != running {
+        assert!(Instant::now() < deadline, "crawler did not reach state {running}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test]
+async fn memcached_refuses_dump_and_still_opens_an_exact_name() {
+    let Some(address) = server("CACHEG_TEST_MEMCACHED_REFUSED") else { return };
+    let mut socket = mem_send(&address, b"set typed 0 120 3\r\nyes\r\n").await;
+    assert_eq!(mem_line(&mut socket).await, "STORED\r\n");
+
+    let fixture = Fixture::new();
+    let id = connected(&fixture, "memcached", &address).await;
+    let listing = start(&fixture, &id, memcached(), "", None).await;
+    let refused = fixture.ipc.call(NEXT, listing).await;
+    expect_error(&refused, "ListingRefused");
+    let opened = inspect(&fixture, &id, memcached(), b"typed").await;
+    assert_eq!(opened["kind"], "item");
+    assert_eq!(opened["size"], 3);
+    assert_eq!(opened["ttl"]["state"], "expiresAt");
+    assert_eq!(inspect(&fixture, &id, memcached(), b"absent").await["exists"], false);
+}
+
+const MILLION: usize = 1_000_000;
+const BATCH: usize = 4000;
+
+#[tokio::test]
+async fn million_redis_keys_full_cursor_and_cap() {
+    let Some(address) = server("CACHEG_TEST_REDIS") else { return };
+    let Some(measure) = Measure::start("redis") else { return };
+    let mut client = redis_client(&address).await;
+    redis::cmd("SELECT").arg(2).exec_async(&mut client).await.unwrap();
+    let seed = Instant::now();
+    for start in (0..MILLION).step_by(BATCH) {
+        let mut pipeline = redis::pipe();
+        for i in start..start + BATCH {
+            pipeline.cmd("SET").arg(large_key(i)).arg("x").ignore();
+        }
+        pipeline.exec_async(&mut client).await.unwrap();
+    }
+    assert_eq!(redis::cmd("DBSIZE").query_async::<usize>(&mut client).await.unwrap(), MILLION);
+    let seeded = seed.elapsed();
+    let fixture = Fixture::new();
+    let id = connected(&fixture, "redis", &address).await;
+    let started = Instant::now();
+    let filtered = start(&fixture, &id, redis_db(2), "million:sample:*", Some("string")).await;
+    let (count, capped, pages) = all(&fixture, &filtered).await;
+    let scanned = started.elapsed();
+    assert_eq!((count, capped), (MILLION / 100, false));
+    let started = Instant::now();
+    let capped_list = start(&fixture, &id, redis_db(2), "", None).await;
+    let (count, capped, _) = all(&fixture, &capped_list).await;
+    assert_eq!((count, capped), (20_000, true));
+    let cap_time = started.elapsed();
+    measure.report("Redis", seeded, scanned, pages, cap_time);
+    redis::cmd("FLUSHDB").exec_async(&mut client).await.unwrap();
+}
+
+#[tokio::test]
+async fn million_memcached_keys_stream_stop_busy_exact_names_and_cap() {
+    use std::io::Write as _;
+
+    let Some(address) = server("CACHEG_TEST_MEMCACHED") else { return };
+    let Some(measure) = Measure::start("memcached") else { return };
+    let mut socket = mem_send(&address, b"version\r\n").await;
+    assert!(mem_line(&mut socket).await.starts_with("VERSION "));
+    let seed = Instant::now();
+    for start in (0..MILLION).step_by(BATCH) {
+        let mut batch = Vec::new();
+        for i in start..start + BATCH {
+            write!(batch, "set {} 0 0 1 noreply\r\nx\r\n", large_key(i)).unwrap();
+        }
+        batch.extend(b"version\r\n");
+        socket.get_mut().write_all(&batch).await.unwrap();
+        assert!(mem_line(&mut socket).await.starts_with("VERSION "));
+    }
+    assert_eq!(mem_stat(&address, "curr_items").await, MILLION as u64);
+    assert_eq!(mem_stat(&address, "evictions").await, 0);
+    let seeded = seed.elapsed();
+
+    let binary = b"binary:\0\xff\n+%";
+    let command = format!("ms {} 3 b\r\nyes\r\n", STANDARD.encode(binary));
+    socket.get_mut().write_all(command.as_bytes()).await.unwrap();
+    assert_eq!(mem_line(&mut socket).await, "HD\r\n");
+    let fixture = Fixture::new();
+    let id = connected(&fixture, "memcached", &address).await;
+    let other = connected(&fixture, "memcached", &address).await;
+    let listing = start(&fixture, &id, memcached(), "", None).await;
+    let first = fixture.ok(NEXT, listing.clone()).await;
+    assert_eq!(first["keys"].as_array().unwrap().len(), 256);
+    assert_eq!(first["hasMore"], true);
+    wait_crawler(&address, 1).await;
+
+    let competing = start(&fixture, &other, memcached(), "", None).await;
+    let error = fixture.ipc.call(NEXT, competing).await;
+    assert_eq!(error["error"]["category"], "ListingBusy", "a second dump did not report busy");
+
+    let began = Instant::now();
+    let info = tokio::time::timeout(Duration::from_secs(1), inspect(&fixture, &id, memcached(), binary))
+        .await
+        .expect("metadata was blocked by the dump");
+    let latency = began.elapsed();
+    assert_eq!(info["size"], 3);
+    assert_eq!(info["ttl"]["state"], "persistent");
+    assert_eq!(mem_stat(&address, "lru_crawler_running").await, 1);
+    fixture.ok(STOP, listing.clone()).await;
+    expect_error(&fixture.ipc.call(NEXT, listing).await, "Cancelled");
+    wait_crawler(&address, 0).await;
+    eprintln!("Memcached metaget during active million-item dump: {latency:?}");
+
+    let started = Instant::now();
+    let sampled = start(&fixture, &id, memcached(), "million:sample:", None).await;
+    let (count, capped, pages) = all(&fixture, &sampled).await;
+    let scanned = started.elapsed();
+    assert_eq!((count, capped), (MILLION / 100, false));
+    let exact = start(&fixture, &id, memcached(), "binary:", None).await;
+    let mut found = None;
+    loop {
+        let page = fixture.ok(NEXT, exact.clone()).await;
+        if let Some(key) = names(&page).next() {
+            assert!(found.replace(key).is_none());
+        }
+        if page["hasMore"] == false {
+            break;
+        }
+    }
+    assert_eq!(found.as_deref(), Some(binary.as_slice()));
+    let started = Instant::now();
+    let capped_list = start(&fixture, &id, memcached(), "", None).await;
+    let (count, capped, _) = all(&fixture, &capped_list).await;
+    assert_eq!((count, capped), (20_000, true));
+    let cap_time = started.elapsed();
+    wait_crawler(&address, 0).await;
+    assert_eq!(mem_stat(&address, "evictions").await, 0);
+    measure.report("Memcached", seeded, scanned, pages, cap_time);
+}
+
+fn large_key(index: usize) -> String {
+    if index.is_multiple_of(100) { format!("million:sample:{index:07}") } else { format!("million:key:{index:07}") }
+}
+
+/// Mark the interval in which the runner samples the test process and server.
+struct Measure(std::path::PathBuf);
+
+impl Measure {
+    fn start(server_kind: &str) -> Option<Self> {
+        let path = std::path::PathBuf::from(server("CACHEG_TEST_BENCHMARK")?);
+        fs::write(path.with_extension("pending"), format!("{server_kind} {}", std::process::id())).unwrap();
+        fs::rename(path.with_extension("pending"), &path).unwrap();
+        Some(Self(path))
+    }
+
+    fn report(self, server: &str, seeded: Duration, full: Duration, pages: usize, cap: Duration) {
+        eprintln!(
+            "{server} million-key run: seeded in {seeded:?}, full filtered listing in {full:?} ({pages} pages), capped listing in {cap:?}"
+        );
+    }
+}
+
+impl Drop for Measure {
+    fn drop(&mut self) {
+        fs::remove_file(&self.0).ok();
+    }
+}

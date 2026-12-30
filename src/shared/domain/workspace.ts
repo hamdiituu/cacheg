@@ -1,4 +1,4 @@
-export const TAB_KINDS = ['welcome', 'note', 'connections', 'settings', 'activity', 'release-notes', 'updates'] as const;
+export const TAB_KINDS = ['welcome', 'note', 'connections', 'settings', 'activity', 'release-notes', 'updates', 'keys'] as const;
 export type TabKind = typeof TAB_KINDS[number];
 
 export interface WorkspaceTab {

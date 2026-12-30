@@ -42,6 +42,13 @@ const api: CacheGDesktopApi = {
     test: (input, requestId, id) => call('cacheg:conn:test', { ...input, requestId, ...(id ? { id } : {}) }),
     cancelTest: (requestId) => call('cacheg:conn:cancel-test', { requestId }),
   },
+  keys: {
+    start: (id, requestId, search) => call('cacheg:keys:start', { id, requestId, ...search }),
+    next: (id, requestId) => call('cacheg:keys:next', { id, requestId }),
+    stop: (id, requestId) => call('cacheg:keys:stop', { id, requestId }),
+    maps: (id) => call('cacheg:keys:maps', { id }),
+    inspect: (id, scope, names, includeSize) => call('cacheg:keys:inspect', { id, scope, names, includeSize }),
+  },
   workspace: {
     load: () => call('cacheg:workspace:load'),
     save: (state) => call('cacheg:workspace:save', { state }),

@@ -19,6 +19,9 @@ pub enum Category {
     ConnectionLimit,
     Disconnected,
     ReadOnly,
+    PermissionDenied,
+    ListingBusy,
+    ListingRefused,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

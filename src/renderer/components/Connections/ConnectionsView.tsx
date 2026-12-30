@@ -4,6 +4,7 @@ import { DEFAULT_PORTS, SERVER_LABELS, SERVER_TYPES, supportsPassword, type Conn
 import { errorMessage } from '../../../shared/errors/index.js';
 import { confirmAction } from '../../confirm-action.js';
 import { useConnectionStore } from '../../stores/connections.js';
+import { useWorkspaceStore } from '../../stores/workspace.js';
 import { ActionDialog } from '../Common/ActionDialog.js';
 import { Icon } from '../Common/Icon.js';
 import { profileEndpoint, profileFields, profileInput, switchServerType } from './connection-draft.js';
@@ -206,7 +207,10 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
     setNotice(undefined);
     try {
       if (active) await disconnect(profile.id);
-      else await connect(profile.id);
+      else {
+        await connect(profile.id);
+        useWorkspaceStore.getState().openKeys(profile.id);
+      }
     } catch (caught) {
       if (caught && typeof caught === 'object' && 'category' in caught && caught.category === 'Cancelled') return;
       if (useConnectionStore.getState().states[profile.id]?.status !== 'error') {
@@ -322,6 +326,8 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
         <button type="button" className="btn" disabled={!active && (dirty || busy !== null)} onClick={() => void toggleConnection()}>
           {live?.status === 'connecting' ? 'Cancel Connection' : active ? 'Disconnect' : 'Connect'}
         </button>
+        {live?.status === 'connected' && <button type="button" className="btn"
+          onClick={() => useWorkspaceStore.getState().openKeys(profile.id)}>Open Keys</button>}
       </section>}
       {notice && <div role={notice.error ? 'alert' : 'status'} className={notice.error ? 'error-banner' : 'profile-success'}>{notice.text}</div>}
       <footer className="connection-form-footer">

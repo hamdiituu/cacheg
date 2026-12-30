@@ -31,6 +31,7 @@ export function Explorer({ onProfile, selectedProfile, updatesConfigured }: {
 }) {
   const { groups, profiles, updateGroup, createGroup, deleteGroup, saveProfile, deleteProfile, loading, error: loadError } = useConnectionStore();
   const open = useWorkspaceStore((state) => state.openView);
+  const connectionStates = useConnectionStore((state) => state.states);
   const sidebarWidth = useWorkspaceStore((state) => state.sidebarWidth);
   const setSidebarWidth = useWorkspaceStore((state) => state.setSidebarWidth);
   const phase = useUpdatesStore((state) => state.phase);
@@ -212,6 +213,8 @@ export function Explorer({ onProfile, selectedProfile, updatesConfigured }: {
           onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData(PROFILE_DRAG, profile.id); }}
           onDragEnd={() => setDropTarget(null)}
           onContextMenu={(event) => showMenu(event, [
+            ...(connectionStates[profile.id]?.status === 'connected'
+              ? [{ label: 'Open Keys', onSelect: () => useWorkspaceStore.getState().openKeys(profile.id) }] : []),
             { label: 'Edit Connection…', onSelect: edit },
             { label: 'Duplicate Connection…', onSelect: () => { setError(''); setNameAction({ kind: 'duplicate-profile', profile }); } },
             { label: 'Move to Group…', disabled: !profile.groupId && groups.length === 0, onSelect: () => setMoveTarget(profile) },

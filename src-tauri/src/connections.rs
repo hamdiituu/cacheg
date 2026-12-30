@@ -3,9 +3,10 @@ use std::sync::{Arc, Mutex};
 use serde::Deserialize;
 
 use crate::error::{AppError, Category, Result};
+use crate::keys::{self, KeyMetadata, Scope, Search};
 use crate::redaction::contains_known_secret_material;
 use crate::servers::ServerDetails;
-use crate::storage::{ConnectionFields, ConnectionGroup, ConnectionProfile, Database, SecretBlobChange};
+use crate::storage::{ConnectionFields, ConnectionGroup, ConnectionProfile, Database, SecretBlobChange, ServerType};
 use crate::supervisor::{self, Supervisor};
 use crate::util::{new_id, now_ms};
 use crate::vault::SecretVault;
@@ -96,6 +97,54 @@ impl Connections {
             self.supervisor.connect(id, profile.fields, read_password(self.vault.clone(), key))?
         };
         supervisor::wait(attempt).await
+    }
+
+    pub(crate) fn start_keys(&self, id: &str, request_id: String, search: Search) -> Result<()> {
+        let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+        let profile = self.key_profile(id)?;
+        let key = profile.has_secret.then(|| format!("profile:{id}"));
+        self.supervisor.start_keys(id, request_id, profile.fields, search, read_password(self.vault.clone(), key))
+    }
+
+    pub(crate) async fn key_maps(&self, id: &str) -> Result<Vec<String>> {
+        let (fields, access) = {
+            let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+            (self.key_profile(id)?.fields, self.supervisor.key_access(id)?)
+        };
+        if fields.server_type != ServerType::Hazelcast {
+            return Err(AppError::validation("Map listing requires a Hazelcast connection."));
+        }
+        let address = access.address.clone();
+        access.run(keys::maps(&address, &fields.cluster_name)).await
+    }
+
+    pub(crate) async fn inspect_keys(
+        &self,
+        id: &str,
+        scope: Scope,
+        names: Vec<String>,
+        include_size: bool,
+    ) -> Result<Vec<KeyMetadata>> {
+        let (profile, access) = {
+            let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+            (self.key_profile(id)?, self.supervisor.key_access(id)?)
+        };
+        let key = profile.has_secret.then(|| format!("profile:{id}"));
+        let address = access.address.clone();
+        access
+            .run(keys::inspect(
+                profile.fields,
+                address,
+                scope,
+                names,
+                include_size,
+                read_password(self.vault.clone(), key),
+            ))
+            .await
+    }
+
+    fn key_profile(&self, id: &str) -> Result<ConnectionProfile> {
+        self.db.profile(id)?.ok_or_else(|| AppError::not_found("Connection profile not found."))
     }
 
     pub async fn test(&self, id: Option<&str>, request_id: &str, input: ProfileInput) -> Result<ServerDetails> {

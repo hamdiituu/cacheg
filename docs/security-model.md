@@ -23,3 +23,9 @@ to the IPC surface.
 
 Redaction masks known credentials in other errors and audit detail. The app rejects
 saved notes with detected credentials and omits that text from workspace autosave.
+
+The Keys tab uses the same window-restricted, schema-validated IPC. Requests
+address live profiles and use their saved credentials inside Rust. The listing
+and metadata commands work on read-only profiles. Key names and metadata remain
+in memory, and errors use fixed messages instead of server replies. The
+renderer treats key names as text and encodes byte identity as Base64 across IPC.

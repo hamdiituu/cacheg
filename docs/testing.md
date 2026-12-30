@@ -47,3 +47,23 @@ The runner uses `openssl` to generate temporary TLS test certificates and Java
 17 or newer for the Hazelcast fixture. The previous ignored
 `hazelcast-trial/.server/hazelcast-5.7.0.jar` location is recognized while
 moving local setups. Chromium E2E starts a loopback Redis process when available.
+
+The Keys browser test uses a read-only profile, real Redis database and type
+filters, virtual rows, exact binary names, and a deliberately delayed page
+response after Stop. A Memcached browser test covers busy and refused messages
+and opening a typed binary name. The installed-server runner also covers the
+following.
+
+- Redis and Valkey filter and inspect binary names and distinguish NOPERM.
+- A loopback RESP fixture returns duplicate SCAN names, stalls pages, and drops
+  connections to verify deduplication and cancellation on the transport.
+- Memcached runs with 256 MiB for one million keys. The test checks zero
+  evictions, a refused dump, an active crawler, metadata latency during a dump,
+  and another dump after cancellation.
+- Hazelcast serves 12,002 keys from a map in each topology. The tests verify
+  complete paging and ownership across one and two members, with opaque names.
+
+The million-key tests run serially. They print seeding time, the time to exhaust
+the cursor while retaining a filtered subset, and time to reach the list cap.
+The runner samples peak resident memory for the Rust IPC test process and the
+server on macOS and Linux. This measurement excludes the renderer.

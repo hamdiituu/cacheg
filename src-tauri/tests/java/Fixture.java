@@ -18,6 +18,7 @@ import java.io.InputStreamReader;
 import java.io.Serializable;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -80,6 +81,8 @@ public class Fixture {
                 Thread.sleep(100);
             }
 
+            seedLarge(first.getMap(fixtureName + "-large"));
+
             System.out.println("READY " + fixtureName);
             BufferedReader input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
             String line;
@@ -136,6 +139,18 @@ public class Fixture {
         map.set("compact", new CompactValue(17, "record"));
         map.set("portable", new PortableValue(71));
         map.set("custom", new CustomValue(91));
+    }
+
+    private static void seedLarge(IMap<Object, Object> map) {
+        for (int start = 0; start < 12_000; start += 1_000) {
+            var batch = new HashMap<Object, Object>();
+            for (int n = start; n < start + 1_000; n++) {
+                batch.put("large:" + n, n);
+            }
+            map.setAll(batch);
+        }
+        map.set("large:\0:\n:café", "binary-safe");
+        map.set(new JavaValue("large-opaque"), new CustomValue(11));
     }
 
     private static void verify(HazelcastInstance member, String name) {

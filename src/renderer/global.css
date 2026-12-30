@@ -492,3 +492,60 @@ input[type='radio'] { accent-color: var(--color-accent); }
 .palette-results small, .palette-results strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-results small { color: var(--color-text-muted); font-size: 11px; margin-top: 2px; }
 .palette-panel footer { border-top: 1px solid var(--color-border); padding: 5px 11px; color: var(--color-text-faint); font-size: 11px; }
+
+.keys-view, .keys-listing, .keys-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.keys-header, .keys-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  align-items: end;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.keys-header { align-items: center; justify-content: space-between; background: var(--color-panel); }
+.keys-header h1 { font-size: 15px; margin: 0; overflow-wrap: anywhere; }
+.keys-header small { color: var(--color-text-muted); font-weight: 400; }
+.keys-controls .form-field { min-width: 0; }
+.keys-controls select { max-width: min(240px, 100%); }
+.keys-database { max-width: 100px; }
+.keys-message { margin: 6px 12px; color: var(--color-text-muted); font-size: 12px; }
+.keys-list-actions { align-items: center; font-size: 12px; color: var(--color-text-muted); }
+.keys-list-actions > span { flex: 1; }
+.keys-results { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.keys-viewport { flex: 1; min-height: 0; overflow: auto; }
+.keys-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  position: absolute;
+  margin: 0;
+  padding-block: 0;
+  border-radius: 0;
+  white-space: nowrap;
+}
+.keys-row[aria-selected='true'] { background: var(--color-selected); }
+.keys-row-name {
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-family: ui-monospace, monospace;
+  white-space: pre;
+}
+.keys-row small { color: var(--color-text-muted); }
+.keys-details { padding: 8px 12px; border-top: 1px solid var(--color-border); max-height: 45%; overflow: auto; }
+.keys-details dl { margin: 0 0 8px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; }
+.keys-details dt, .keys-details summary { color: var(--color-text-muted); }
+.keys-details dd { margin: 0; overflow-wrap: anywhere; }
+.keys-details code { white-space: pre-wrap; }
+.keys-details textarea { width: 100%; margin-top: 6px; font-family: ui-monospace, monospace; }
+.keys-details summary { cursor: pointer; }

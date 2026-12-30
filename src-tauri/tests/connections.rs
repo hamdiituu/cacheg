@@ -400,3 +400,6 @@ async fn per_type_validation_clears_old_password_and_read_only_gates_writes() {
     assert_eq!(profile["hasSecret"], false);
     writable(&fixture.db.profile(key).unwrap().unwrap()).unwrap();
 }
+
+#[path = "connections/keys.rs"]
+mod keys;
