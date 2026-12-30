@@ -32,12 +32,8 @@ let activePreference: ThemePreference = 'dark';
 let resolvedTheme: ResolvedTheme = 'dark';
 let removeSystemListener: (() => void) | null = null;
 
-export function getResolvedTheme(): ResolvedTheme {
-  return resolvedTheme;
-}
-
-export function getMonacoTheme(): 'mongog-light' | 'mongog-dark' {
-  return resolvedTheme === 'light' ? 'mongog-light' : 'mongog-dark';
+export function getMonacoTheme(): 'vs' | 'vs-dark' {
+  return resolvedTheme === 'light' ? 'vs' : 'vs-dark';
 }
 
 export function applyThemePreference(preference: ThemePreference): ResolvedTheme {
@@ -64,7 +60,7 @@ function applyResolvedTheme(next: ResolvedTheme): void {
   document.documentElement.dataset.theme = next;
   document.documentElement.style.colorScheme = next;
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('mongog-theme-change', {
+    window.dispatchEvent(new CustomEvent('cacheg-theme-change', {
       detail: { preference: activePreference, resolved: next },
     }));
   }

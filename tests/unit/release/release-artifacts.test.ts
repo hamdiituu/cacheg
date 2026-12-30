@@ -15,8 +15,8 @@ describe('release tooling', () => {
     const source = path.join(directory, 'make');
     const output = path.join(directory, 'release');
     mkdirSync(path.join(source, 'nested'), { recursive: true });
-    writeFileSync(path.join(source, 'MongoG-source.dmg'), 'dmg');
-    writeFileSync(path.join(source, 'nested', 'MongoG-source.zip'), 'zip');
+    writeFileSync(path.join(source, 'CacheG-source.dmg'), 'dmg');
+    writeFileSync(path.join(source, 'nested', 'CacheG-source.zip'), 'zip');
 
     execFileSync(process.execPath, [
       script('collect-release-artifacts.mjs'),
@@ -29,20 +29,20 @@ describe('release tooling', () => {
     ]);
 
     expect(readdirSync(output).sort()).toEqual([
-      `MongoG-${packageMetadata.version}-UNSIGNED-macOS-arm64.dmg`,
-      `MongoG-${packageMetadata.version}-UNSIGNED-macOS-arm64.zip`,
+      `CacheG-${packageMetadata.version}-UNSIGNED-macOS-arm64.dmg`,
+      `CacheG-${packageMetadata.version}-UNSIGNED-macOS-arm64.zip`,
     ]);
   });
 
   it('accepts the complete release set and generates updater manifests from the exact artifacts', async () => {
     const directory = scratch();
     const names = [
-      `MongoG-${packageMetadata.version}-macOS-arm64.dmg`,
-      `MongoG-${packageMetadata.version}-macOS-arm64.zip`,
-      `MongoG-${packageMetadata.version}-macOS-x64.dmg`,
-      `MongoG-${packageMetadata.version}-macOS-x64.zip`,
-      `MongoG-Setup-${packageMetadata.version}-UNSIGNED-win-x64.exe`,
-      `mongog-${packageMetadata.version}-1.x86_64.rpm`,
+      `CacheG-${packageMetadata.version}-macOS-arm64.dmg`,
+      `CacheG-${packageMetadata.version}-macOS-arm64.zip`,
+      `CacheG-${packageMetadata.version}-macOS-x64.dmg`,
+      `CacheG-${packageMetadata.version}-macOS-x64.zip`,
+      `CacheG-Setup-${packageMetadata.version}-UNSIGNED-win-x64.exe`,
+      `cacheg-${packageMetadata.version}-1.x86_64.rpm`,
     ];
     for (const name of names) writeFileSync(path.join(directory, name), name);
 
@@ -55,7 +55,7 @@ describe('release tooling', () => {
 
     const checksums = readFileSync(path.join(directory, 'SHA256SUMS.txt'), 'utf8');
     expect(checksums.trim().split('\n')).toHaveLength(6);
-    expect(checksums).toContain(`MongoG-${packageMetadata.version}-macOS-arm64.dmg`);
+    expect(checksums).toContain(`CacheG-${packageMetadata.version}-macOS-arm64.dmg`);
 
     await expect(generateUpdateManifests(directory)).resolves.toEqual([
       'latest-mac.yml',
@@ -66,22 +66,22 @@ describe('release tooling', () => {
     const windowsManifest = readFileSync(path.join(directory, 'latest.yml'), 'utf8');
     const linuxManifest = readFileSync(path.join(directory, 'latest-linux.yml'), 'utf8');
     expect(macManifest).toContain(`version: "${packageMetadata.version}"`);
-    expect(macManifest).toContain(`MongoG-${packageMetadata.version}-macOS-arm64.zip`);
-    expect(macManifest).toContain(`MongoG-${packageMetadata.version}-macOS-x64.zip`);
+    expect(macManifest).toContain(`CacheG-${packageMetadata.version}-macOS-arm64.zip`);
+    expect(macManifest).toContain(`CacheG-${packageMetadata.version}-macOS-x64.zip`);
     expect(macManifest).not.toContain('.dmg');
-    expect(windowsManifest).toContain(`MongoG-Setup-${packageMetadata.version}-UNSIGNED-win-x64.exe`);
+    expect(windowsManifest).toContain(`CacheG-Setup-${packageMetadata.version}-UNSIGNED-win-x64.exe`);
     expect(windowsManifest).toContain(
       createHash('sha512')
-        .update(`MongoG-Setup-${packageMetadata.version}-UNSIGNED-win-x64.exe`)
+        .update(`CacheG-Setup-${packageMetadata.version}-UNSIGNED-win-x64.exe`)
         .digest('base64'),
     );
     expect(windowsManifest).toContain(
-      `size: ${Buffer.byteLength(`MongoG-Setup-${packageMetadata.version}-UNSIGNED-win-x64.exe`)}`,
+      `size: ${Buffer.byteLength(`CacheG-Setup-${packageMetadata.version}-UNSIGNED-win-x64.exe`)}`,
     );
-    expect(linuxManifest).toContain(`mongog-${packageMetadata.version}-1.x86_64.rpm`);
+    expect(linuxManifest).toContain(`cacheg-${packageMetadata.version}-1.x86_64.rpm`);
     expect(readdirSync(directory)).toContain('latest.yml');
     const expectedHash = createHash('sha512')
-      .update(`mongog-${packageMetadata.version}-1.x86_64.rpm`)
+      .update(`cacheg-${packageMetadata.version}-1.x86_64.rpm`)
       .digest('base64');
     expect(linuxManifest).toContain(expectedHash);
 
@@ -96,13 +96,13 @@ describe('release tooling', () => {
   it('rejects obsolete portable and DEB files in the official release set', () => {
     const directory = scratch();
     const names = [
-      `MongoG-${packageMetadata.version}-macOS-arm64.dmg`,
-      `MongoG-${packageMetadata.version}-macOS-arm64.zip`,
-      `MongoG-${packageMetadata.version}-macOS-x64.dmg`,
-      `MongoG-${packageMetadata.version}-macOS-x64.zip`,
-      `MongoG-Setup-${packageMetadata.version}-UNSIGNED-win-x64.exe`,
-      `mongog-${packageMetadata.version}-1.x86_64.rpm`,
-      `mongog_${packageMetadata.version}_amd64.deb`,
+      `CacheG-${packageMetadata.version}-macOS-arm64.dmg`,
+      `CacheG-${packageMetadata.version}-macOS-arm64.zip`,
+      `CacheG-${packageMetadata.version}-macOS-x64.dmg`,
+      `CacheG-${packageMetadata.version}-macOS-x64.zip`,
+      `CacheG-Setup-${packageMetadata.version}-UNSIGNED-win-x64.exe`,
+      `cacheg-${packageMetadata.version}-1.x86_64.rpm`,
+      `cacheg_${packageMetadata.version}_amd64.deb`,
     ];
     for (const name of names) writeFileSync(path.join(directory, name), name);
 
@@ -119,7 +119,7 @@ describe('release tooling', () => {
     const source = path.join(directory, 'make');
     const output = path.join(directory, 'release');
     mkdirSync(source, { recursive: true });
-    writeFileSync(path.join(source, `MongoG_${packageMetadata.version}_x64-setup.exe`), 'exe');
+    writeFileSync(path.join(source, `CacheG_${packageMetadata.version}_x64-setup.exe`), 'exe');
 
     execFileSync(process.execPath, [
       script('collect-release-artifacts.mjs'),
@@ -132,7 +132,7 @@ describe('release tooling', () => {
     ]);
 
     expect(readdirSync(output)).toEqual([
-      `MongoG-Setup-${packageMetadata.version}-UNSIGNED-win-x64.exe`,
+      `CacheG-Setup-${packageMetadata.version}-UNSIGNED-win-x64.exe`,
     ]);
   });
 });

@@ -17,10 +17,10 @@ describe('toast store', () => {
   });
 
   it('shows a success notification and removes it after three seconds', () => {
-    const id = useToastStore.getState().show('Console output copied.');
+    const id = useToastStore.getState().show('Note saved.');
 
     expect(useToastStore.getState().notifications).toEqual([
-      { id, message: 'Console output copied.', tone: 'success' },
+      { id, message: 'Note saved.', tone: 'success' },
     ]);
 
     vi.advanceTimersByTime(DEFAULT_TOAST_DURATION_MS - 1);
@@ -31,7 +31,7 @@ describe('toast store', () => {
   });
 
   it('preserves the error tone and supports early dismissal', () => {
-    const id = useToastStore.getState().show('Could not copy console output.', 'error');
+    const id = useToastStore.getState().show('Could not save note.', 'error');
 
     expect(useToastStore.getState().notifications[0]).toMatchObject({ tone: 'error' });
     useToastStore.getState().dismiss(id);

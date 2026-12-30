@@ -3,14 +3,14 @@ import { useShallow } from 'zustand/react/shallow';
 import { useUpdatesStore } from '../../stores/updates.js';
 import { useWorkspaceStore } from '../../stores/workspace.js';
 import { theme } from '../../theme.js';
-import { MongoGBrand } from '../Brand/MongoGBrand.js';
+import { CacheGBrand } from '../Brand/CacheGBrand.js';
 import { LATEST_RELEASE } from '../../release-notes.js';
-import { MONGOG_RELEASES_URL } from '../../../shared/ipc/index.js';
 
 export function UpdatesView() {
   const {
     phase,
     delivery,
+    downloadUrl,
     currentVersion,
     availableVersion,
     progress,
@@ -22,6 +22,7 @@ export function UpdatesView() {
   } = useUpdatesStore(useShallow((state) => ({
     phase: state.phase,
     delivery: state.delivery,
+    downloadUrl: state.downloadUrl,
     currentVersion: state.currentVersion,
     availableVersion: state.availableVersion,
     progress: state.progress,
@@ -31,11 +32,11 @@ export function UpdatesView() {
     install: state.install,
     dismiss: state.dismiss,
   })));
-  const openReleaseNotes = useWorkspaceStore((state) => state.openReleaseNotes);
+  const openReleaseNotes = useWorkspaceStore((state) => state.openView);
   const [installedVersion, setInstalledVersion] = useState<string>(LATEST_RELEASE.version);
 
   useEffect(() => {
-    void window.mongog.system.info()
+    void window.cacheg.system.info()
       .then((info) => setInstalledVersion(info.appVersion))
       .catch(() => undefined);
   }, []);
@@ -60,7 +61,7 @@ export function UpdatesView() {
     >
       <div style={{ width: 'min(760px, calc(100% - 48px))', margin: '0 auto', padding: '38px 0 58px' }}>
         <header style={{ display: 'grid', gap: 20, marginBottom: 30 }}>
-          <MongoGBrand size="compact" testId="updates-mongog-brand" />
+          <CacheGBrand size="compact" testId="updates-cacheg-brand" />
           <div>
             <div style={{ color: theme.colors.brand, fontSize: 12, fontWeight: 750, letterSpacing: 1.2, textTransform: 'uppercase' }}>
               Application software
@@ -73,8 +74,8 @@ export function UpdatesView() {
             </div>
             <p style={{ maxWidth: 640, margin: '10px 0 0', color: theme.colors.textMuted, fontSize: 13, lineHeight: 1.6 }}>
               {delivery === 'website'
-                ? 'Check for new MongoG versions here, then download Windows releases from mongog.com.'
-                : 'Check for new MongoG versions and install them here. Downloading and installing requires an internet connection; you will be asked to restart the app once the download finishes.'}
+                ? 'Check for new CacheG versions and download the Windows installer.'
+                : 'Check for new CacheG versions and install them here. Downloading and installing requires an internet connection; you will be asked to restart the app once the download finishes.'}
             </p>
           </div>
         </header>
@@ -91,7 +92,7 @@ export function UpdatesView() {
             <h2 style={{ margin: 0, fontSize: 14 }}>Status</h2>
           </div>
           <div style={{ padding: 19 }}>
-            <StatusLine phase={phase} delivery={delivery} availableVersion={availableVersion} error={error} />
+            <StatusLine phase={phase} availableVersion={availableVersion} error={error} />
             {delivery === 'in-app' && phase === 'downloading' && progress != null && (
               <div style={{ marginTop: 14 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: theme.colors.textMuted, fontSize: 11, marginBottom: 5 }}>
@@ -125,9 +126,9 @@ export function UpdatesView() {
                 </button>
               )}
 
-              {delivery === 'website' && phase === 'available' && availableVersion && (
+              {delivery === 'website' && phase === 'available' && downloadUrl && (
                 <a
-                  href={MONGOG_RELEASES_URL}
+                  href={downloadUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   style={{
@@ -138,7 +139,7 @@ export function UpdatesView() {
                     boxSizing: 'border-box',
                   }}
                 >
-                  Download from mongog.com
+                  Download installer
                 </a>
               )}
 
@@ -168,12 +169,12 @@ export function UpdatesView() {
             </div>
             <div style={{ padding: 17 }}>
               <div style={{ color: theme.colors.textMuted, fontSize: 12, lineHeight: 1.6 }}>
-                Release notes are bundled with MongoG. If the latest bundled notes are older than the
+                Release notes are bundled with CacheG. If the latest bundled notes are older than the
                 installed version, open the release history below.
               </div>
               <button
                 type="button"
-                onClick={openReleaseNotes}
+                onClick={() => openReleaseNotes('release-notes')}
                 style={buttonStyle({ secondary: true })}
               >
                 Open Release Notes
@@ -198,12 +199,10 @@ function canUpdate(phase: string): boolean {
 
 function StatusLine({
   phase,
-  delivery,
   availableVersion,
   error,
 }: {
   phase: string;
-  delivery: 'in-app' | 'website';
   availableVersion: string | null;
   error: string | null;
 }) {
@@ -231,9 +230,7 @@ function StatusLine({
       text = 'Download finished. Restart the app to install.';
       break;
     case 'not-supported':
-      text = delivery === 'website'
-        ? 'In-app updates are disabled on Windows. Check mongog.com for the latest release.'
-        : 'Automatic updates are not available for this build. Check the website for the latest release.';
+      text = 'No update feed is configured.';
       break;
     case 'error':
       color = theme.colors.danger;

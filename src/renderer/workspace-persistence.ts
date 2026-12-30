@@ -1,20 +1,17 @@
-import type { WorkspaceTab, EditorGroup } from '../shared/domain/workspace.js';
-import { workspaceSaveSchema } from '../shared/ipc/index.js';
+import { containsKnownSecretMaterial, redactText } from '../shared/redaction/index.js';
+import type { PersistedWorkspace } from '../shared/domain/index.js';
 
-export interface PersistedWorkspaceInput {
-  tabs: WorkspaceTab[];
-  groups?: EditorGroup[];
-  activeTabId: string | null;
-  sidebarWidth: number;
+export function workspaceSnapshot({ tabs, activeTabId, groups, sidebarWidth }: PersistedWorkspace): PersistedWorkspace {
+  return {
+    tabs: tabs.map((tab) => ({
+      ...tab,
+      title: redactText(tab.title),
+      editorContent: containsKnownSecretMaterial(tab.editorContent) ? undefined : tab.editorContent,
+    })),
+    activeTabId, groups, sidebarWidth,
+  };
 }
 
-/**
- * Exactly what main stores: the save schema strips renderer-only tab fields
- * (column order, page size, criteria visibility…). When only those change,
- * a save would serialize every editor buffer and write SQLite for nothing.
- * Null means main would reject the state, so the caller still saves.
- */
-export function persistedWorkspaceFingerprint(state: PersistedWorkspaceInput): string | null {
-  const parsed = workspaceSaveSchema.safeParse({ state });
-  return parsed.success ? JSON.stringify(parsed.data) : null;
+export function persistedWorkspaceFingerprint(state: PersistedWorkspace): string {
+  return JSON.stringify(workspaceSnapshot(state));
 }

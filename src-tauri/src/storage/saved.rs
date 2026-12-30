@@ -18,19 +18,17 @@ const FOLDER_COLUMNS: [(&str, &str); 6] = [
     ("updatedAt", "updated_at"),
 ];
 
-const ITEM_COLUMNS: [(&str, &str); 9] = [
+const ITEM_COLUMNS: [(&str, &str); 7] = [
     ("id", "id"),
     ("name", "name"),
-    ("type", "item_type"),
     ("folderId", "folder_id"),
     ("connectionId", "connection_id"),
-    ("database", "database_name"),
-    ("collection", "collection_name"),
     ("createdAt", "created_at"),
     ("updatedAt", "updated_at"),
+    ("text", "text"),
 ];
 
-const NULLABLE: [&str; 5] = ["connectionId", "parentId", "folderId", "database", "collection"];
+const NULLABLE: [&str; 3] = ["connectionId", "parentId", "folderId"];
 
 const TREE: &str = "WITH RECURSIVE tree(id, depth) AS (
     SELECT id, 0 FROM saved_folders WHERE id = ?1
@@ -42,23 +40,15 @@ fn folder(row: &Row) -> rusqlite::Result<Value> {
     row_to_json(row, &FOLDER_COLUMNS, &NULLABLE).map(Value::Object)
 }
 
-fn item(row: &Row) -> rusqlite::Result<(Value, String, String)> {
+fn item(row: &Row) -> rusqlite::Result<(Value, String)> {
     let base = row_to_json(row, &ITEM_COLUMNS, &NULLABLE)?;
-    Ok((base.into(), row.get("tags_json")?, row.get("payload_json")?))
+    Ok((base.into(), row.get("tags_json")?))
 }
 
-fn complete_item((mut base, tags, payload): (Value, String, String)) -> Result<Value> {
+fn complete_item((mut base, tags): (Value, String)) -> Result<Value> {
     let invalid =
         |_| AppError::new(crate::error::Category::LocalPersistence, "A saved item contains invalid local data.");
-    let payload: Value = serde_json::from_str(&payload).map_err(invalid)?;
-    if payload["type"] != base["type"] {
-        return Err(AppError::new(
-            crate::error::Category::LocalPersistence,
-            "A saved item type does not match its local payload.",
-        ));
-    }
     base["tags"] = serde_json::from_str(&tags).map_err(invalid)?;
-    base["payload"] = payload;
     Ok(base)
 }
 
@@ -232,33 +222,24 @@ impl Database {
         if let Some(id) = existing {
             item_by_id(&db, id)?.ok_or_else(missing)?;
         }
-        if input["payload"]["type"] != input["type"] {
-            return Err(AppError::validation("Saved item type and payload must match."));
-        }
         assert_parent(&db, &input["folderId"], &input["connectionId"], "item")?;
         assert_name(&db, &input["name"], &input["connectionId"], &input["folderId"], existing)?;
         let id = existing.map_or_else(new_id, str::to_owned);
         let now = now_ms();
         db.execute(
             "INSERT INTO saved_items
-               (id, name, item_type, folder_id, connection_id, database_name, collection_name,
-                tags_json, payload_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?10, ?10)
+               (id, name, folder_id, connection_id, tags_json, text, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?7, ?7)
              ON CONFLICT(id) DO UPDATE SET
-               name = excluded.name, item_type = excluded.item_type, folder_id = excluded.folder_id,
-               connection_id = excluded.connection_id, database_name = excluded.database_name,
-               collection_name = excluded.collection_name, tags_json = excluded.tags_json,
-               payload_json = excluded.payload_json, updated_at = excluded.updated_at",
+               name = excluded.name, folder_id = excluded.folder_id, connection_id = excluded.connection_id,
+               tags_json = excluded.tags_json, text = excluded.text, updated_at = excluded.updated_at",
             params![
                 id,
                 input["name"].as_str(),
-                input["type"].as_str(),
                 input["folderId"].as_str(),
                 input["connectionId"].as_str(),
-                input["database"].as_str(),
-                input["collection"].as_str(),
                 input["tags"].to_string(),
-                input["payload"].to_string(),
+                input["text"].as_str(),
                 now,
             ],
         )
@@ -271,17 +252,6 @@ impl Database {
         if removed == 0 {
             return Err(AppError::not_found("Saved item not found."));
         }
-        Ok(())
-    }
-
-    pub fn rename_saved_collection(&self, connection: &str, database: &str, old: &str, new: &str) -> Result<()> {
-        self.lock()
-            .execute(
-                "UPDATE saved_items SET collection_name = ?, updated_at = ?
-                 WHERE connection_id = ? AND database_name = ? AND collection_name = ?",
-                params![new, now_ms(), connection, database, old],
-            )
-            .persist("rename saved collection references")?;
         Ok(())
     }
 }

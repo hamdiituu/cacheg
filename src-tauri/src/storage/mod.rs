@@ -1,7 +1,6 @@
-//! Local SQLite persistence: profiles, secrets blobs, history, audit, saved
+//! Local SQLite persistence: profiles, secret blobs, audit, saved
 //! library, workspace and settings.
 mod audit;
-mod history;
 mod migrations;
 mod profiles;
 mod saved;
@@ -10,14 +9,15 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql};
 use serde_json::{Map, Value};
 
 use crate::error::{AppError, Result};
+#[cfg(test)]
 use crate::util::now_ms;
 
 pub use audit::FinishAudit;
-pub use profiles::{ConnectionGroup, ConnectionOptions, ConnectionProfile, TlsOptions};
+pub use profiles::{ConnectionFields, ConnectionGroup, ConnectionProfile, SecretBlobChange};
 
 /// Shorthand for tagging a SQLite failure with what was being attempted.
 trait Persist<T> {
@@ -41,11 +41,11 @@ impl Database {
 
     fn try_open(path: &Path) -> rusqlite::Result<Self> {
         let mut connection = Connection::open(path)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        migrations::migrate_up(&mut connection)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
-        connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        migrations::migrate_up(&mut connection)?;
         Ok(Self { connection: Mutex::new(connection) })
     }
 
@@ -92,9 +92,9 @@ impl Database {
     pub fn save_workspace(&self, state: &Value) -> Result<()> {
         self.lock()
             .execute(
-                "INSERT INTO workspace_state (id, state, version) VALUES ('default', ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET state = excluded.state, version = excluded.version",
-                params![state.to_string(), state["version"].as_i64().unwrap_or(1)],
+                "INSERT INTO workspace_state (id, state) VALUES ('default', ?)
+                 ON CONFLICT(id) DO UPDATE SET state = excluded.state",
+                [state.to_string()],
             )
             .persist("save workspace")?;
         Ok(())
@@ -109,44 +109,23 @@ impl Database {
             .persist("read secret")
     }
 
+    #[cfg(test)]
     pub fn save_secret_blob(&self, key: &str, blob: &[u8]) -> Result<()> {
         let now = now_ms();
         self.lock()
             .execute(
                 "INSERT INTO secrets (key, blob, created_at, updated_at) VALUES (?, ?, ?, ?)
                  ON CONFLICT(key) DO UPDATE SET blob = excluded.blob, updated_at = excluded.updated_at",
-                params![key, blob, now, now],
+                rusqlite::params![key, blob, now, now],
             )
             .persist("store secret")?;
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn remove_secret_blob(&self, key: &str) -> Result<()> {
         self.lock().execute("DELETE FROM secrets WHERE key = ?", [key]).persist("delete secret")?;
         Ok(())
-    }
-
-    // Shared helpers -----------------------------------------------------------
-
-    /// Apply a completed database rename to saved items and the profile default.
-    pub fn rename_database_context(&self, connection_id: &str, old: &str, new: &str) -> Result<()> {
-        let mut db = self.lock();
-        let now = now_ms();
-        let run = |db: &mut Connection| -> rusqlite::Result<()> {
-            let tx = db.transaction()?;
-            tx.execute(
-                "UPDATE saved_items SET database_name = ?, updated_at = ?
-                 WHERE connection_id = ? AND database_name = ?",
-                params![new, now, connection_id, old],
-            )?;
-            tx.execute(
-                "UPDATE connection_profiles SET default_database = ?, updated_at = ?
-                 WHERE id = ? AND default_database = ?",
-                params![new, now, connection_id, old],
-            )?;
-            tx.commit()
-        };
-        run(&mut db).persist("rename saved database references")
     }
 }
 

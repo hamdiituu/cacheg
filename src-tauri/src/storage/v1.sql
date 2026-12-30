@@ -1,72 +1,75 @@
-CREATE TABLE IF NOT EXISTS connection_groups (
-  id          TEXT PRIMARY KEY NOT NULL,
-  name        TEXT NOT NULL,
-  collapsed   INTEGER NOT NULL DEFAULT 0,
-  sort_order  INTEGER NOT NULL DEFAULT 0,
-  created_at  INTEGER NOT NULL
+CREATE TABLE connection_groups (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  collapsed INTEGER NOT NULL CHECK (collapsed IN (0, 1)),
+  sort_order INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS connection_profiles (
-  id                TEXT PRIMARY KEY NOT NULL,
-  group_id          TEXT REFERENCES connection_groups(id) ON DELETE SET NULL,
-  name              TEXT NOT NULL,
-  color             TEXT,
-  uri_redacted      TEXT NOT NULL,
-  default_database  TEXT,
-  read_only         INTEGER NOT NULL DEFAULT 0,
-  has_secret        INTEGER NOT NULL DEFAULT 0,
-  options_json      TEXT NOT NULL DEFAULT '{}',
-  created_at        INTEGER NOT NULL,
-  updated_at        INTEGER NOT NULL
+CREATE TABLE connection_profiles (
+  id TEXT PRIMARY KEY NOT NULL,
+  group_id TEXT REFERENCES connection_groups(id) ON DELETE SET NULL,
+  name TEXT NOT NULL,
+  color TEXT,
+  host TEXT NOT NULL,
+  port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+  username TEXT NOT NULL,
+  tls INTEGER NOT NULL CHECK (tls IN (0, 1)),
+  read_only INTEGER NOT NULL CHECK (read_only IN (0, 1)),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS secrets (
-  key         TEXT PRIMARY KEY NOT NULL,
-  blob        BLOB NOT NULL,
-  created_at  INTEGER NOT NULL,
-  updated_at  INTEGER NOT NULL
+CREATE TABLE secrets (
+  key TEXT PRIMARY KEY NOT NULL,
+  blob BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS query_history (
-  id              TEXT PRIMARY KEY NOT NULL,
-  executed_at     INTEGER NOT NULL,
-  connection_id   TEXT NOT NULL REFERENCES connection_profiles(id) ON DELETE CASCADE,
-  database        TEXT NOT NULL,
-  script          TEXT NOT NULL,
-  selection       TEXT,
-  duration_ms     INTEGER NOT NULL,
-  status          TEXT NOT NULL CHECK(status IN ('success','error','cancelled')),
-  returned_count  INTEGER,
-  modified_count  INTEGER,
-  favourite       INTEGER NOT NULL DEFAULT 0
+CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+CREATE TABLE workspace_state (id TEXT PRIMARY KEY NOT NULL, state TEXT NOT NULL);
+
+CREATE TABLE saved_folders (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  connection_id TEXT REFERENCES connection_profiles(id) ON DELETE SET NULL,
+  parent_id TEXT REFERENCES saved_folders(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );
+CREATE INDEX idx_saved_folder_parent ON saved_folders(connection_id, parent_id);
 
-CREATE INDEX IF NOT EXISTS idx_history_connection ON query_history(connection_id);
-CREATE INDEX IF NOT EXISTS idx_history_executed  ON query_history(executed_at DESC);
-CREATE INDEX IF NOT EXISTS idx_history_favourite  ON query_history(favourite) WHERE favourite = 1;
-
-CREATE TABLE IF NOT EXISTS workspace_state (
-  id       TEXT PRIMARY KEY NOT NULL DEFAULT 'default',
-  state    TEXT NOT NULL,
-  version  INTEGER NOT NULL DEFAULT 1
+CREATE TABLE saved_items (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  folder_id TEXT REFERENCES saved_folders(id) ON DELETE CASCADE,
+  connection_id TEXT REFERENCES connection_profiles(id) ON DELETE SET NULL,
+  tags_json TEXT NOT NULL,
+  text TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );
+CREATE INDEX idx_saved_item_folder ON saved_items(connection_id, folder_id);
 
-CREATE TABLE IF NOT EXISTS settings (
-  key    TEXT PRIMARY KEY NOT NULL,
-  value  TEXT NOT NULL
+CREATE TABLE operation_audit (
+  id TEXT PRIMARY KEY NOT NULL,
+  started_at INTEGER NOT NULL,
+  completed_at INTEGER,
+  duration_ms REAL,
+  connection_id TEXT,
+  connection_name TEXT NOT NULL,
+  category TEXT NOT NULL CHECK (category IN ('connection','saved','settings')),
+  action TEXT NOT NULL,
+  origin TEXT NOT NULL CHECK (origin IN ('user','background','system')),
+  operation_class TEXT NOT NULL CHECK (operation_class IN ('write','connection')),
+  status TEXT NOT NULL CHECK (status IN ('running','success','error','cancelled','interrupted')),
+  summary TEXT NOT NULL,
+  detail_json TEXT,
+  error_category TEXT,
+  error_message TEXT
 );
-
-CREATE TABLE IF NOT EXISTS saved_scripts (
-  id              TEXT PRIMARY KEY NOT NULL,
-  name            TEXT NOT NULL,
-  folder          TEXT,
-  tags_json       TEXT NOT NULL DEFAULT '[]',
-  connection_id   TEXT REFERENCES connection_profiles(id) ON DELETE SET NULL,
-  database_name   TEXT,
-  content         TEXT NOT NULL,
-  language        TEXT NOT NULL DEFAULT 'javascript' CHECK(language IN ('javascript','typescript')),
-  created_at      INTEGER NOT NULL,
-  updated_at      INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_scripts_folder ON saved_scripts(folder);
+CREATE INDEX idx_audit_started ON operation_audit(started_at DESC);
+CREATE INDEX idx_audit_connection ON operation_audit(connection_id, started_at DESC);
+CREATE INDEX idx_audit_category ON operation_audit(category, action, started_at DESC);
+CREATE INDEX idx_audit_status ON operation_audit(status, started_at DESC);

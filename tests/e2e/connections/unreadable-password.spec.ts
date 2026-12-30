@@ -1,44 +1,33 @@
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { expect, test } from '../fixtures/cacheg-test.js';
+import { createProfile, openView } from '../helpers/ui.js';
 
-import { MongoClient } from 'mongodb';
-
-import { expect, test } from '../fixtures/mongog-test.js';
-
-test('a saved password that cannot be read is asked for again', async ({ mongog }) => {
-  test.setTimeout(120_000);
-  const user = `unreadable_${mongog.databaseName}`.slice(0, 60);
-  const server = new MongoClient(mongog.mongoUri);
-  const users = server.db('admin');
-  await users.command({ createUser: user, pwd: 'first secret', roles: ['readAnyDatabase'] });
-  try {
-    let { page } = await mongog.launch();
-    await page.getByRole('button', { name: 'New Connection', exact: true }).click();
-    await page.getByLabel('Connection name').fill('Old Password');
-    await page.getByLabel('Connection URI').fill(`${mongog.mongoUri}&authSource=admin`);
-    await page.getByLabel('Username').fill(user);
-    await page.getByLabel('Password').fill('first secret');
-    await page.getByRole('button', { name: 'Test, Save & Connect' }).click();
-    await expect(page.getByText('Connection tested, saved, and connected.')).toBeVisible({ timeout: 30_000 });
-    await mongog.close();
-
-    const db = new DatabaseSync(join(mongog.userDataPath, 'mongog.db'));
-    db.prepare('UPDATE secrets SET blob = ?').run(Buffer.from('mongog:v1:async\0from another computer'));
-    db.close();
-
-    ({ page } = await mongog.launch());
-    const explorer = page.getByRole('navigation', { name: 'Connection explorer' });
-    await explorer.getByRole('button', { name: 'Connect', exact: true }).click();
-    const request = page.getByRole('main').getByText('The saved password of this connection could not be read.');
-    await expect(request).toBeVisible({ timeout: 15_000 });
-    const password = page.getByPlaceholder('Enter the password again');
-    await expect(password).toBeFocused();
-    await password.fill('first secret');
-    await page.getByRole('button', { name: 'Test, Save & Connect' }).click();
-    await expect(page.getByText('Connection tested, saved, and connected.')).toBeVisible({ timeout: 30_000 });
-    await expect(request).toBeHidden();
-  } finally {
-    await users.command({ dropUser: user });
-    await server.close();
-  }
+test('a password is written only to the vault and can be kept, replaced, or cleared', async ({ cacheg }) => {
+  let { page } = await cacheg.launch();
+  const password = 'dummy-e2e-password-123';
+  await createProfile(page, 'With password', password);
+  const credentials = await page.evaluate(() => window.cacheg.connections.listProfiles());
+  expect(credentials[0]).toMatchObject({ hasSecret: true });
+  expect(JSON.stringify(credentials)).not.toContain(password);
+  await expect(page.getByLabel('Password', { exact: true })).toHaveValue('');
+  await cacheg.close();
+  const db = await readFile(join(cacheg.directory, 'cacheg.db'));
+  expect(db.includes(password)).toBe(false);
+  page = (await cacheg.relaunch()).page;
+  await openView(page, 'Connections');
+  await page.getByTestId('connections-view').getByRole('button', { name: 'With password' }).click();
+  const field = page.getByLabel('Password', { exact: true });
+  await expect(field).toHaveAttribute('placeholder', 'Password stored');
+  await page.getByLabel('Username').fill('operator');
+  await page.getByRole('button', { name: 'Save Profile' }).click();
+  await expect.poll(() => page.evaluate(async () => (await window.cacheg.connections.listProfiles())[0]))
+    .toMatchObject({ hasSecret: true, username: 'operator' });
+  await field.fill('replacement-fake-value');
+  await page.getByRole('button', { name: 'Save Profile' }).click();
+  await expect(field).toHaveValue('');
+  await page.getByLabel('Remove stored password').check();
+  await page.getByRole('button', { name: 'Save Profile' }).click();
+  await expect(page.getByLabel('Remove stored password')).toHaveCount(0);
+  expect((await page.evaluate(() => window.cacheg.connections.listProfiles()))[0]?.hasSecret).toBe(false);
 });

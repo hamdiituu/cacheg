@@ -31,8 +31,6 @@ export function SaveItemDialog({ input, existingId, title, onClose, onSaved }: S
   const [name, setName] = useState(input.name);
   const [connectionId, setConnectionId] = useState<string | null>(input.connectionId);
   const [folderId, setFolderId] = useState<string | null>(input.folderId);
-  const [database, setDatabase] = useState(input.database ?? '');
-  const [collection, setCollection] = useState(input.collection ?? '');
   const [tags, setTags] = useState(input.tags.join(', '));
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -56,10 +54,8 @@ export function SaveItemDialog({ input, existingId, title, onClose, onSaved }: S
         name: trimmed,
         connectionId,
         folderId,
-        database: database.trim() || null,
-        collection: collection.trim() || null,
         tags: tags.split(',').map((tag) => tag.trim()).filter(Boolean),
-      } as CreateSavedItemInput;
+      }
       const item = existingId
         ? await updateItem({ ...next, id: existingId })
         : await createItem(next);
@@ -113,8 +109,7 @@ export function SaveItemDialog({ input, existingId, title, onClose, onSaved }: S
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', marginBottom: 14 }}>
-          <strong style={{ fontSize: 14 }}>{title ?? (existingId ? 'Edit saved item' : `Save ${itemTypeLabel(input.type)}`)}</strong>
-          <span style={{ marginLeft: 'auto', color: theme.colors.textFaint, fontSize: 12 }}>{itemTypeLabel(input.type)}</span>
+          <strong style={{ fontSize: 14 }}>{title ?? (existingId ? 'Edit saved item' : 'Save note')}</strong>
         </div>
 
         <Field label="Name">
@@ -161,14 +156,6 @@ export function SaveItemDialog({ input, existingId, title, onClose, onSaved }: S
           )}
         </Field>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-          <Field label="Database">
-            <input aria-label="Saved item database" maxLength={255} style={fieldStyle} value={database} onChange={(event) => setDatabase(event.target.value)} />
-          </Field>
-          <Field label="Collection">
-            <input aria-label="Saved item collection" maxLength={255} style={fieldStyle} value={collection} onChange={(event) => setCollection(event.target.value)} />
-          </Field>
-        </div>
         <Field label="Tags">
           <input aria-label="Saved item tags" style={fieldStyle} value={tags} placeholder="report, read-only" onChange={(event) => setTags(event.target.value)} />
         </Field>
@@ -192,12 +179,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
       {children}
     </label>
   );
-}
-
-function itemTypeLabel(type: CreateSavedItemInput['type']): string {
-  if (type === 'documents') return 'Document View';
-  if (type === 'tab') return 'Tab Template';
-  return 'Query';
 }
 
 function errorMessage(error: unknown): string {

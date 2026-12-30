@@ -10,7 +10,7 @@ describe('bundled release notes', () => {
   it('contains unique semantic versions in newest-first order', () => {
     const versions = RELEASE_NOTES.map((release) => release.version);
     expect(new Set(versions).size).toBe(versions.length);
-    expect(versions).toContain('1.0.0');
+    expect(versions).toEqual(['0.1.0']);
     for (const version of versions) expect(version).toMatch(/^\d+\.\d+\.\d+$/u);
     expect([...versions].sort(compareSemverDescending)).toEqual(versions);
   });

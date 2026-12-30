@@ -11,16 +11,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha512};
 
 use crate::error::{AppError, Category, Result};
+use crate::ipc::Emit;
 use crate::storage::Database;
-use crate::supervisor::Emit;
 use crate::util::new_id;
 
 mod installer;
 
-pub const STATUS_EVENT: &str = "mongog:event:update-status";
-pub const DEFAULT_FEED: &str = "https://mongog.com/update";
-const RELEASES_URL: &str = "https://mongog.com/releases";
-const DEVICE_ID_HEADER: &str = "X-MongoG-Device-Id";
+pub const STATUS_EVENT: &str = "cacheg:event:update-status";
+const DEVICE_ID_HEADER: &str = "X-CacheG-Device-Id";
 const DEVICE_ID_SETTING: &str = "updates:device-id";
 const TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -52,8 +50,6 @@ struct State {
 
 pub enum Source {
     Feed(Feed),
-    /// Isolated end-to-end tests pretend that this version is available.
-    Fixed(String),
 }
 
 #[derive(Clone)]
@@ -118,13 +114,25 @@ impl Updates {
         matches!(self.state.lock().unwrap().status["phase"].as_str(), Some("downloading" | "downloaded"))
     }
 
+    pub fn is_configured(&self) -> bool {
+        self.source.is_some()
+    }
+
     pub async fn check(&self) -> Value {
+        self.check_with(latest_release).await
+    }
+
+    async fn check_with(&self, fetch: fn(&Feed) -> Result<Release>) -> Value {
         if let Some(source) = self.source.as_ref().filter(|_| !self.is_installing()) {
             if let Ok(_checking) = self.checking.try_lock() {
                 self.publish(json!({ "phase": "checking" }));
-                match self.newer_release(source).await {
+                match self.newer_release(source, fetch).await {
                     Ok(Some(release)) => {
-                        let status = json!({ "phase": "available", "version": release.version });
+                        let mut status = json!({ "phase": "available", "version": release.version });
+                        if DELIVERY == "website" {
+                            let Source::Feed(feed) = source;
+                            status["downloadUrl"] = feed.address(&release.package.path).into();
+                        }
                         self.state.lock().unwrap().release = Some(release);
                         self.publish(status);
                     }
@@ -143,12 +151,11 @@ impl Updates {
         status
     }
 
-    async fn newer_release(&self, source: &Source) -> Result<Option<Release>> {
+    async fn newer_release(&self, source: &Source, fetch: fn(&Feed) -> Result<Release>) -> Result<Option<Release>> {
         let release = match source {
-            Source::Fixed(version) => Release { version: version.clone(), package: Package::default() },
             Source::Feed(feed) => {
                 let feed = feed.clone();
-                blocking(move || latest_release(&feed)).await?
+                blocking(move || fetch(&feed)).await?
             }
         };
         let parse = |text: &str| Version::parse(text).map_err(|_| failed(format!("{text} is not a version")));
@@ -158,7 +165,7 @@ impl Updates {
     /// Downloads the available release, or installs the downloaded one.
     pub async fn install(self: &Arc<Self>) -> Result<()> {
         if DELIVERY == "website" {
-            let message = format!("Download the latest MongoG release from {RELEASES_URL}.");
+            let message = "Use the installer link for this release.";
             return Err(AppError::new(Category::Unknown, message));
         }
         let (downloaded, release) = {
@@ -211,16 +218,29 @@ impl Updates {
     }
 
     pub fn dismiss(&self) {
-        if !self.is_installing() {
+        if self.is_configured() && !self.is_installing() {
             self.publish(json!({ "phase": "idle" }));
         }
     }
 }
 
 impl Feed {
+    /// A blank address means no feed. Build-time or runtime configuration can opt in.
+    pub fn configured(address: Option<&str>, db: &Database, cache: PathBuf) -> Option<Source> {
+        let url = address?.trim();
+        if url.is_empty() {
+            return None;
+        }
+        Some(Source::Feed(Self { url: url.into(), device_id: device_id(db), cache }))
+    }
+
+    fn address(&self, path: &str) -> String {
+        format!("{}/{path}", self.url.trim_end_matches('/'))
+    }
+
     fn get(&self, name: &str, timeout: Duration) -> Result<ureq::Body> {
         let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(timeout)).build().into();
-        let mut request = agent.get(format!("{}/{name}", self.url.trim_end_matches('/')));
+        let mut request = agent.get(self.address(name));
         if let Some(id) = &self.device_id {
             request = request.header(DEVICE_ID_HEADER, id);
         }
@@ -228,7 +248,7 @@ impl Feed {
     }
 
     fn package_path(&self, package: &Package) -> PathBuf {
-        self.cache.join("mongog-updater/pending").join(package.name())
+        self.cache.join("cacheg-updater/pending").join(package.name())
     }
 }
 
@@ -363,22 +383,45 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = events.clone();
         let emit: Emit = Arc::new(move |_, status| seen.lock().unwrap().push(status["phase"].clone()));
-        (Updates::new(Some(Source::Feed(feed)), "1.2.28", emit, Box::new(|| ())), events)
+        (Updates::new(Some(Source::Feed(feed)), "0.1.0", emit, Box::new(|| ())), events)
+    }
+
+    #[tokio::test]
+    async fn no_feed_makes_no_request_and_creates_no_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("test.db")).unwrap();
+        let cache = dir.path().join("cache");
+        assert!(Feed::configured(Some("   "), &db, cache.clone()).is_none());
+        let source = Feed::configured(None, &db, cache.clone());
+        let updates = Updates::new(
+            source,
+            "0.1.0",
+            Arc::new(|_, _| panic!("unexpected update event")),
+            Box::new(|| panic!("unexpected restart")),
+        );
+        assert!(!updates.is_configured());
+        assert_eq!(updates.check_with(|_| panic!("unexpected feed request")).await["phase"], "not-supported");
+        assert!(updates.install().await.is_err());
+        updates.dismiss();
+        assert!(db.setting(DEVICE_ID_SETTING).unwrap().is_none());
+        assert!(!cache.exists());
     }
 
     #[tokio::test]
     async fn newer_releases_are_reported() {
         let missing = "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".into();
-        let (url, requests) = serve(vec![ok(&manifest("1.10.0", "")), ok(&manifest("1.2.28", "")), missing]);
+        let (url, requests) = serve(vec![ok(&manifest("1.10.0", "")), ok(&manifest("0.1.0", "")), missing]);
         let (updates, _) = updates(url, Path::new("unused"));
-        let expected =
-            json!({ "phase": "available", "version": "1.10.0", "delivery": DELIVERY, "currentVersion": "1.2.28" });
-        assert_eq!(updates.check().await, expected);
+        let status = updates.check().await;
+        assert_eq!(status["phase"], "available");
+        assert_eq!(status["version"], "1.10.0");
+        assert_eq!(status["delivery"], DELIVERY);
+        assert_eq!(status["currentVersion"], "0.1.0");
         assert_eq!(updates.check().await["phase"], "up-to-date");
         assert_eq!(updates.check().await["phase"], "error");
         let requests = requests.join().unwrap();
         assert!(requests[0].starts_with(&format!("get /update/{MANIFEST} ")), "{requests:?}");
-        assert!(requests[0].contains("x-mongog-device-id: the-id"), "{requests:?}");
+        assert!(requests[0].contains("x-cacheg-device-id: the-id"), "{requests:?}");
     }
 
     #[cfg(not(windows))]
@@ -388,7 +431,7 @@ mod tests {
         let manifest = manifest("2.0.0", "package");
         let (url, requests) = serve(vec![ok(&manifest), ok("another"), ok(&manifest), ok("package")]);
         let (updates, events) = updates(url, cache.path());
-        let path = cache.path().join("mongog-updater/pending/a.rpm");
+        let path = cache.path().join("cacheg-updater/pending/a.rpm");
         assert!(updates.install().await.is_err(), "nothing is available yet");
 
         updates.check().await;
@@ -401,7 +444,7 @@ mod tests {
         updates.install().await.unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"package");
         assert_eq!(updates.check().await["phase"], "downloaded", "a check keeps the download");
-        assert!(requests.join().unwrap()[3].contains("x-mongog-device-id: the-id"));
+        assert!(requests.join().unwrap()[3].contains("x-cacheg-device-id: the-id"));
 
         std::fs::write(&path, "changed").unwrap();
         updates.install().await.unwrap();
@@ -416,11 +459,11 @@ mod tests {
         let package = |name: &str| format!("  - url: \"{name}\"\n    sha512: \"{name}-hash\"\n    size: 7\n");
         let mac = format!(
             "version: \"2.0.0\"\nfiles:\n{}{}path: \"x\"\nsha512: \"first\"\n",
-            package("MongoG-2.0.0-macOS-arm64.zip"),
-            package("MongoG-2.0.0-macOS-x64.zip"),
+            package("CacheG-2.0.0-macOS-arm64.zip"),
+            package("CacheG-2.0.0-macOS-x64.zip"),
         );
         let release = parse_manifest(&mac, "x86_64").unwrap();
-        let name = "MongoG-2.0.0-macOS-x64.zip";
+        let name = "CacheG-2.0.0-macOS-x64.zip";
         assert_eq!(release.package, Package { path: name.into(), sha512: format!("{name}-hash"), size: 7 });
         assert!(parse_manifest(&mac, "aarch64").unwrap().package.name().ends_with("-arm64.zip"));
         for name in ["../a", "https://x/a", "..", "", "/a", "a//b", "a/../b", "a/", "-\\b"] {
@@ -431,17 +474,17 @@ mod tests {
     #[test]
     fn manifests_of_the_website_are_read() {
         let manifest = "version: 1.5.0\nfiles:\n\
-            - url: files/1.5.0/macos/arm64/MongoG-1.5.0-macOS-arm64.zip\n  sha512: arm==\n  size: 7\n\
-            - url: files/1.5.0/macos/x64/MongoG-1.5.0-macOS-x64.zip\n  sha512: x64==\n  size: 8\n\
-            path: files/1.5.0/macos/arm64/MongoG-1.5.0-macOS-arm64.zip\nsha512: arm==\n\
+            - url: files/1.5.0/macos/arm64/CacheG-1.5.0-macOS-arm64.zip\n  sha512: arm==\n  size: 7\n\
+            - url: files/1.5.0/macos/x64/CacheG-1.5.0-macOS-x64.zip\n  sha512: x64==\n  size: 8\n\
+            path: files/1.5.0/macos/arm64/CacheG-1.5.0-macOS-arm64.zip\nsha512: arm==\n\
             releaseDate: 2026-12-29T22:30:25.4692840Z\n";
-        let path = "files/1.5.0/macos/x64/MongoG-1.5.0-macOS-x64.zip";
+        let path = "files/1.5.0/macos/x64/CacheG-1.5.0-macOS-x64.zip";
         let expected = Package { path: path.into(), sha512: "x64==".into(), size: 8 };
         assert_eq!(parse_manifest(manifest, "x86_64").unwrap(), Release { version: "1.5.0".into(), package: expected });
         let package = parse_manifest(manifest, "aarch64").unwrap().package;
-        assert_eq!((package.name(), package.sha512.as_str()), ("MongoG-1.5.0-macOS-arm64.zip", "arm=="));
+        assert_eq!((package.name(), package.sha512.as_str()), ("CacheG-1.5.0-macOS-arm64.zip", "arm=="));
         let feed = Feed { url: "u".into(), device_id: None, cache: "cache".into() };
-        let expected = Path::new("cache/mongog-updater/pending/MongoG-1.5.0-macOS-arm64.zip");
+        let expected = Path::new("cache/cacheg-updater/pending/CacheG-1.5.0-macOS-arm64.zip");
         assert_eq!(feed.package_path(&package), expected);
     }
 }

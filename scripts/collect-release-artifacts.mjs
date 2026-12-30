@@ -31,7 +31,7 @@ const sourceFiles = platform === 'darwin'
     ? [
         findSingleFile(
           files,
-          (file) => /^MongoG_.*_x64-setup\.exe$/u.test(path.basename(file)),
+          (file) => /^CacheG_.*_x64-setup\.exe$/u.test(path.basename(file)),
           'Windows Setup executable',
         ),
       ]

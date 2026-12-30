@@ -9,15 +9,12 @@ import type {
 import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES } from '../../../shared/domain/index.js';
 import { useConnectionStore } from '../../stores/connections.js';
 import { theme } from '../../theme.js';
-import { historySource, openHistoryEntry } from '../Editor/QueryHistory.js';
 import { confirmAction } from '../../confirm-action.js';
-import { BsonSyntaxText } from '../Common/BsonSyntaxText.js';
 
 const PAGE_SIZE = 75;
 const EMPTY_PAGE: AuditListPage = { entries: [], total: 0, limit: PAGE_SIZE, offset: 0 };
 const EMPTY_SUMMARY: AuditSummary = {
   total: 0,
-  reads: 0,
   writes: 0,
   connections: 0,
   errors: 0,
@@ -56,8 +53,8 @@ export function ActivityLogView() {
     setError(null);
     try {
       const [nextPage, nextSummary] = await Promise.all([
-        window.mongog.audit.list(effectiveFilter, { limit: PAGE_SIZE, offset }),
-        window.mongog.audit.summary(effectiveFilter, bucket),
+        window.cacheg.audit.list({ filter: effectiveFilter, limit: PAGE_SIZE, offset }),
+        window.cacheg.audit.summary({ filter: effectiveFilter, bucket }),
       ]);
       if (request !== requestRef.current) return;
       setPage(nextPage);
@@ -74,7 +71,7 @@ export function ActivityLogView() {
 
   useEffect(() => {
     let timer: number | undefined;
-    const unsubscribe = window.mongog.events.onAuditChanged(() => {
+    const unsubscribe = window.cacheg.events.onAuditChanged(() => {
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => void load(), 500);
     });
@@ -92,7 +89,7 @@ export function ActivityLogView() {
   const deleteEntry = async (entry: AuditLogEntry) => {
     if (!await confirmAction(`Delete the activity log entry "${entry.action}"?`)) return;
     try {
-      await window.mongog.audit.deleteEntry(entry.id);
+      await window.cacheg.audit.delete(entry.id);
       if (expandedId === entry.id) setExpandedId(null);
       await load();
     } catch (reason) {
@@ -104,7 +101,7 @@ export function ActivityLogView() {
     if (page.total === 0) return;
     if (!await confirmAction(`Permanently delete ${page.total.toLocaleString()} log entries matching the active filters?`)) return;
     try {
-      await window.mongog.audit.clear({ scope: 'filtered', filter: effectiveFilter });
+      await window.cacheg.audit.clear({ filter: effectiveFilter });
       setOffset(0);
       setExpandedId(null);
       await load();
@@ -114,9 +111,9 @@ export function ActivityLogView() {
   };
 
   const clearAll = async () => {
-    if (!await confirmAction('Permanently delete all MongoDB activity logs? This cannot be undone.')) return;
+    if (!await confirmAction('Permanently delete all activity logs? This cannot be undone.')) return;
     try {
-      await window.mongog.audit.clear({ scope: 'all' });
+      await window.cacheg.audit.clear({});
       setOffset(0);
       setExpandedId(null);
       await load();
@@ -131,7 +128,7 @@ export function ActivityLogView() {
         <div>
           <div style={styles.eyebrow}>Local observability</div>
           <h1 style={styles.title}>Activity Log</h1>
-          <p style={styles.subtitle}>MongoDB operations performed by MongoG, stored only in your local SQLite database.</p>
+          <p style={styles.subtitle}>Profile, note and settings changes stored on this computer.</p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <button type="button" style={styles.button} onClick={() => void load()} disabled={loading}>Refresh</button>
@@ -141,7 +138,7 @@ export function ActivityLogView() {
 
       {!summary.health.healthy && (
         <div role="alert" style={styles.healthWarning}>
-          <strong>Logging degraded.</strong> MongoDB operations continue normally, but some activity may be missing.
+          <strong>Logging degraded.</strong> You can continue working, but some activity may be missing.
           {summary.health.message ? ` ${summary.health.message}` : ''}
         </div>
       )}
@@ -204,7 +201,7 @@ function FilterBar({
     <div style={styles.filters}>
       <input
         aria-label="Search activity logs"
-        placeholder="Search action, namespace or details"
+        placeholder="Search actions or details"
         value={filter.text ?? ''}
         onChange={(event) => patchFilter({ text: event.target.value || undefined })}
         style={{ ...styles.input, flex: '1 1 230px' }}
@@ -225,8 +222,6 @@ function FilterBar({
         <option value="">All statuses</option>
         {AUDIT_STATUSES.map((status) => <option key={status} value={status}>{labelize(status)}</option>)}
       </select>
-      <input aria-label="Filter by database" placeholder="Database" value={filter.database ?? ''} onChange={(event) => patchFilter({ database: event.target.value || undefined })} style={{ ...styles.input, width: 120 }} />
-      <input aria-label="Filter by collection" placeholder="Collection" value={filter.collection ?? ''} onChange={(event) => patchFilter({ collection: event.target.value || undefined })} style={{ ...styles.input, width: 125 }} />
       <input aria-label="Filter by action" placeholder="Exact action" value={filter.action ?? ''} onChange={(event) => patchFilter({ action: event.target.value || undefined })} style={{ ...styles.input, width: 145 }} />
       <button type="button" style={styles.button} onClick={onClear}>Reset</button>
     </div>
@@ -236,7 +231,6 @@ function FilterBar({
 function Overview({ summary }: { summary: AuditSummary }) {
   const cards = [
     ['Total operations', summary.total, theme.colors.text],
-    ['Queries / reads', summary.reads, theme.colors.accentText],
     ['Writes', summary.writes, theme.colors.warning],
     ['Connections', summary.connections, theme.colors.success],
     ['Errors', summary.errors, theme.colors.danger],
@@ -332,7 +326,7 @@ function LogTable({
       <div style={{ overflow: 'auto', minHeight: 0 }}>
         <table style={styles.table}>
           <thead><tr>
-            {['Timestamp', 'Status', 'Connection', 'Namespace', 'Action', 'Source', 'Duration', 'Result', ''].map((label) => <th key={label} style={styles.th}>{label}</th>)}
+            {['Timestamp', 'Status', 'Connection', 'Action', 'Source', 'Duration', ''].map((label) => <th key={label} style={styles.th}>{label}</th>)}
           </tr></thead>
           <tbody>
             {page.entries.map((entry) => {
@@ -356,33 +350,25 @@ function LogTable({
 }
 
 function AuditRow({ entry, expanded, onToggle, onDelete }: { entry: AuditLogEntry; expanded: boolean; onToggle: () => void; onDelete: () => void }) {
-  const namespace = [entry.database, entry.collection].filter(Boolean).join('.');
-  const result = entry.affectedCount ?? entry.resultCount;
   return (
     <>
       <tr data-audit-entry={entry.id} onClick={onToggle} style={{ cursor: 'pointer', background: expanded ? theme.colors.selected : 'transparent' }}>
         <td style={styles.td} title={new Date(entry.startedAt).toISOString()}>{new Date(entry.startedAt).toLocaleString()}</td>
         <td style={styles.td}><StatusBadge status={entry.status} /></td>
         <td style={styles.td}>{entry.connectionName}</td>
-        <td style={styles.td} title={namespace}>{namespace || '—'}</td>
         <td style={{ ...styles.td, fontFamily: 'var(--font-mono)' }}>{entry.action}</td>
         <td style={styles.td}>{labelize(entry.origin)}</td>
         <td style={styles.td}>{entry.durationMs === undefined ? '—' : formatDuration(entry.durationMs)}</td>
-        <td style={styles.td}>{result === undefined ? '—' : result.toLocaleString()}</td>
         <td style={styles.td}><button aria-label={`Delete ${entry.action} log`} type="button" style={styles.iconButton} onClick={(event) => { event.stopPropagation(); onDelete(); }}>×</button></td>
       </tr>
       {expanded && (
-        <tr><td colSpan={9} style={styles.detailCell}>
+        <tr><td colSpan={7} style={styles.detailCell}>
           <div style={styles.detailGrid}>
             <div><span style={styles.detailLabel}>Summary</span>{entry.summary}</div>
             <div><span style={styles.detailLabel}>Category</span>{labelize(entry.category)} · {labelize(entry.operationClass)}</div>
-            {entry.correlationId && <div><span style={styles.detailLabel}>Correlation</span><code>{entry.correlationId}</code></div>}
             {entry.errorMessage && <div style={{ color: theme.colors.danger }}><span style={styles.detailLabel}>Error · {entry.errorCategory ?? 'Unknown'}</span>{entry.errorMessage}</div>}
           </div>
-          {historySource(entry) && (
-            <button type="button" style={{ ...styles.button, marginTop: 8 }} onClick={() => openHistoryEntry(entry)}>Open in query editor</button>
-          )}
-          {entry.detail && <pre style={styles.detailPre}><BsonSyntaxText text={JSON.stringify(entry.detail, null, 2)} /></pre>}
+          {entry.detail && <pre style={styles.detailPre}>{JSON.stringify(entry.detail, null, 2)}</pre>}
         </td></tr>
       )}
     </>

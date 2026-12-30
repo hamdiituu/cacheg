@@ -9,9 +9,6 @@ export default [
       '.vite/**',
       'coverage/**',
       'dist/**',
-      'out/**',
-      'runtime-dist/**',
-      'src/renderer/generated/**',
       'test-results/**',
     ],
   },
@@ -52,7 +49,6 @@ export default [
     files: ['tests/**/*.{ts,tsx}'],
     rules: {
       'max-lines': ['error', { max: 400, skipBlankLines: true, skipComments: true }],
-      // Leftovers from splitting the E2E monolith; cleaned up incrementally.
       '@typescript-eslint/no-unused-vars': ['warn', {
         argsIgnorePattern: '^_',
         varsIgnorePattern: '^_',

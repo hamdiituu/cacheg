@@ -1,19 +1,17 @@
 import { useEffect, useState } from 'react';
 import { LATEST_RELEASE, RELEASE_NOTES, type ReleaseNoteSectionKind } from '../../release-notes.js';
 import { theme } from '../../theme.js';
-import { MongoGBrand } from '../Brand/MongoGBrand.js';
+import { CacheGBrand } from '../Brand/CacheGBrand.js';
 
 const sectionAppearance: Record<ReleaseNoteSectionKind, { label: string; color: string; background: string }> = {
   added: { label: 'Added', color: theme.colors.success, background: 'var(--color-success-surface)' },
-  improved: { label: 'Improved', color: theme.colors.accentText, background: theme.colors.selected },
-  fixed: { label: 'Fixed', color: theme.colors.warning, background: 'var(--color-warning-surface)' },
 };
 
 export function ReleaseNotesView() {
   const [installedVersion, setInstalledVersion] = useState<string>(LATEST_RELEASE.version);
 
   useEffect(() => {
-    void window.mongog.system.info()
+    void window.cacheg.system.info()
       .then((info) => setInstalledVersion(info.appVersion))
       .catch(() => undefined);
   }, []);
@@ -32,7 +30,7 @@ export function ReleaseNotesView() {
     >
       <div style={{ width: 'min(900px, calc(100% - 48px))', margin: '0 auto', padding: '38px 0 58px' }}>
         <header style={{ display: 'grid', gap: 20, marginBottom: 30 }}>
-          <MongoGBrand size="compact" testId="release-notes-mongog-brand" />
+          <CacheGBrand size="compact" testId="release-notes-cacheg-brand" />
           <div>
             <div style={{ color: theme.colors.brand, fontSize: 12, fontWeight: 750, letterSpacing: 1.2, textTransform: 'uppercase' }}>
               Product updates
@@ -44,12 +42,12 @@ export function ReleaseNotesView() {
               </span>
             </div>
             <p style={{ maxWidth: 660, margin: '10px 0 0', color: theme.colors.textMuted, fontSize: 13, lineHeight: 1.6 }}>
-              See what changed in MongoG. This history is bundled with the application and remains available offline.
+              See what changed in CacheG. This history is bundled with the application and remains available offline.
             </p>
           </div>
         </header>
 
-        <div aria-label="MongoG release history" style={{ display: 'grid', gap: 16 }}>
+        <div aria-label="CacheG release history" style={{ display: 'grid', gap: 16 }}>
           {RELEASE_NOTES.map((release, index) => (
             <article
               key={release.version}
@@ -65,9 +63,9 @@ export function ReleaseNotesView() {
               <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 18, padding: '17px 19px', borderBottom: `1px solid ${theme.colors.border}` }}>
                 <div style={{ minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                    <h2 style={{ margin: 0, fontSize: 17 }}>MongoG {release.version}</h2>
+                    <h2 style={{ margin: 0, fontSize: 17 }}>CacheG {release.version}</h2>
                     {index === 0 && (
-                      <span style={{ borderRadius: 999, background: theme.colors.brand, color: '#10220e', padding: '3px 8px', fontSize: 11, fontWeight: 800, letterSpacing: 0.5, textTransform: 'uppercase' }}>
+                      <span style={{ borderRadius: 999, background: theme.colors.brand, color: 'var(--color-app)', padding: '3px 8px', fontSize: 11, fontWeight: 800, letterSpacing: 0.5, textTransform: 'uppercase' }}>
                         Latest
                       </span>
                     )}

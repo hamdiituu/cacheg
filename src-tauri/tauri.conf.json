@@ -1,35 +1,49 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "MongoG",
+  "productName": "CacheG",
   "version": "../package.json",
-  "identifier": "com.mongog.desktop",
+  "identifier": "com.cacheg.desktop",
   "build": {
     "beforeDevCommand": "npm run dev:frontend",
     "beforeBuildCommand": "npm run build:frontend",
-    "devUrl": "http://localhost:5199",
+    "devUrl": "http://localhost:5217",
     "frontendDist": "gen/frontend"
   },
   "app": {
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       "devCsp": null,
-      "dangerousDisableAssetCspModification": ["style-src"]
+      "dangerousDisableAssetCspModification": [
+        "style-src"
+      ]
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg", "nsis", "rpm"],
+    "targets": [
+      "app",
+      "dmg",
+      "nsis",
+      "rpm"
+    ],
     "publisher": "Hamdis Project",
-    "homepage": "https://mongog.com",
+    "homepage": "https://github.com/hamdisproject/cacheg",
     "license": "MIT",
-    "shortDescription": "MongoDB desktop IDE",
+    "shortDescription": "Desktop client for Redis and Valkey",
     "category": "DeveloperTool",
     "copyright": "MIT",
-    "icon": ["../assets/mongog-icon.png", "../assets/mongog-icon.icns", "../assets/windows/mongog-icon.ico"],
-    "macOS": { "minimumSystemVersion": "12.0", "entitlements": "entitlements.plist" },
-    "windows": {
-      "nsis": { "installerIcon": "../assets/windows/mongog-icon.ico", "installerHooks": "installer.nsh" }
+    "icon": [
+      "../assets/icons/cacheg-icon.png",
+      "../assets/icons/cacheg-icon.icns",
+      "../assets/icons/cacheg-icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0"
     },
-    "linux": { "rpm": { "obsoletes": ["mongog"] } }
+    "windows": {
+      "nsis": {
+        "installerIcon": "../assets/icons/cacheg-icon.ico"
+      }
+    }
   }
 }
