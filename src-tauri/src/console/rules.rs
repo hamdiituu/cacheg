@@ -267,6 +267,12 @@ mod tests {
             Reply::Number("3".into()),
             Reply::Array(vec![Reply::Text("readonly".into())]),
         ])]);
+        let resp3 = Reply::Array(vec![Reply::Array(vec![
+            Reply::Text("get".into()),
+            Reply::Number("2".into()),
+            Reply::Set(vec![Reply::Text("readonly".into()), Reply::Text("fast".into())]),
+        ])]);
+        assert!(marked_readonly(&resp3, "GET"));
         assert!(marked_readonly(&info, "OBJECT|ENCODING"));
         assert!(!marked_readonly(&info, "OBJECT|FREQ"));
         assert!(!marked_readonly(&Reply::Array(vec![Reply::Nil]), "GET"));

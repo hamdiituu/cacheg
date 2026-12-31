@@ -304,16 +304,16 @@ async fn real_hazelcast_conditional_edits_preserve_serializers_and_observe_expir
     );
 }
 
-struct WriteRelay {
-    address: String,
-    count: Arc<std::sync::atomic::AtomicUsize>,
-    cut: Arc<std::sync::atomic::AtomicBool>,
-    any_write: Arc<std::sync::atomic::AtomicBool>,
+pub(super) struct WriteRelay {
+    pub(super) address: String,
+    pub(super) count: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) cut: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) any_write: Arc<std::sync::atomic::AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl WriteRelay {
-    async fn new(target: String, signature: &'static [u8], other_writes: &'static [&'static [u8]]) -> Self {
+    pub(super) async fn new(target: String, signature: &'static [u8], other_writes: &'static [&'static [u8]]) -> Self {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let address = listener.local_addr().unwrap().to_string();

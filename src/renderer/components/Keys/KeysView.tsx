@@ -451,8 +451,6 @@ function KeyListing({ retryError, tab, profile, connectedAt, search, visible, vi
         {noFilterMatches && <button className="btn" type="button" onClick={onClearSearch}>Clear search filters</button>}
         {searchControls && <p className="keys-snapshot">Memcached lists a snapshot that may be incomplete on a busy server.</p>}
       </div>
-      {search.scope.kind !== 'hazelcast' && <button className="btn" type="button" disabled={connectedAt === undefined}
-        onClick={() => useWorkspaceStore.getState().openConsole(id, search.scope)}>Open Console</button>}
       <button className="btn" type="button"
         disabled={connectedAt === undefined || !page?.hasMore || stopped || !!error || loading}
         onClick={() => void active.current?.next()}>Load more</button>
@@ -461,6 +459,8 @@ function KeyListing({ retryError, tab, profile, connectedAt, search, visible, vi
         const frozen = active.current?.stop();
         if (frozen) setPaused(frozen);
       }}>Stop</button>
+      {search.scope.kind !== 'hazelcast' && <button className="btn" type="button" disabled={connectedAt === undefined}
+        onClick={() => useWorkspaceStore.getState().openConsole(id, search.scope)}>Open Console</button>}
     </div>
     {emptyScope && !profile.readOnly && !creating && <div className="keys-empty-action"><NewKeyButton onOpen={beginCreate} /></div>}
     {error && <p className="error-banner" role="alert">{error}</p>}

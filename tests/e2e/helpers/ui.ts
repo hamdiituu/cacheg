@@ -48,7 +48,7 @@ export async function createProfile(page: Page, name: string, password = '') {
 export async function loadKeysToCap(keys: Locator) {
   return keys.locator('.keys-list-actions').evaluate((actions) => new Promise<number>((resolve, reject) => {
     const status = actions.querySelector('[role="status"]')!;
-    const load = actions.querySelector<HTMLButtonElement>('button')!;
+    const load = [...actions.querySelectorAll('button')].find((button) => button.textContent === 'Load more')!;
     let parts = 0;
     const finish = (error?: Error) => {
       observer.disconnect();

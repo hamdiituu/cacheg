@@ -414,3 +414,6 @@ mod values;
 
 #[path = "connections/writes.rs"]
 mod writes;
+
+#[path = "connections/console.rs"]
+mod console;

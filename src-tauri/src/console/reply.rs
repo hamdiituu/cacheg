@@ -39,7 +39,7 @@ impl Reply {
     }
 
     pub(super) fn items(&self) -> Option<&[Self]> {
-        if let Self::Array(items) = self { Some(items) } else { None }
+        if let Self::Array(items) | Self::Set(items) = self { Some(items) } else { None }
     }
 
     pub(crate) fn pairs(&self) -> Option<Vec<(&Self, &Self)>> {
