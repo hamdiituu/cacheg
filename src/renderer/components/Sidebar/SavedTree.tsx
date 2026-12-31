@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type {
   CreateSavedItemInput,
@@ -14,35 +14,20 @@ import { ActionDialog } from '../Common/ActionDialog.js';
 import { Chevron, Icon } from '../Common/Icon.js';
 import { ContextMenu, type ContextMenuItem } from '../Common/ContextMenu.js';
 import { SaveItemDialog } from '../Saved/SaveItemDialog.js';
+import type { TreeNode } from './tree-model.js';
 import { formatNumber } from '../../format-number.js';
 
 const SAVED_ITEM_MIME = 'application/x-cacheg-saved-item';
 const SAVED_FOLDER_MIME = 'application/x-cacheg-saved-folder';
 
-interface SavedTreeProps {
-  connectionId: string | null;
-  connectionLabel: string;
-  parentTreeKey?: string;
-  level: number;
-  search?: string;
-  rootLabel?: string;
-}
-
 type FolderAction =
-  | { kind: 'create'; parentId: string | null; label: string }
+  | { kind: 'create'; connectionId: string | null; parentId: string | null; label: string }
   | { kind: 'rename'; folder: SavedFolder }
   | { kind: 'delete'; folder: SavedFolder };
 
 type ItemAction = { kind: 'delete'; item: SavedItem };
 
-export function SavedTree({
-  connectionId,
-  connectionLabel,
-  parentTreeKey,
-  level,
-  search = '',
-  rootLabel = 'Saved',
-}: SavedTreeProps) {
+export function useSavedTree(search: string) {
   const {
     folders,
     items,
@@ -80,48 +65,14 @@ export function SavedTree({
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const normalizedSearch = search.trim().toLocaleLowerCase();
-  const rootKey = savedRootNodeId(connectionId);
-  const rootExpanded = normalizedSearch ? true : expandedNodeIds.has(rootKey);
-
-  const scopedFolders = useMemo(
-    () => folders.filter((folder) => folder.connectionId === connectionId),
-    [folders, connectionId],
-  );
-  const scopedItems = useMemo(
-    () => items.filter((item) => item.connectionId === connectionId),
-    [items, connectionId],
-  );
-  const visibleFolder = (folder: SavedFolder): boolean => {
-    if (!normalizedSearch) return true;
-    if (folder.name.toLocaleLowerCase().includes(normalizedSearch)) return true;
-    const descendants = descendantFolderIds(folder.id, scopedFolders);
-    return scopedFolders.some((candidate) => (
-      descendants.has(candidate.id) && candidate.name.toLocaleLowerCase().includes(normalizedSearch)
-    )) || scopedItems.some((item) => (
-      (item.folderId === folder.id || (item.folderId && descendants.has(item.folderId))) && itemMatches(item, normalizedSearch)
-    ));
-  };
-  const rootFolders = scopedFolders
-    .filter((folder) => folder.parentId === null && visibleFolder(folder))
-    .sort(byName);
-  const rootItems = scopedItems
-    .filter((item) => item.folderId === null && (!normalizedSearch || itemMatches(item, normalizedSearch)))
-    .sort(byName);
-
   const showMenu = (event: React.MouseEvent, menuItems: ContextMenuItem[]) => {
     event.preventDefault();
     event.stopPropagation();
     setMenu({ x: event.clientX, y: event.clientY, items: menuItems });
   };
 
-  const rootMenu = (event: React.MouseEvent) => showMenu(event, [{
-    label: 'New Folder…',
-    onSelect: () => setFolderAction({ kind: 'create', parentId: null, label: rootLabel }),
-  }]);
-
   const folderMenu = (event: React.MouseEvent, folder: SavedFolder) => showMenu(event, [
-    { label: 'New Subfolder…', onSelect: () => setFolderAction({ kind: 'create', parentId: folder.id, label: folder.name }) },
+    { label: 'New Subfolder…', onSelect: () => setFolderAction({ kind: 'create', connectionId: folder.connectionId, parentId: folder.id, label: folder.name }) },
     { label: 'Rename…', onSelect: () => setFolderAction({ kind: 'rename', folder }) },
     { label: 'Move…', onSelect: () => setMovingFolder(folder) },
     { label: 'Delete…', separatorBefore: true, danger: true, onSelect: () => setFolderAction({ kind: 'delete', folder }) },
@@ -142,8 +93,8 @@ export function SavedTree({
     clearError();
     try {
       if (folderAction.kind === 'create') {
-        const folder = await createFolder({ name: value.trim(), connectionId, parentId: folderAction.parentId });
-        setNodeExpanded(folderAction.parentId ?? rootKey, true);
+        const folder = await createFolder({ name: value.trim(), connectionId: folderAction.connectionId, parentId: folderAction.parentId });
+        setNodeExpanded(folderAction.parentId ?? savedRootNodeId(folderAction.connectionId), true);
         setNodeExpanded(folder.id, true);
       } else if (folderAction.kind === 'rename') {
         await updateFolder({
@@ -206,7 +157,7 @@ export function SavedTree({
     }
   };
 
-  const dropProps = (targetId: string, targetFolderId: string | null): React.HTMLAttributes<HTMLDivElement> => ({
+  const dropProps = (targetId: string, targetFolderId: string | null, connectionId: string | null): React.HTMLAttributes<HTMLDivElement> => ({
     onDragOver: (event) => {
       if (!hasSavedDrag(event)) return;
       event.preventDefault();
@@ -219,130 +170,75 @@ export function SavedTree({
     onDrop: (event) => void moveDroppedNode(event, targetFolderId, connectionId),
   });
 
-  const renderFolder = (folder: SavedFolder, parentKey: string, folderLevel: number): React.ReactNode => {
-    const key = `saved-folder:${folder.id}`;
-    const expanded = normalizedSearch ? true : expandedNodeIds.has(folder.id);
-    const children = scopedFolders.filter((candidate) => candidate.parentId === folder.id && visibleFolder(candidate)).sort(byName);
-    const childItems = scopedItems
-      .filter((item) => item.folderId === folder.id && (!normalizedSearch || itemMatches(item, normalizedSearch)))
-      .sort(byName);
-    return (
-      <div key={folder.id}>
-        <div
-          className="explorer-tree-item"
-          role="treeitem"
-          aria-label={`Saved folder ${folder.name}`}
-          aria-level={folderLevel}
-          aria-expanded={expanded}
-          tabIndex={0}
-          draggable
-          data-tree-node-key={key}
-          data-tree-parent-key={parentKey}
-          style={{ ...treeItemStyle, ...(dropTarget === key ? dropStyle : {}) }}
-          onClick={() => toggleNode(folder.id)}
-          onContextMenu={(event) => folderMenu(event, folder)}
-          onKeyDown={(event) => handleSavedTreeKeyDown(event, {
-            key, parentKey, expanded, expandable: true,
-            onExpand: () => setNodeExpanded(folder.id, true),
-            onCollapse: () => setNodeExpanded(folder.id, false),
-            onActivate: () => toggleNode(folder.id),
-          })}
-          onDragStart={(event) => {
-            event.stopPropagation();
-            event.dataTransfer.effectAllowed = 'move';
-            event.dataTransfer.setData(SAVED_FOLDER_MIME, folder.id);
-            event.dataTransfer.setData('text/plain', folder.name);
-          }}
-          {...dropProps(key, folder.id)}
-        >
-          <span style={chevronStyle}><Chevron open={expanded} /></span>
-          <Icon name="folder" />
-          <span style={nameStyle}>{folder.name}</span>
-        </div>
-        {expanded && (
-          <div role="group" style={{ marginLeft: 14 }}>
-            {children.map((child) => renderFolder(child, key, folderLevel + 1))}
-            {childItems.map((item) => renderItem(item, key, folderLevel + 1))}
-            {children.length === 0 && childItems.length === 0 && <EmptySaved />}
-          </div>
-        )}
-      </div>
-    );
-  };
+  function rowsFor(connectionId: string | null, label: string): TreeNode {
+    const rootKey = savedRootNodeId(connectionId);
+    const scopedFolders = folders.filter((folder) => folder.connectionId === connectionId);
+    const scopedItems = items.filter((item) => item.connectionId === connectionId);
+    const rootExpanded = !!search || expandedNodeIds.has(rootKey);
 
-  const renderItem = (item: SavedItem, parentKey: string, itemLevel: number) => {
-    const key = `saved-item:${item.id}`;
-    return (
-      <div
-        key={item.id}
-        className="explorer-tree-item"
-        role="treeitem"
-        aria-label={`Saved note ${item.name}`}
-        aria-level={itemLevel}
-        tabIndex={0}
-        draggable
-        data-tree-node-key={key}
-        data-tree-parent-key={parentKey}
-        style={treeItemStyle}
-        onClick={() => { openItem(item.id); }}
-        onContextMenu={(event) => itemMenu(event, item)}
-        onKeyDown={(event) => handleSavedTreeKeyDown(event, {
-          key, parentKey, expanded: false, expandable: false, onActivate: () => { openItem(item.id); },
-        })}
-        onDragStart={(event) => {
+    function visibleFolder(folder: SavedFolder) {
+      if (!search || folder.name.toLocaleLowerCase().includes(search)) return true;
+      const descendants = descendantFolderIds(folder.id, scopedFolders);
+      return scopedFolders.some((candidate) => descendants.has(candidate.id) && candidate.name.toLocaleLowerCase().includes(search))
+        || scopedItems.some((item) => item.folderId && (item.folderId === folder.id || descendants.has(item.folderId)) && itemMatches(item, search));
+    }
+
+    function children(parentId: string | null): TreeNode[] {
+      const rows = [
+        ...scopedFolders.filter((folder) => folder.parentId === parentId && visibleFolder(folder)).sort(byName).map(folderRow),
+        ...scopedItems.filter((item) => item.folderId === parentId && (!search || itemMatches(item, search))).sort(byName).map(itemRow),
+      ];
+      return rows.length ? rows : [{ id: `saved-empty:${parentId ?? rootKey}`, label: 'No saved items', content: () => <EmptySaved /> }];
+    }
+
+    function drag(mime: string, id: string, name: string) {
+      return {
+        draggable: true,
+        onDragStart: (event: React.DragEvent) => {
           event.stopPropagation();
           event.dataTransfer.effectAllowed = 'move';
-          event.dataTransfer.setData(SAVED_ITEM_MIME, item.id);
-          event.dataTransfer.setData('text/plain', item.name);
-        }}
-      >
-        <span style={chevronStyle} />
-        <Icon name="notes" />
-        <span style={nameStyle}>{item.name}</span>
-      </div>
-    );
-  };
+          event.dataTransfer.setData(mime, id);
+          event.dataTransfer.setData('text/plain', name);
+        },
+      };
+    }
 
-  const descendantCounts = folderAction?.kind === 'delete'
-    ? folderDeleteCounts(folderAction.folder.id, scopedFolders, scopedItems)
-    : null;
+    function folderRow(folder: SavedFolder): TreeNode {
+      const id = `saved-folder:${folder.id}`;
+      const expanded = !!search || expandedNodeIds.has(folder.id);
+      const toggle = () => { if (!search) toggleNode(folder.id); };
+      return { id, label: `Saved folder ${folder.name}`, expanded, toggle, activate: toggle,
+        children: expanded ? children(folder.id) : undefined,
+        props: { ...drag(SAVED_FOLDER_MIME, folder.id, folder.name), ...dropProps(id, folder.id, connectionId),
+          style: dropTarget === id ? dropStyle : undefined, onContextMenu: (event) => folderMenu(event, folder) },
+        content: () => <><span style={chevronStyle}><Chevron open={expanded} /></span><Icon name="folder" /><span style={nameStyle}>{folder.name}</span></>,
+      };
+    }
+
+    function itemRow(item: SavedItem): TreeNode {
+      return { id: `saved-item:${item.id}`, label: `Saved note ${item.name}`, activate: () => { openItem(item.id); },
+        props: { ...drag(SAVED_ITEM_MIME, item.id, item.name), onContextMenu: (event) => itemMenu(event, item) },
+        content: () => <><span style={chevronStyle} /><Icon name="notes" /><span style={nameStyle}>{item.name}</span></>,
+      };
+    }
+
+    const toggle = () => { if (!search) toggleNode(rootKey); };
+    return {
+      id: rootKey, label: `Saved for ${label}`, expanded: rootExpanded, toggle, activate: toggle,
+      children: rootExpanded ? children(null) : undefined,
+      props: { ...dropProps(rootKey, null, connectionId), style: dropTarget === rootKey ? dropStyle : undefined,
+        onContextMenu: (event) => showMenu(event, [{ label: 'New Folder…',
+          onSelect: () => setFolderAction({ kind: 'create', connectionId, parentId: null, label: 'Saved' }) }]) },
+      content: () => <><span style={chevronStyle}><Chevron open={rootExpanded} /></span><SavedRootIcon />
+        <span style={nameStyle}>Saved</span><small>{formatNumber(scopedItems.length)}</small></>,
+    };
+  }
+
+  const descendantCounts = folderAction?.kind === 'delete' ? folderDeleteCounts(folderAction.folder.id, folders, items) : null;
   const combinedError = localError ?? storeError;
 
-  return (
+  const dialogs = (
     <>
-      <div
-        className="explorer-tree-item"
-        role="treeitem"
-        aria-label={`${rootLabel} for ${connectionLabel}`}
-        aria-level={level}
-        aria-expanded={rootExpanded}
-        tabIndex={0}
-        data-tree-node-key={rootKey}
-        data-tree-parent-key={parentTreeKey}
-        style={{ ...treeItemStyle, ...(dropTarget === rootKey ? dropStyle : {}) }}
-        onClick={() => toggleNode(rootKey)}
-        onContextMenu={rootMenu}
-        onKeyDown={(event) => handleSavedTreeKeyDown(event, {
-          key: rootKey, parentKey: parentTreeKey, expanded: rootExpanded, expandable: true,
-          onExpand: () => setNodeExpanded(rootKey, true),
-          onCollapse: () => setNodeExpanded(rootKey, false),
-          onActivate: () => toggleNode(rootKey),
-        })}
-        {...dropProps(rootKey, null)}
-      >
-        <span style={chevronStyle}><Chevron open={rootExpanded} /></span>
-        <SavedRootIcon />
-        <span style={nameStyle}>{rootLabel}</span>
-        <span style={{ marginLeft: 'auto', color: theme.colors.textFaint, fontSize: 11 }}>{formatNumber(scopedItems.length)}</span>
-      </div>
-      {rootExpanded && (
-        <div role="group" style={{ marginLeft: 14 }}>
-          {rootFolders.map((folder) => renderFolder(folder, rootKey, level + 1))}
-          {rootItems.map((item) => renderItem(item, rootKey, level + 1))}
-          {rootFolders.length === 0 && rootItems.length === 0 && <EmptySaved />}
-        </div>
-      )}
-
       {combinedError && <div role="alert" style={{ padding: '3px 8px', color: theme.colors.danger, fontSize: 11 }}>{combinedError}</div>}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
       {folderAction && (
@@ -393,6 +289,7 @@ export function SavedTree({
       )}
     </>
   );
+  return { rowsFor, dialogs };
 }
 
 function MoveFolderDialog({ folder, onClose }: { folder: SavedFolder; onClose: () => void }) {
@@ -510,45 +407,7 @@ function hasSavedDrag(event: React.DragEvent): boolean {
   return event.dataTransfer.types.includes(SAVED_ITEM_MIME) || event.dataTransfer.types.includes(SAVED_FOLDER_MIME);
 }
 
-interface SavedTreeKeyOptions {
-  key: string;
-  parentKey?: string;
-  expanded: boolean;
-  expandable: boolean;
-  onExpand?: () => void;
-  onCollapse?: () => void;
-  onActivate: () => void;
-}
-
-function handleSavedTreeKeyDown(event: React.KeyboardEvent<HTMLElement>, options: SavedTreeKeyOptions) {
-  if (event.target !== event.currentTarget) return;
-  const tree = event.currentTarget.closest<HTMLElement>('[role="tree"]');
-  if (!tree) return;
-  const visible = Array.from(tree.querySelectorAll<HTMLElement>('[role="treeitem"]'))
-    .filter((item) => item.getClientRects().length > 0 && item.dataset.treeNodeKey);
-  const index = visible.indexOf(event.currentTarget);
-  const focus = (item?: HTMLElement) => { item?.focus(); item?.scrollIntoView({ block: 'nearest' }); };
-  if (event.key === 'ArrowDown') { event.preventDefault(); focus(visible[index + 1]); }
-  else if (event.key === 'ArrowUp') { event.preventDefault(); focus(visible[index - 1]); }
-  else if (event.key === 'ArrowRight') {
-    event.preventDefault();
-    if (options.expandable && !options.expanded) options.onExpand?.();
-    else if (options.expandable) focus(visible.find((item) => item.dataset.treeParentKey === options.key));
-  } else if (event.key === 'ArrowLeft') {
-    event.preventDefault();
-    if (options.expandable && options.expanded) options.onCollapse?.();
-    else if (options.parentKey) focus(visible.find((item) => item.dataset.treeNodeKey === options.parentKey));
-  } else if (event.key === 'Enter' || event.key === ' ') {
-    event.preventDefault();
-    options.onActivate();
-  }
-}
-
-const treeItemStyle: React.CSSProperties = {
-  display: 'flex', alignItems: 'center', gap: 6, minHeight: 26, boxSizing: 'border-box', padding: '1px 8px 1px 4px',
-  cursor: 'pointer', borderRadius: 3, margin: '0 4px', color: theme.colors.textMuted, fontSize: 12,
-};
-const dropStyle: React.CSSProperties = { background: theme.colors.selected, outline: `1px solid ${theme.colors.accentText}`, outlineOffset: -1 };
+const dropStyle = { outline: '1px solid var(--color-focus)', outlineOffset: -1 };
 const chevronStyle: React.CSSProperties = { display: 'grid', placeItems: 'center', width: 14, flexShrink: 0 };
 const nameStyle: React.CSSProperties = { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
 const overlayStyle: React.CSSProperties = { position: 'fixed', inset: 0, zIndex: 20_000, display: 'grid', placeItems: 'center', background: 'var(--color-backdrop)', padding: 24 };

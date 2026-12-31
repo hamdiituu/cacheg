@@ -12,6 +12,11 @@ npm test
 The E2E suite runs the bundled frontend in Chromium against the Rust
 `desktop-ipc` example. It covers Welcome, tabs and splits, settings, themes,
 profiles and groups, live Redis connections, saved notes, activity and updates.
+Sidebar E2E uses Redis to cover connection cancellation and retry, shared
+cursors, write and expiry updates, and the 100,000-key listing cap with a
+million keys on the server. It measures load and search times and the number
+of rendered rows. Valkey, Memcached and Hazelcast tree layouts also run against
+controlled IPC replies. The installed-server runner checks their real protocols.
 
 ```sh
 export PLAYWRIGHT_BROWSERS_PATH="$PWD/.cache/playwright"
@@ -59,7 +64,9 @@ The browser exercises the Redis table at the 100,000-row cap and verifies
 completed metadata filters against a fixed 100-key prefix. The real-server
 runner measures the full metadata sweep without Chromium tracing.
 
-The installed-server runner also covers the following.
+The installed-server runner checks Redis and Valkey database counts, browsing
+with INFO denied, and concurrent listing requests for the same profile with
+different filters. It also covers the following.
 
 - Redis and Valkey filter and inspect binary names and distinguish NOPERM.
 - A loopback RESP fixture returns duplicate SCAN names, stalls pages, and drops

@@ -9,6 +9,7 @@ const paths = {
   settings: <><path d="M2 4.500h6M12 4.500h2M2 11.500h2M8 11.500h6" /><circle cx="10" cy="4.5" r="1.75" /><circle cx="6" cy="11.5" r="1.75" /></>,
   search: <><circle cx="7" cy="7" r="4.25" /><path d="m10.25 10.25 3.25 3.25" /></>,
   connection: <><path d="M5.5 2v3M10.5 2v3M3.5 5h9v2.500a4.5 4.5 0 0 1-9 0Z" /><path d="M8 12v2.5" /></>,
+  database: <><ellipse cx="8" cy="4" rx="5" ry="2.25" /><path d="M3 4v8c0 1.25 2.25 2.25 5 2.25s5-1 5-2.25V4M3 8c0 1.25 2.25 2.25 5 2.25s5-1 5-2.25" /></>,
   key: <><circle cx="5" cy="5.5" r="2.75" /><path d="m7 7.5 6.5 6.5m-2-2 2-2m-4 0 2-2" /></>,
   history: <><circle cx="8" cy="8" r="5.75" /><path d="M8 4.750V8l2.25 1.5" /></>,
   notes: <><path d="M3.5 2.500h9v11h-9z" /><path d="M6 5.500h4M6 8h4M6 10.500h2.5" /></>,

@@ -290,6 +290,10 @@ async fn real_connection_limit_edit_delete_idle_and_restart() {
     settings["connections"]["idleSeconds"] = json!(1);
     fixture.ok("cacheg:settings:save", json!({ "settings": settings })).await;
     fixture.wait_state(&id, "disconnected").await;
+    assert!(fixture.events.lock().unwrap().iter().any(|entry| {
+        entry["payload"]["id"] == id["id"]
+            && entry["payload"]["state"] == json!({ "status": "disconnected", "idleSeconds": 1 })
+    }));
     let id = ids.pop().unwrap();
     fixture.ok(CONNECT, id.clone()).await;
     fixture.ipc.close_connections();

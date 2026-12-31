@@ -2441,6 +2441,61 @@
                     "table"
                   ]
                 },
+                "keyScope": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "redis"
+                        },
+                        "database": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 2147483647
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "database"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "memcached"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "hazelcast"
+                        },
+                        "map": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4194298
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "map"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
                 "valueView": {
                   "type": "string",
                   "enum": [

@@ -1,10 +1,10 @@
-const drafts = new Map<string, { busy: boolean; dirty: boolean; discard(): void }>();
+const drafts = new Map<symbol, { id: string; tabId: string; busy: boolean; dirty: boolean; discard(): void }>();
 let confirmation: Promise<boolean> | undefined;
 
-export function registerValueDraft(id: string, busy: boolean, dirty: boolean, discard: () => void) {
-  const entry = { busy, dirty, discard };
-  drafts.set(id, entry);
-  return () => { if (drafts.get(id) === entry) drafts.delete(id); };
+export function registerValueDraft(id: string, tabId: string, busy: boolean, dirty: boolean, discard: () => void) {
+  const token = Symbol();
+  drafts.set(token, { id, tabId, busy, dirty, discard });
+  return () => { drafts.delete(token); };
 }
 
 function confirmDiscard(): Promise<boolean> {
@@ -43,8 +43,19 @@ function confirmDiscard(): Promise<boolean> {
   return confirmation;
 }
 
-export async function canLeaveValues(ids?: readonly string[], discard = false): Promise<boolean> {
-  const active = ids ? ids.flatMap((id) => drafts.get(id) ?? []) : [...drafts.values()];
+export function hasValueDraft(tabId: string) {
+  return [...drafts.values()].some((draft) => draft.tabId === tabId && (draft.busy || draft.dirty));
+}
+
+export function canLeaveValueTabs(ids: readonly string[]) {
+  return canLeave([...drafts.values()].filter((draft) => ids.includes(draft.tabId)), false);
+}
+
+export function canLeaveValues(ids?: readonly string[], discard = false) {
+  return canLeave([...drafts.values()].filter((draft) => !ids || ids.includes(draft.id)), discard);
+}
+
+async function canLeave(active: { busy: boolean; dirty: boolean; discard(): void }[], discard: boolean) {
   if (active.some((draft) => draft.busy)) return false;
   if (active.some((draft) => draft.dirty) && !await confirmDiscard()) return false;
   if (discard) for (const draft of active) draft.discard();

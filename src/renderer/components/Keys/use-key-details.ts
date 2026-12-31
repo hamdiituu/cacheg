@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useReducer, useRef, useState, type RefObject } from 'react';
 import type { KeyMetadata, KeyScope } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
+import { observeKeyMetadata } from '../../stores/key-listings.js';
 import type { KeyEntry } from './key-names.js';
 
 const batchSize = 32;
@@ -117,6 +118,7 @@ export function useKeyDetails(
     const completed = requirement === 2 ? sizes : cache;
     const pendingBefore = entries.length - completed.size;
     accept(batch, result, true);
+    batch.forEach((entry, index) => observeKeyMetadata(id, scope, entry, result[index]!));
     refresh();
     if (requirement && pendingBefore > 0 && completed.size === entries.length && !run.current) {
       setError('');

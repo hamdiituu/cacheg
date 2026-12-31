@@ -64,11 +64,15 @@ test('Explorer actions preserve a draft until discard is confirmed and duplicate
   const view = page.getByTestId('connections-view');
   await view.getByLabel('Host', { exact: true }).fill('local-draft.example.test');
   const production = explorer.getByRole('treeitem', { name: 'Production', exact: true });
-  page.once('dialog', (dialog) => void dialog.dismiss());
   await production.click();
   await expect(view.getByLabel('Host', { exact: true })).toHaveValue('local-draft.example.test');
+  await expect(production.getByRole('button', { name: 'Connect', exact: true })).toBeDisabled();
+  const gear = production.getByRole('button', { name: 'Connection settings for Production' });
+  page.once('dialog', (dialog) => void dialog.dismiss());
+  await gear.click();
+  await expect(view.getByLabel('Host', { exact: true })).toHaveValue('local-draft.example.test');
   page.once('dialog', (dialog) => void dialog.accept());
-  await production.click();
+  await gear.click();
   await expect(view.getByLabel('Name', { exact: true })).toHaveValue('Production');
   await production.click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Duplicate Connection…', exact: true }).click();

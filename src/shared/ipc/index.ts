@@ -78,7 +78,7 @@ const settings = z.strictObject({
 const workspace = z.strictObject({
   tabs: z.array(z.strictObject({
     id, kind: z.enum(TAB_KINDS), title: name, connectionId: id.nullable(),
-    pinned: z.boolean().optional(), keyView: z.enum(KEY_VIEWS).optional(), valueView: z.enum(VALUE_VIEWS).optional(), editorContent: text.optional(),
+    pinned: z.boolean().optional(), keyView: z.enum(KEY_VIEWS).optional(), keyScope: keyScope.optional(), valueView: z.enum(VALUE_VIEWS).optional(), editorContent: text.optional(),
     savedItemId: id.optional(), dirty: z.boolean().optional(),
   })).max(500),
   groups: z.array(z.strictObject({

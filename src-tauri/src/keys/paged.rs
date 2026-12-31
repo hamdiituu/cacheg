@@ -1,6 +1,6 @@
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, pin::Pin, time::Duration};
 
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use crate::error::{AppError, Category, Result};
@@ -9,7 +9,6 @@ use crate::servers::{self, CONNECT_TIMEOUT};
 type Reply<P> = oneshot::Sender<Result<P>>;
 
 pub(crate) struct PagedRead<P> {
-    pub(crate) id: String,
     requests: mpsc::Sender<Reply<P>>,
     cancel: oneshot::Sender<()>,
     finished: oneshot::Receiver<()>,
@@ -17,8 +16,6 @@ pub(crate) struct PagedRead<P> {
 
 impl<P: Send + 'static> PagedRead<P> {
     pub(crate) fn spawn<S: Send + 'static>(
-        id: String,
-        transport: Arc<Mutex<()>>,
         open: impl Future<Output = Result<S>> + Send + 'static,
         page: impl for<'a> Fn(&'a mut S) -> Pin<Box<dyn Future<Output = Result<P>> + Send + 'a>> + Send + Sync + 'static,
         has_more: impl Fn(&P) -> bool + Send + Sync + 'static,
@@ -31,7 +28,6 @@ impl<P: Send + 'static> PagedRead<P> {
                 biased;
                 _ = &mut stopped => {},
                 _ = async {
-                    let _transport = transport.lock().await;
                     let Some(reply) = pages.recv().await else { return };
                     let opened = timeout(CONNECT_TIMEOUT, open).await;
                     let mut source = match opened.unwrap_or_else(|_| Err(servers::timeout())) {
@@ -55,7 +51,7 @@ impl<P: Send + 'static> PagedRead<P> {
             }
             drop(done);
         });
-        Self { id, requests, cancel, finished }
+        Self { requests, cancel, finished }
     }
 
     pub(crate) fn next(&self) -> Result<oneshot::Receiver<Result<P>>> {

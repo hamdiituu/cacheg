@@ -229,7 +229,7 @@ async fn scan_request(rx: &mut mpsc::UnboundedReceiver<Scan>) -> Scan {
 }
 
 #[tokio::test]
-async fn scan_dedupe_stop_replacement_disconnect_and_dropped_transport() {
+async fn scan_dedupe_independent_stop_disconnect_and_dropped_transport() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let (scans, mut received) = mpsc::unbounded_channel();
@@ -259,11 +259,13 @@ async fn scan_dedupe_stop_replacement_disconnect_and_dropped_transport() {
     let old_reply = pending(&fixture, &previous);
     let scan = scan_request(&mut received).await;
     let next = start(&fixture, &id, redis_db(0), "new*", None).await;
-    tokio::time::timeout(Duration::from_secs(2), scan.closed).await.unwrap().unwrap();
-    expect_error(&old_reply.await.unwrap(), "Cancelled");
-    fixture.ok(STOP, previous).await;
     let reply = pending(&fixture, &next);
-    scan_request(&mut received).await.response.send(None).unwrap();
+    let other_scan = scan_request(&mut received).await;
+    assert_eq!(other_scan.args.last().unwrap(), b"new*");
+    fixture.ok(STOP, previous).await;
+    tokio::time::timeout(Duration::from_secs(5), scan.closed).await.unwrap().unwrap();
+    expect_error(&old_reply.await.unwrap(), "Cancelled");
+    other_scan.response.send(None).unwrap();
     let dropped = reply.await.unwrap();
     expect_error(&dropped, "Disconnected");
     assert!(dropped["error"]["message"].as_str().unwrap().contains("connection was lost"));
@@ -1014,13 +1016,27 @@ async fn database_counts_and_search_syntax_work_on_redis_and_valkey() {
             let listing = start(&fixture, &id, redis_db(3), pattern, None).await;
             assert_eq!(names(&fixture.ok(NEXT, listing).await).collect::<Vec<_>>(), [key.as_bytes().to_vec()]);
         }
+        // Distinct consumers on one profile must not replace each other's server cursor.
+        let sidebar = start(&fixture, &id, redis_db(3), "", None).await;
+        let tab = start(&fixture, &id, redis_db(3), "needle", None).await;
+        let (sidebar_names, tab_names) = tokio::join!(all(&fixture, &sidebar), all(&fixture, &tab));
+        assert_eq!(sidebar_names.0, data.len());
+        assert_eq!(tab_names.0, 1);
         let no_type_match = start(&fixture, &id, redis_db(3), "needle", Some("hash")).await;
         assert_eq!(all(&fixture, &no_type_match).await.0, 0);
         assert_eq!(fixture.ok(DATABASES, request.clone()).await, json!([{ "database": 3, "keys": data.len() }]));
         redis::cmd("DEL").arg(&data[..]).exec_async(&mut client).await.unwrap();
 
         let Some(auth) = server(&format!("{setting}_AUTH")) else { continue };
+        let mut seeded =
+            redis::Client::open(format!("redis://:{}@{auth}/3", env::var("CACHEG_TEST_PASSWORD").unwrap()))
+                .unwrap()
+                .get_multiplexed_async_connection()
+                .await
+                .unwrap();
+        redis::cmd("SET").arg("info-denied:fixture").arg("value").exec_async(&mut seeded).await.unwrap();
         let mut fields = draft(kind, &auth);
+        fields["database"] = 3.into();
         fields["username"] = "browse-reader".into();
         fields["secret"] = secret(&env::var("CACHEG_TEST_ACL_PASSWORD").unwrap());
         fields["readOnly"] = true.into();
@@ -1028,6 +1044,7 @@ async fn database_counts_and_search_syntax_work_on_redis_and_valkey() {
         fixture.ok(CONNECT, restricted.clone()).await;
         assert_eq!(fixture.ok(DATABASES, restricted.clone()).await, Value::Null);
         let browse = start(&fixture, &restricted["id"], redis_db(3), "", None).await;
-        assert_eq!(all(&fixture, &browse).await.0, 0);
+        assert_eq!(names(&fixture.ok(NEXT, browse).await).collect::<Vec<_>>(), [b"info-denied:fixture".to_vec()]);
+        redis::cmd("DEL").arg("info-denied:fixture").exec_async(&mut seeded).await.unwrap();
     }
 }

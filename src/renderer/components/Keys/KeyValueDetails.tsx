@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   VALUE_COLLECTION_BYTES, VALUE_MAX_BYTES, VALUE_MAX_ROWS, VALUE_PREVIEW, VALUE_ROW_BYTES, VALUE_VIEWS,
-  type EncodedValue, type KeyMetadata, type KeyScope, type KeyWrite, type SingleValue, type ValueCell, type ValuePage, type ValueView,
+  type EncodedValue, type KeyScope, type KeyWrite, type SingleValue, type ValueCell, type ValuePage, type ValueView,
 } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
 import { formatByteSize, formatNumber } from '../../format-number.js';
@@ -9,10 +9,11 @@ import { displayName, type KeyEntry } from './key-names.js';
 import { formatKeyTtl, localExpiry } from './key-ttl.js';
 import { ValueTable } from './ValueTable.js';
 import { parseValueJson, valueJsonText, type JsonNode } from './value-json.js';
-import { canLeaveValues, registerValueDraft } from './value-drafts.js';
+import { canLeaveValueTabs, hasValueDraft, registerValueDraft } from './value-drafts.js';
 import { editableKind, initialValue, textValue } from './value-edit.js';
 import { ConfirmKeyWrite, ValueEditor, type EditMode } from './ValueEditor.js';
 import { startValueRead } from './value-read.js';
+import { observeKeyMetadata, onKeyChange, publishKeyChange, scopeKey } from '../../stores/key-listings.js';
 import {
   collectionTable, decodeValueBytes, hexValue, jsonColumnsLimit, jsonTable, singleText, type ValueRow,
 } from './value-table.js';
@@ -26,10 +27,10 @@ interface ValueState {
   omitted: number;
 }
 
-export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, entry, foreground, view, onView, onClose, onWritten, onMetadata }: {
-  id: string; connection: string; readOnly: boolean; connectedAt?: number; scope: KeyScope; entry: KeyEntry; foreground: RefObject<number>;
+export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, scope, entry, foreground, view, onView, onClose, onWritten, deleteRequested, onDeleteHandled }: {
+  id: string; tabId: string; connection: string; readOnly: boolean; connectedAt?: number; scope: KeyScope; entry: KeyEntry; foreground: RefObject<number>;
   view: ValueView; onView(view: ValueView): void; onClose(): void;
-  onWritten(entry: KeyEntry): void; onMetadata(entry: KeyEntry, metadata: KeyMetadata | null): void;
+  onWritten?(entry: KeyEntry): void; deleteRequested?: boolean; onDeleteHandled?(): void;
 }) {
   const [state, setState] = useState<ValueState>({ rows: [], omitted: 0 });
   const [loading, setLoading] = useState(true);
@@ -42,12 +43,10 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
   const [saving, setSaving] = useState(false);
   const [chosenFormat, chooseFormat] = useState<Format>();
   const [deleteTarget, setDeleteTarget] = useState<{ title: string; label: string; row?: string }>();
-  const refreshRow = useRef(false);
-  useLayoutEffect(() => saving && !draft ? registerValueDraft(id, true, false, () => {}) : undefined, [draft, id, saving]);
+  useLayoutEffect(() => saving && !draft ? registerValueDraft(id, tabId, true, false, () => {}) : undefined, [draft, id, tabId, saving]);
   const [request, setRequest] = useState<{ revision: number; full: boolean; expectedType?: string }>({ revision: 0, full: false });
   const read = useRef<ReturnType<typeof startValueRead>>(null);
   const bytes = btoa(entry.binary);
-  const acceptMetadata = useEffectEvent(onMetadata);
   const currentEntry = useEffectEvent(() => entry);
   useEffect(() => {
     if (connectedAt === undefined) return;
@@ -58,9 +57,7 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
     const session = startValueRead(id, { scope, name: bytes, full: request.full, expectedType: request.expectedType },
       (page) => {
         const key = currentEntry();
-        if ((refreshRow.current && (page.metadata || page.status === 'missing'))
-          || (first && scope.kind === 'memcached' && !key.snapshot && page.metadata)) acceptMetadata(key, page.metadata);
-        if (!page.hasMore) refreshRow.current = false;
+        if (first && (page.metadata || page.status === 'missing')) observeKeyMetadata(id, scope, key, page.metadata);
         const opening = first;
         first = false;
         setState((state) => ({
@@ -102,8 +99,7 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
       setWriteError(undefined);
     }
     if (connectedAt === undefined) return;
-    onWritten(entry);
-    refreshRow.current = true;
+    onWritten?.(entry);
     read.current?.stop();
     setState({ rows: [], omitted: 0 });
     setLoading(true);
@@ -130,7 +126,22 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
     : page?.status === 'ready' && !page.writable && !single?.truncated ? (page.writeBlocked ?? 'The server did not provide a write guard for this value.')
     : undefined;
 
-  const discard = async (next: () => void) => { if (await canLeaveValues([id])) next(); };
+  const refreshChanged = useEffectEvent(() => {
+    if (!hasValueDraft(tabId)) reload();
+  });
+  useEffect(() => onKeyChange((change) => {
+    if (change.source !== tabId && change.id === id && scopeKey(change.scope) === scopeKey(scope) && btoa(change.entry.binary) === bytes) {
+      refreshChanged();
+    }
+  }), [id, scope, bytes, tabId]);
+
+  useEffect(() => {
+    if (!deleteRequested || (loading && !error)) return;
+    onDeleteHandled?.();
+    if (canWrite && !hasValueDraft(tabId)) setDeleteTarget({ title: 'Delete key', label: '' });
+  }, [deleteRequested, loading, error, onDeleteHandled, canWrite, tabId]);
+
+  const discard = async (next: () => void) => { if (await canLeaveValueTabs([tabId])) next(); };
   function begin(mode: EditMode, cells?: ValueCell[]) {
     setWriteError(undefined);
     setReview(false);
@@ -146,6 +157,8 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
     setWriteError(undefined);
     try {
       await window.cacheg.keys.write(id, token, input);
+      const removed = input.action === 'delete';
+      publishKeyChange({ id, scope, entry, removed, source: tabId }, removed ? null : undefined);
       setDraft(undefined);
       setReview(false);
       reload(request.full);
@@ -205,7 +218,7 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
         </div>
       </div>
     </header>
-    {draft && <ValueEditor id={id} scope={scope} currentTtl={ttl} mode={draft.mode} kind={draft.kind} cells={draft.target} single={draft.single}
+    {draft && <ValueEditor id={id} tabId={tabId} scope={scope} currentTtl={ttl} mode={draft.mode} kind={draft.kind} cells={draft.target} single={draft.single}
       busy={saving} disabled={!canWrite || editable !== draft.kind || targetMissing || !!writeError} overwrite={review}
       onSave={(input) => void write({ ...input, target: targetIndex === undefined ? undefined : String(targetIndex) })}
       onDiscard={() => { setDraft(undefined); setReview(false); }}

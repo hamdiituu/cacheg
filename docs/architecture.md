@@ -1,7 +1,7 @@
 # Architecture
 
 - `src/renderer` holds React views and Zustand stores. The editor uses
-  Monaco's plain-text mode. The sidebar lists profiles and saved notes.
+  Monaco's plain-text mode. The sidebar lists profiles, live key scopes and saved notes.
 - `src/shared` defines the domain, request schemas and desktop API.
   `src/tauri/main.tsx` connects the API to Tauri.
 - `src-tauri/src` contains the desktop shell, IPC handlers, SQLite repositories,
@@ -14,31 +14,49 @@ tags and optional profile assignment.
 The supervisor owns one client task for each saved profile, with a shared
 five-second attempt deadline and a ten-connection limit. A disconnect, deletion
 or endpoint or password edit cancels the task. Health probes detect drops.
-After saving a profile, Connect appears above the profile fields. Pending
-profile edits disable Connect and the form explains how to continue.
-Connection errors appear beside the action that failed and offer Retry.
-Cancelling an attempt returns to the disconnected state.
-Connections close after 300 seconds of inactivity by default. Setting the
-timeout to zero disables idle closing. Tests use temporary clients with the same capacity limit and protocol
+Every sidebar profile row has Connect or Disconnect, including during an
+attempt. The row selects the profile and the gear opens its settings. Enter
+and double-click select the row. Pending profile edits guard Connect.
+Connection failures appear beneath the profile with Retry. Disconnect
+during an attempt cancels it without leaving an error. Opening a recent
+profile on Welcome connects and opens its Keys tab.
+Connections close after 300 seconds of inactivity by default. The sidebar
+row tooltip reports the idle duration after this happens. Setting the timeout
+to zero disables idle closing. Tests use temporary clients with the same capacity limit and protocol
 handshakes. The current Memcached driver requires an IPv4 endpoint. Redis and Valkey identify themselves through HELLO
 and INFO when allowed. CacheG can connect when an ACL denies metadata commands,
 with version or mode shown as unavailable when it cannot confirm them.
 
 ## Keys workspace
 
-Connecting a profile opens its Keys tab. Each profile has one tab, which uses
-the normal workspace layout and tab retention. The workspace remembers each
-tab's List or Table preference and its Plain or Table preference for values. Switching views keeps the active listing,
-search and selection. Searches, selected keys and metadata live in memory.
-A restored tab prompts for a connection.
+The sidebar expands a connected profile to show its catalog. Redis and
+Valkey use `INFO keyspace` for database counts and always show the profile's
+database. When INFO is denied, the sidebar shows just that database with an
+unknown count. Hazelcast shows maps. Memcached shows keys directly and labels
+the crawler output as a snapshot. Expanding a database or map starts its key
+listing. The row label opens the scoped Keys tab and its chevron expands it.
+The sidebar groups Redis, Valkey and Memcached names at colons. Search
+filters the loaded names and reveals their ancestors without starting a read.
+The saved library uses the same virtualized tree. Its keyboard navigation
+works by row index, including when a destination row is outside the viewport.
 
-The supervisor owns one cancellable listing per connected profile. Each listing
-owns a dedicated transport and returns pages on demand. Stop, tab close, a
-replacement search and disconnect drop that transport. The renderer also checks
-that a reply belongs to the current search before displaying it. Redis, Valkey
-and Hazelcast metadata reads reuse one profile-scoped transport. A dropped read reports the error and the following read opens a new
-transport. Redis and Valkey select the tab's active database on that transport
-before issuing metadata commands. Disconnect closes both transports.
+Keys tabs are scoped to a profile and its database or map. Their display
+preferences and scope use the normal workspace layout. A restored tab prompts
+for a connection. Searches, loaded names, selected keys and metadata live in
+memory. A sidebar key opens a value tab. An unpinned tab without pending edits
+can be reused. Value tabs and their names are kept out of workspace snapshots.
+
+The renderer shares a listing by profile, scope, pattern and type. Sidebar
+and tab consumers of the same listing request pages from the same cursor.
+Collapsing, stopping or closing releases that consumer. When the last
+consumer leaves, the supervisor cancels outstanding work and drops the
+transport. A collapsed sidebar keeps the loaded snapshot for search. It
+starts a fresh cursor when reopened if the previous load was interrupted.
+Different scopes and filters use independent cancellable Rust sessions, with
+up to 32 registered listings and 32 value sessions per profile. Disconnect
+clears them all. Redis, Valkey and Hazelcast metadata reads reuse a
+profile-scoped transport. Redis and Valkey select the active database before
+each metadata request. The next read reopens a dropped metadata transport.
 
 - Redis and Valkey use SCAN with MATCH and TYPE. The database number applies to
   the tab's requests. The tree groups byte names at literal colons and combines
@@ -214,7 +232,7 @@ numbers, escapes, member order and duplicate names survive. Formatting has a
 as original text. The text view requires valid UTF-8 unless the server's
 serializer provided a decoded scalar.
 
-The supervisor owns one value session per profile with a dedicated transport.
+Each open value read uses a separate session with a dedicated transport and write snapshot.
 Stop, a replacement key, reload, detail or tab close, and disconnect destroy
 the current session. The renderer also checks that a reply belongs to the
 current read before displaying it. Value sessions share neither the listing
@@ -242,8 +260,13 @@ enabling Overwrite. Reviewing lists shows the current item at the original
 index. Cancel is the default when confirming the deletion of a key or an
 item. Selection changes, reloads, tab close, disconnect and window close ask
 before discarding changed drafts. The in-app dialog defaults to Keep editing.
-Read-only profiles show their status alongside the key controls. A confirmed write refreshes the selected value
-and the loaded row. An unconfirmed write is never retried.
+Read-only profiles show their status alongside the key controls. The sidebar
+menus expose the same guarded create and delete actions for writable profiles.
+Copy name copies text when it can be represented faithfully. For binary names
+and Hazelcast serialized keys, it copies exact Base64 and reports the encoding.
+A confirmed write updates loaded listings and refreshes value and metadata
+reads for that scope. An observed expiry is verified with the server before
+the key is removed from loaded views. Unconfirmed writes are never retried.
 
 - **Redis and Valkey.** A dedicated connection starts WATCH before the
   initial read and retains it through all collection pages. The mutation

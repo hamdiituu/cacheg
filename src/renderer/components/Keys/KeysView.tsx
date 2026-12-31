@@ -1,14 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { ConnectionProfile, KeyDatabase, KeyMetadata, KeyPage, KeyScope, KeySearch, KeyWrite, KeyView, ValueView, WorkspaceTab } from '../../../shared/domain/index.js';
+import type { ConnectionProfile, KeyDatabase, KeyMetadata, KeyScope, KeySearch, KeyWrite, KeyView, ValueView } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
-import { useWorkspaceStore } from '../../stores/workspace.js';
+import { useWorkspaceStore, type LiveTab } from '../../stores/workspace.js';
 import { useConnectionStore } from '../../stores/connections.js';
 import { Chevron, Icon } from '../Common/Icon.js';
-import { startListing } from './key-listing.js';
-import { compareEntries, displayName, keyBytes, keyRows, mergeEntries, toggleKeyGroup, type KeyEntry, type KeyGroupRow } from './key-names.js';
+import { acquireListing, applyListingChange, emptyListing, listingKey, observeKeyMetadata, onKeyChange, publishKeyChange, scopeKey, useKeyListings, type ListingState } from '../../stores/key-listings.js';
+import { displayName, keyBytes, keyRows, toggleKeyGroup, type KeyEntry, type KeyGroupRow } from './key-names.js';
 import { KeysTable } from './KeysTable.js';
 import type { FieldColumn } from './key-previews.js';
-import { canLeaveValues } from './value-drafts.js';
+import { canLeaveValueTabs } from './value-drafts.js';
 import { ValueEditor } from './ValueEditor.js';
 import { decodeValueBytes } from './value-table.js';
 import { KeyValueDetails } from './KeyValueDetails.js';
@@ -17,8 +17,29 @@ import { formatByteSize, formatNumber } from '../../format-number.js';
 
 const rowHeight = 28;
 const overscan = 8;
+const emptyRows = keyRows([], false, new Set());
 
-export function KeysView({ tab, visible }: { tab: WorkspaceTab; visible: boolean }) {
+export function KeysView({ tab, visible }: { tab: LiveTab; visible: boolean }) {
+  return tab.keyTarget ? <ValueTab tab={tab} target={tab.keyTarget} /> : <KeysBrowserTab tab={tab} visible={visible} />;
+}
+
+function ValueTab({ tab, target }: { tab: LiveTab; target: NonNullable<LiveTab['keyTarget']> }) {
+  const profile = useConnectionStore((state) => state.profiles.find((item) => item.id === tab.connectionId));
+  const live = useConnectionStore((state) => tab.connectionId ? state.states[tab.connectionId] : undefined);
+  const foreground = useRef(0);
+  if (!profile) return <p className="keys-message">Connection profile unavailable.</p>;
+  return <div className="keys-view keys-value-tab">
+    {live?.status !== 'connected' && <p className="keys-message">Connect to browse keys.</p>}
+    <KeyValueDetails key={JSON.stringify([scopeKey(target.scope), target.entry.binary])}
+    id={profile.id} tabId={tab.id} connectedAt={live?.status === 'connected' ? live.connectedAt : undefined} scope={target.scope} entry={target.entry}
+    connection={profile.name} readOnly={profile.readOnly} foreground={foreground} view={tab.valueView ?? 'plain'}
+    onView={(valueView) => useWorkspaceStore.getState().updateTab(tab.id, { valueView })}
+    onClose={() => useWorkspaceStore.getState().closeTab(tab.id)}
+    deleteRequested={target.action === 'delete'}
+    onDeleteHandled={() => useWorkspaceStore.getState().updateTab(tab.id, { keyTarget: { ...target, action: undefined } })} /></div>;
+}
+
+function KeysBrowserTab({ tab, visible }: { tab: LiveTab; visible: boolean }) {
   const { connectionId } = tab;
   const view = tab.keyView ?? 'list';
   const profile = useConnectionStore((state) => state.profiles.find((item) => item.id === connectionId));
@@ -71,42 +92,44 @@ type Query = { revision: number; search: KeySearch };
 
 type PreviewColumns = { columns: FieldColumn[]; onColumns(columns: FieldColumn[]): void };
 function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColumns }: {
-  profile: ConnectionProfile; visible: boolean; view: KeyView; tab: WorkspaceTab; connectedAt?: number;
+  profile: ConnectionProfile; visible: boolean; view: KeyView; tab: LiveTab; connectedAt?: number;
 } & PreviewColumns) {
   const hazelcast = profile.serverType === 'hazelcast';
   const memcached = profile.serverType === 'memcached';
+  const initialScope = tab.keyScope;
   const [pattern, setPattern] = useState('');
   const [type, setType] = useState('');
   const redis = !hazelcast && !memcached;
-  const [database, setDatabase] = useState(String(profile.database));
+  const [database, setDatabase] = useState(String(initialScope?.kind === 'redis' ? initialScope.database : profile.database));
   const [keyspace, setKeyspace] = useState<{ connectedAt: number; databases: KeyDatabase[] | null }>();
   const patternHelp = useId();
   const [maps, setMaps] = useState<{ names: string[]; loading: boolean; error: string }>({ names: [], loading: hazelcast, error: '' });
-  const [map, setMap] = useState('');
+  const [map, setMap] = useState(initialScope?.kind === 'hazelcast' ? initialScope.map : '');
   const [mapRevision, refreshMaps] = useState(0);
-  const [query, setQuery] = useState<Query | null>(() => hazelcast || connectedAt === undefined ? null : {
+  const [query, setQuery] = useState<Query | null>(() => (hazelcast && initialScope?.kind !== 'hazelcast') || connectedAt === undefined ? null : {
     revision: 0,
-    search: { scope: memcached ? { kind: 'memcached' } : { kind: 'redis', database: profile.database }, pattern: '', keyType: null },
+    search: { scope: initialScope ?? (memcached ? { kind: 'memcached' } : { kind: 'redis', database: profile.database }), pattern: '', keyType: null },
   });
 
   useEffect(() => {
     if (hazelcast || connectedAt === undefined) return;
     setQuery((previous) => previous ?? {
-      revision: 0, search: { scope: memcached ? { kind: 'memcached' } : { kind: 'redis', database: profile.database }, pattern: '', keyType: null },
+      revision: 0, search: { scope: initialScope ?? (memcached ? { kind: 'memcached' } : { kind: 'redis', database: profile.database }), pattern: '', keyType: null },
     });
-  }, [hazelcast, memcached, connectedAt, profile.database]);
+  }, [hazelcast, memcached, connectedAt, profile.database, initialScope]);
 
   useEffect(() => {
     if (!hazelcast || connectedAt === undefined) return;
     let current = true;
     void window.cacheg.keys.maps(profile.id).then((names) => {
       if (!current) return;
-      setMaps({ names, loading: false, error: '' });
-      setMap((map) => names.includes(map) ? map : names[0] ?? '');
+      const available = initialScope?.kind === 'hazelcast' && !names.includes(initialScope.map) ? [initialScope.map, ...names] : names;
+      setMaps({ names: available, loading: false, error: '' });
+      setMap((map) => available.includes(map) ? map : available[0] ?? '');
       setQuery((previous) => {
         const scope = previous?.search.scope;
-        if (scope?.kind === 'hazelcast' && names.includes(scope.map)) return previous;
-        const selected = names[0];
+        if (scope?.kind === 'hazelcast' && available.includes(scope.map)) return previous;
+        const selected = available[0];
         return selected === undefined ? null : {
           revision: (previous?.revision ?? 0) + 1,
           search: { scope: { kind: 'hazelcast', map: selected }, pattern: '', keyType: null },
@@ -116,7 +139,7 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
       if (current) setMaps({ names: [], loading: false, error: errorMessage(error) });
     });
     return () => { current = false; };
-  }, [hazelcast, mapRevision, profile.id, connectedAt]);
+  }, [hazelcast, mapRevision, profile.id, connectedAt, initialScope]);
 
   const revision = query?.revision;
   useEffect(() => {
@@ -129,7 +152,18 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
     return () => { current = false; };
   }, [redis, profile.id, connectedAt, revision]);
 
+  useEffect(() => {
+    const scope = query?.search.scope;
+    if (scope?.kind === 'hazelcast' && !tab.keyScope) {
+      useWorkspaceStore.getState().updateTab(tab.id, { keyScope: scope });
+    }
+  }, [query, tab.id, tab.keyScope]);
+
   const search = (scope: KeyScope, clear = false) => {
+    const persisted = scope.kind === 'memcached' || (scope.kind === 'redis' && scope.database === profile.database) ? undefined : scope;
+    if ((tab.keyScope && scopeKey(tab.keyScope)) !== (persisted && scopeKey(persisted))) {
+      useWorkspaceStore.getState().updateTab(tab.id, { keyScope: persisted });
+    }
     if (clear) {
       setPattern('');
       setType('');
@@ -142,7 +176,7 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
 
   const databases = keyspace && keyspace.connectedAt === connectedAt ? keyspace.databases : null;
   const chooseDatabase = (next: number) => {
-    void canLeaveValues([profile.id]).then((allowed) => {
+    void canLeaveValueTabs([tab.id]).then((allowed) => {
       if (!allowed) return;
       setDatabase(String(next));
       search({ kind: 'redis', database: next }, true);
@@ -153,7 +187,7 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
       event.preventDefault();
       if (connectedAt === undefined) return;
       if (hazelcast && !map) return;
-      void canLeaveValues([profile.id]).then((allowed) => {
+      void canLeaveValueTabs([tab.id]).then((allowed) => {
         if (allowed) search(hazelcast ? { kind: 'hazelcast', map } : memcached ? { kind: 'memcached' } : { kind: 'redis', database: Number(database) });
       });
     }}>
@@ -162,7 +196,7 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
           <select className="form-input" aria-label="Map" value={map} disabled={maps.loading || !maps.names.length}
             onChange={(event) => {
               const next = event.target.value;
-              void canLeaveValues([profile.id]).then((allowed) => {
+              void canLeaveValueTabs([tab.id]).then((allowed) => {
                 if (allowed) { setMap(next); search({ kind: 'hazelcast', map: next }); }
               });
             }}>
@@ -206,11 +240,11 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
       </div>}
     </div>}
     {maps.error && <p className="error-banner" role="alert">{maps.error}</p>}
-    {query && <KeyListing key={query.revision} profile={profile} connectedAt={connectedAt} search={query.search} visible={visible} view={view}
+    {query && <KeyListing key={query.revision} retryError={query.revision > 0} tab={tab} profile={profile} connectedAt={connectedAt} search={query.search} visible={visible} view={view}
       columns={columns} onColumns={onColumns} detailView={tab.valueView ?? 'plain'}
       onDetailView={(valueView) => useWorkspaceStore.getState().updateTab(tab.id, { valueView })}
       searchControls={memcached ? controls : undefined} emptyKeyspace={databases?.length === 0}
-      onClearSearch={() => void canLeaveValues([profile.id]).then((allowed) => {
+      onClearSearch={() => void canLeaveValueTabs([tab.id]).then((allowed) => {
         if (allowed) {
           if (query.search.scope.kind === 'redis') setDatabase(String(query.search.scope.database));
           search(query.search.scope, true);
@@ -219,22 +253,23 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
   </div>;
 }
 
-function KeyListing({ profile, connectedAt, search, visible, view, detailView, onDetailView, searchControls, columns, onColumns, emptyKeyspace, onClearSearch }: {
-  profile: ConnectionProfile; connectedAt?: number; search: KeySearch; visible: boolean; view: KeyView; searchControls?: ReactNode;
+function KeyListing({ retryError, tab, profile, connectedAt, search, visible, view, detailView, onDetailView, searchControls, columns, onColumns, emptyKeyspace, onClearSearch }: {
+  retryError: boolean; tab: LiveTab; profile: ConnectionProfile; connectedAt?: number; search: KeySearch; visible: boolean; view: KeyView; searchControls?: ReactNode;
   emptyKeyspace: boolean; onClearSearch(): void;
   detailView: ValueView; onDetailView(view: ValueView): void;
 } & PreviewColumns) {
   const { id } = profile;
-  const active = useRef<ReturnType<typeof startListing> | null>(null);
+  const active = useRef<ReturnType<typeof acquireListing> | null>(null);
   const foreground = useRef(0);
   const groupOnArrival = search.scope.kind === 'redis';
   const groupOnPause = search.scope.kind === 'memcached';
-  const [result, setResult] = useState<{
-    entries: KeyEntry[]; prefixOrder: KeyEntry[] | null; page?: Omit<KeyPage, 'keys'>; connectedAt?: number;
-  }>(() => ({ entries: [], prefixOrder: groupOnArrival ? [] : null }));
-  const [loading, setLoading] = useState(true);
-  const [stopped, setStopped] = useState(false);
-  const [error, setError] = useState('');
+  const key = listingKey(id, search);
+  const snapshot = useKeyListings((state) => state[key] ?? emptyListing);
+  const [paused, setPaused] = useState<ListingState>();
+  const stopped = !!paused;
+  const result = connectedAt === undefined ? emptyListing : paused ?? snapshot;
+  const { page, error } = result;
+  const loading = result.loading && !stopped;
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [detailSize, setDetailSize] = useState(63);
   const results = useRef<HTMLDivElement>(null);
@@ -250,65 +285,45 @@ function KeyListing({ profile, connectedAt, search, visible, view, detailView, o
   const [unknownCreate, setUnknownCreate] = useState(false);
   const [listRefresh, reloadKeys] = useState(0);
   const [refreshed, setRefreshed] = useState<{ entry: KeyEntry }>();
-  const listingChanges = useRef(new Set<string>());
   const orderedEntries = result.prefixOrder ?? result.entries;
   const grouped = result.prefixOrder !== null;
-  const rows = useMemo(() => view === 'list' ? keyRows(orderedEntries, grouped, expanded) : [],
+  const rows = useMemo(() => view === 'list' ? keyRows(orderedEntries, grouped, expanded) : emptyRows,
     [orderedEntries, grouped, expanded, view]);
-  const flushPage = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (connectedAt === undefined) return;
-    setStopped(false);
-    setError('');
-    listingChanges.current.clear();
-    setResult({ entries: [], prefixOrder: groupOnArrival ? [] : null });
-    let pending: KeyEntry[] = [];
-    let page: Omit<KeyPage, 'keys'> | undefined;
-    let timer: number | undefined;
-    const publish = (settled = false) => {
-      window.clearTimeout(timer);
-      timer = undefined;
-      if (!page && !(settled && groupOnPause)) return;
-      const entries = pending;
-      const currentPage = page;
-      pending = [];
-      page = undefined;
-      setResult((previous) => {
-        const added = entries.filter((entry) => !listingChanges.current.has(entry.binary));
-        const all = added.length ? previous.entries.concat(added) : previous.entries;
-        let prefixOrder = previous.prefixOrder;
-        if (prefixOrder && added.length) prefixOrder = mergeEntries(prefixOrder, added, true);
-        else if (prefixOrder === null && groupOnPause && settled) prefixOrder = all.slice().sort(compareEntries);
-        return { entries: all, prefixOrder, page: currentPage ?? previous.page, connectedAt };
-      });
-    };
-    const listing = startListing(id, search, ({ keys, ...info }) => {
-      for (const key of keys) {
-        const binary = atob(key.bytes);
-        pending.push(groupOnArrival ? { binary } : { binary, label: key.label, keyType: key.keyType, snapshot: key.snapshot });
-      }
-      page = info;
-      if (timer === undefined) timer = window.setTimeout(publish, 48);
-    }, (error) => setError(errorMessage(error)), (loading) => {
-      if (!loading) publish(true);
-      setLoading(loading);
-    });
-    flushPage.current = () => publish(true);
+    setPaused(undefined);
+    const restart = !!listRefresh || (retryError && !!useKeyListings.getState()[key]?.error);
+    const listing = acquireListing(id, search, false, !restart);
+    if (restart) listing.refresh();
     active.current = listing;
-    void listing.next();
     return () => {
-      listing.stop();
-      window.clearTimeout(timer);
-      flushPage.current = null;
+      listing.release();
       active.current = null;
     };
-  }, [groupOnArrival, groupOnPause, id, search, connectedAt, listRefresh]);
+  }, [id, search, connectedAt, key, listRefresh, retryError]);
 
-  const page = result.page;
+  useEffect(() => onKeyChange((change) => {
+    if (change.id !== id || scopeKey(change.scope) !== scopeKey(search.scope)) return;
+    setRefreshed({ entry: change.entry });
+    setPaused((previous) => previous && applyListingChange(previous, search, change.entry, change.metadata, !!change.created));
+  }), [id, search]);
+
+  useEffect(() => {
+    if (tab.keyAction !== 'create' || connectedAt === undefined) return;
+    useWorkspaceStore.getState().updateTab(tab.id, { keyAction: undefined });
+    void canLeaveValueTabs([tab.id]).then((allowed) => {
+      if (!allowed || profile.readOnly) return;
+      setSelected(null);
+      setCreateError('');
+      setUnknownCreate(false);
+      setCreating(true);
+    });
+  }, [tab.id, tab.keyAction, connectedAt, profile.readOnly]);
+
   const canStop = loading || (search.scope.kind === 'memcached' && page?.hasMore && !stopped && !error);
   const count = `${formatNumber(result.entries.length)} loaded`;
-  const emptyRedis = search.scope.kind === 'redis' && connectedAt !== undefined && result.connectedAt === connectedAt
+  const emptyRedis = search.scope.kind === 'redis' && connectedAt !== undefined
     && !!page && !page.hasMore && !page.capped && !loading && !error && !stopped && result.entries.length === 0;
   const noFilterMatches = emptyRedis && ((search.pattern !== '' && search.pattern !== '*') || !!search.keyType);
   const status = page?.capped ? `${count} · List limit reached (${formatNumber(page.keyLimit)} keys or ${formatByteSize(page.byteLimit)} of key names).`
@@ -322,23 +337,11 @@ function KeyListing({ profile, connectedAt, search, visible, view, detailView, o
               : result.entries.length ? `${count} · All keys loaded.` : 'No keys found · All keys loaded.';
   function open(entry: KeyEntry) {
     if (entry.binary === selected?.binary && !creating) return;
-    void canLeaveValues([id]).then((allowed) => {
+    void canLeaveValueTabs([tab.id]).then((allowed) => {
       if (!allowed) return;
       setCreating(false);
       setSelected(entry);
     });
-  }
-
-  function acceptMetadata(entry: KeyEntry, metadata: KeyMetadata | null) {
-    if (!metadata) listingChanges.current.add(entry.binary);
-    setResult((previous) => {
-      const replace = (items: KeyEntry[]) => metadata
-        ? items.map((item) => item.binary === entry.binary && search.scope.kind === 'memcached'
-          ? { ...item, snapshot: metadata } : item)
-        : items.filter((item) => item.binary !== entry.binary);
-      return { ...previous, entries: replace(previous.entries), prefixOrder: previous.prefixOrder && replace(previous.prefixOrder) };
-    });
-    setRefreshed({ entry });
   }
 
   async function create(input: KeyWrite) {
@@ -349,15 +352,10 @@ function KeyListing({ profile, connectedAt, search, visible, view, detailView, o
     try {
       const result = await window.cacheg.keys.write(id, crypto.randomUUID(), input);
       const binary = atob(result.name);
-      listingChanges.current.add(binary);
       const entry: KeyEntry = search.scope.kind === 'hazelcast'
         ? { binary, label: decodeValueBytes(input.name ?? '').text, keyType: 'String' }
         : { binary };
-      setResult((previous) => {
-        if (previous.entries.some((item) => item.binary === binary)) return previous;
-        return { ...previous, entries: previous.entries.concat(entry),
-          prefixOrder: previous.prefixOrder && mergeEntries(previous.prefixOrder, [entry], true) };
-      });
+      publishKeyChange({ id, scope: search.scope, entry, source: tab.id }, undefined, true);
       setCreating(false);
       setSelected(entry);
       setRefreshed({ entry });
@@ -408,7 +406,7 @@ function KeyListing({ profile, connectedAt, search, visible, view, detailView, o
         disabled={connectedAt === undefined || !page?.hasMore || stopped || !!error || loading}
         onClick={() => void active.current?.next()}>Load more</button>
       {!profile.readOnly && connectedAt !== undefined && !creating && <button className="btn" type="button" onClick={() => {
-        void canLeaveValues([id]).then((allowed) => {
+        void canLeaveValueTabs([tab.id]).then((allowed) => {
           if (!allowed) return;
           setSelected(null);
           setCreateError('');
@@ -417,18 +415,16 @@ function KeyListing({ profile, connectedAt, search, visible, view, detailView, o
         });
       }}>New key</button>}
       <button className="btn" type="button" disabled={connectedAt === undefined || !canStop} onClick={() => {
-        active.current?.stop();
-        flushPage.current?.();
-        setStopped(true);
-        setLoading(false);
+        const frozen = active.current?.stop();
+        if (frozen) setPaused(frozen);
       }}>Stop</button>
     </div>
     {error && <p className="error-banner" role="alert">{error}</p>}
     {manualError && <p className="error-banner" role="alert">{manualError}</p>}
     {creating && <div className="keys-create">
-      <ValueEditor id={id} scope={search.scope} mode="create" kind={search.scope.kind === 'memcached' ? 'item' : 'string'}
+      <ValueEditor id={id} tabId={tab.id} scope={search.scope} mode="create" kind={search.scope.kind === 'memcached' ? 'item' : 'string'}
         busy={saving} disabled={connectedAt === undefined || profile.readOnly} onSave={(input) => void create(input)}
-        onDiscard={() => setCreating(false)} onCancel={() => void canLeaveValues([id]).then((allowed) => { if (allowed) setCreating(false); })} />
+        onDiscard={() => setCreating(false)} onCancel={() => void canLeaveValueTabs([tab.id]).then((allowed) => { if (allowed) setCreating(false); })} />
       {createError && <p className="error-banner" role="alert">{createError}</p>}
       {unknownCreate && <button type="button" className="btn" disabled={connectedAt === undefined}
         onClick={() => reloadKeys((previous) => previous + 1)}>Reload keys</button>}
@@ -463,10 +459,10 @@ function KeyListing({ profile, connectedAt, search, visible, view, detailView, o
             resizeDetails(detailSize + (event.key === 'ArrowUp' ? 5 : -5));
           }} />
         <div className="keys-details-pane" style={{ height: `${detailSize}%` }}>
-          <KeyValueDetails key={selected.binary} id={id} scope={search.scope} entry={selected} foreground={foreground}
+          <KeyValueDetails key={selected.binary} id={id} tabId={tab.id} scope={search.scope} entry={selected} foreground={foreground}
             view={detailView} onView={onDetailView} onClose={() => setSelected(null)}
             connection={profile.name} readOnly={profile.readOnly} connectedAt={connectedAt}
-            onWritten={(entry) => setRefreshed({ entry })} onMetadata={acceptMetadata} />
+            onWritten={(entry) => setRefreshed({ entry })} />
         </div>
       </>}
     </div>
@@ -485,6 +481,7 @@ function useVisibleMetadata(id: string, scope: KeyScope, names: string, refreshe
         for (let offset = 0; current && offset < keys.length; offset += 64) {
           const batch = keys.slice(offset, offset + 64);
           const values = await window.cacheg.keys.inspect(id, scope, batch, false);
+          if (current) values.forEach((value, i) => observeKeyMetadata(id, scope, { binary: atob(batch[i]!) }, value));
           batch.forEach((name, index) => { if (values[index]) rows.set(name, values[index]); });
         }
         if (current) setResult({ names, rows });

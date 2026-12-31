@@ -56,6 +56,7 @@ test('switches among four connection forms and preserves a manually edited port'
     { status: 'connecting' },
     { status: 'connected', connectedAt: 1, server: { serverType: 'valkey', address: 'localhost:5709', version: '9.0.0', durationMs: 1 } },
     { status: 'error', durationMs: 1, error: { category: 'Unreachable', message: 'Could not reach the server.' } },
+    { status: 'disconnected', idleSeconds: 300 },
   ];
   for (const state of states) {
     await page.evaluate((payload) => (window as unknown as { deliverEvent(event: string, value: unknown): void })
@@ -68,6 +69,7 @@ test('switches among four connection forms and preserves a manually edited port'
       await expect(profileRow.locator('.profile-dot')).toHaveCSS('background-color',
         state.status === 'connected' ? 'rgb(18, 52, 86)' : 'rgba(0, 0, 0, 0)');
     }
+    if ('idleSeconds' in state) await expect(sidebar).toHaveAttribute('title', 'Disconnected after 5 minutes of inactivity. Use Connect to reconnect.');
     if (state.status === 'connected') {
       const other = page.getByRole('treeitem', { name: 'Other profile', exact: true });
       await other.click();

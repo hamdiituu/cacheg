@@ -10,8 +10,8 @@ import { registerValueDraft } from './value-drafts.js';
 export type EditMode = 'create' | 'save' | 'addItem' | 'saveItem' | 'ttl';
 const empty: EncodedValue = { format: 'text', text: '' };
 
-export function ValueEditor({ id, scope, mode, kind: currentKind, cells, single, currentTtl, busy, disabled, overwrite, onSave, onCancel, onDiscard }: {
-  id: string; scope: KeyScope; mode: EditMode; kind: EditableKind; cells?: ValueCell[]; single?: EncodedValue; currentTtl?: KeyTtl;
+export function ValueEditor({ id, tabId, scope, mode, kind: currentKind, cells, single, currentTtl, busy, disabled, overwrite, onSave, onCancel, onDiscard }: {
+  id: string; tabId: string; scope: KeyScope; mode: EditMode; kind: EditableKind; cells?: ValueCell[]; single?: EncodedValue; currentTtl?: KeyTtl;
   busy: boolean; disabled?: boolean; overwrite?: boolean; onSave(input: KeyWrite): void; onCancel(): void; onDiscard(): void;
 }) {
   const [kind, setKind] = useState(currentKind);
@@ -47,7 +47,7 @@ export function ValueEditor({ id, scope, mode, kind: currentKind, cells, single,
     || (showMember && draftMember !== opened.member) || (kind === 'zset' && score !== opened.score)
     || (showTtl && (expiry.persist !== opened.expiry.persist || (!expiry.persist
       && (expiry.unit !== opened.expiry.unit || expiry.amount !== opened.expiry.amount))));
-  useLayoutEffect(() => registerValueDraft(id, busy, dirty, onDiscard), [id, busy, dirty, onDiscard]);
+  useLayoutEffect(() => registerValueDraft(id, tabId, busy, dirty, onDiscard), [id, tabId, busy, dirty, onDiscard]);
   useEffect(() => {
     if (!showTtl || expiry.persist) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);

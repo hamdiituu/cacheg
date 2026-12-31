@@ -3,6 +3,7 @@ import type { ConnectionEvent, ConnectionGroup, ConnectionProfile, ConnectionSta
 import { errorMessage } from '../../shared/errors/index.js';
 import { canLeaveValues } from '../components/Keys/value-drafts.js';
 import { confirmAction } from '../confirm-action.js';
+import { clearKeyListings } from './key-listings.js';
 import { useSavedLibraryStore } from './saved.js';
 
 interface ConnectionsState {
@@ -10,6 +11,8 @@ interface ConnectionsState {
   profiles: ConnectionProfile[];
   loading: boolean;
   error: string | null;
+  selectedProfileId: string | null;
+  selectProfile(id: string): void;
   states: Record<string, ConnectionState>;
   applyState(event: ConnectionEvent): void;
   connect(id: string): Promise<ServerDetails>;
@@ -26,18 +29,62 @@ interface ConnectionsState {
   deleteProfile(id: string): Promise<void>;
 }
 
+const attempts = new Map<string, Promise<ServerDetails>>();
+const disconnecting = new Map<string, Promise<void>>();
+
 export const useConnectionStore = create<ConnectionsState>()((set, get) => ({
   groups: [], profiles: [], loading: false, error: null, draftDirty: false, draftBusy: false,
   states: {},
-  applyState: ({ id, state }) => set(({ states }) => {
-    const next = { ...states };
-    if (state.status === 'disconnected') delete next[id];
-    else next[id] = state;
-    return { states: next };
-  }),
-  connect: (id) => window.cacheg.connections.connect(id),
-  disconnect: async (id) => {
-    if (await canLeaveValues([id], true)) await window.cacheg.connections.disconnect(id);
+  selectedProfileId: null,
+  selectProfile: (selectedProfileId) => set({ selectedProfileId }),
+  applyState: ({ id, state }) => {
+    if (state.status !== 'connected') clearKeyListings(id);
+    set(({ states }) => {
+      const next = { ...states };
+      if ((state.status === 'disconnected' && !state.idleSeconds) || (state.status === 'error' && state.error.category === 'Cancelled')) delete next[id];
+      else next[id] = state;
+      return { states: next };
+    });
+  },
+  connect: (id) => {
+    const cancelled = () => ({ category: 'Cancelled', message: 'Connection attempt cancelled.' });
+    const closing = disconnecting.get(id);
+    if (closing) return closing.then(() => get().connect(id));
+    const pending = attempts.get(id);
+    if (pending) return pending;
+    const live = get().states[id];
+    if (live?.status === 'connected') return Promise.resolve(live.server);
+    if (live?.status === 'connecting') return Promise.reject(cancelled());
+    if (get().draftDirty || get().draftBusy) return Promise.reject({
+      category: 'Validation', message: 'Save or discard profile changes to connect.',
+    });
+    get().applyState({ id, state: { status: 'connecting' } });
+    const attempt = window.cacheg.connections.connect(id).then((server) => {
+      if (disconnecting.has(id)) throw cancelled();
+      return server;
+    }).catch((error: unknown) => {
+      if (error && typeof error === 'object' && 'category' in error && error.category === 'Cancelled') {
+        if (get().states[id]?.status === 'connecting') get().applyState({ id, state: { status: 'disconnected' } });
+      } else if (get().states[id]?.status === 'connecting') {
+        get().applyState({ id, state: {
+          status: 'error', error: { category: 'Unknown', message: errorMessage(error) }, durationMs: 0,
+        } });
+      }
+      throw error;
+    }).finally(() => { if (attempts.get(id) === attempt) attempts.delete(id); });
+    attempts.set(id, attempt);
+    return attempt;
+  },
+  disconnect: (id) => {
+    const pending = disconnecting.get(id);
+    if (pending) return pending;
+    const operation = (async () => {
+      if (!await canLeaveValues([id], true)) return;
+      await window.cacheg.connections.disconnect(id);
+      await attempts.get(id)?.catch(() => undefined);
+    })().finally(() => disconnecting.delete(id));
+    disconnecting.set(id, operation);
+    return operation;
   },
   testDraft: (input, requestId, id) => window.cacheg.connections.test(input, requestId, id),
   cancelTest: (requestId) => window.cacheg.connections.cancelTest(requestId),

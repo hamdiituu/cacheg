@@ -705,3 +705,13 @@ input[type='radio'] { accent-color: var(--color-accent); }
 .keys-search-guide { display: grid; gap: 4px; padding: 0 12px 5px; color: var(--color-text-muted); }
 .keys-search-guide p { margin: 0; }
 .profile-connect-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+
+.explorer-search-note { margin: 3px 9px; color: var(--color-text-muted); font-size: 11px; }
+.sidebar-tree:focus-visible { outline: none; }
+.sidebar-tree:focus-visible [data-tree-active='true'] { outline: 1px solid var(--color-focus); outline-offset: -1px; }
+.sidebar-tree .tree-name { min-width: 0; }
+.sidebar-tree small, .tree-message { color: var(--color-text-muted); font-size: 11px; }
+.sidebar-tree .tree-error { color: var(--color-danger); }
+.sidebar-tree .tree-edit { opacity: 1; flex-shrink: 0; }
+.sidebar-tree .tree-connect { min-height: 22px; padding: 1px 7px; font-size: 11px; flex-shrink: 0; }
+.keys-value-tab { padding: 10px; }

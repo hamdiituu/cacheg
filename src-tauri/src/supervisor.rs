@@ -19,12 +19,16 @@ use crate::storage::ConnectionFields;
 use crate::util::now_ms;
 
 const MAX_CONNECTIONS: usize = 10;
+const MAX_KEY_SESSIONS: usize = 32;
 const PROBE_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 enum State<'a> {
-    Disconnected,
+    Disconnected {
+        #[serde(rename = "idleSeconds", skip_serializing_if = "Option::is_none")]
+        idle_seconds: Option<u64>,
+    },
     Connecting,
     Connected {
         server: &'a ServerDetails,
@@ -45,12 +49,9 @@ type Cancel = watch::Sender<()>;
 struct Slot {
     generation: u64,
     cancel: Cancel,
-    listing: Option<ListingHandle>,
-    value: Option<values::Handle>,
-    value_snapshot: values::write::Snapshot,
+    listings: HashMap<String, ListingHandle>,
+    values: HashMap<String, (values::Handle, values::write::Snapshot)>,
     write_transport: Arc<AsyncMutex<()>>,
-    value_transport: Arc<AsyncMutex<()>>,
-    listing_transport: Arc<AsyncMutex<()>>,
     key_requests: Arc<AsyncMutex<Option<ReadClient>>>,
     preview_requests: Arc<AsyncMutex<Option<ReadClient>>>,
     outcome: watch::Sender<Outcome>,
@@ -122,12 +123,9 @@ impl Supervisor {
                 cancel,
                 outcome,
                 last_used: Instant::now(),
-                listing: None,
-                value: None,
-                value_snapshot: Arc::default(),
+                listings: HashMap::new(),
+                values: HashMap::new(),
                 write_transport: Arc::default(),
-                value_transport: Arc::default(),
-                listing_transport: Arc::default(),
                 key_requests: Arc::default(),
                 preview_requests: Arc::default(),
             },
@@ -214,9 +212,8 @@ impl Supervisor {
         if matches!(state, State::Connected { .. }) {
             slot.last_used = Instant::now();
         } else {
-            slot.listing = None;
-            slot.value = None;
-            slot.value_snapshot = Arc::default();
+            slot.listings.clear();
+            slot.values.clear();
             slot.key_requests = Arc::default();
         }
         self.emit(id, state);
@@ -250,7 +247,7 @@ impl Supervisor {
         let seconds = self.idle_seconds.load(Ordering::Relaxed);
         if seconds != 0 && slot.last_used.elapsed() >= Duration::from_secs(seconds) {
             slots.connections.remove(id);
-            self.emit(id, State::Disconnected);
+            self.emit(id, State::Disconnected { idle_seconds: Some(seconds) });
             drop(slots);
             self.audit.run(self.automatic(id, "Close idle connection"), || Ok(())).ok();
             return true;
@@ -261,7 +258,7 @@ impl Supervisor {
     pub fn disconnect(&self, id: &str) {
         let mut slots = self.slots.lock().unwrap();
         slots.connections.remove(id);
-        self.emit(id, State::Disconnected);
+        self.emit(id, State::Disconnected { idle_seconds: None });
     }
 
     pub fn close_all(&self) {
@@ -269,7 +266,7 @@ impl Supervisor {
         slots.closed = true;
         slots.tests.clear();
         for (id, _) in slots.connections.drain() {
-            self.emit(&id, State::Disconnected);
+            self.emit(&id, State::Disconnected { idle_seconds: None });
         }
     }
 
@@ -339,16 +336,20 @@ impl Supervisor {
         search.validate(&fields)?;
         let mut slots = self.slots.lock().unwrap();
         let (slot, address) = key_slot(&mut slots, id)?;
-        if slot.listing.as_ref().is_some_and(|listing| listing.id == request_id) {
+        if slot.listings.contains_key(&request_id) {
             return Err(AppError::validation("This key listing is already registered."));
         }
-        slot.listing = Some(ListingHandle::spawn(
+        if slot.listings.len() >= MAX_KEY_SESSIONS {
+            return Err(AppError::validation("Too many active key listings. Close or stop a listing first."));
+        }
+        slot.listings.insert(
             request_id,
-            slot.listing_transport.clone(),
-            Listing::open(fields, address, search, password),
-            |listing| Box::pin(listing.page()),
-            |page| page.has_more,
-        ));
+            ListingHandle::spawn(
+                Listing::open(fields, address, search, password),
+                |listing| Box::pin(listing.page()),
+                |page| page.has_more,
+            ),
+        );
         Ok(())
     }
 
@@ -365,16 +366,17 @@ impl Supervisor {
             return Err(servers::dropped());
         }
         active_listing(slot, request_id)?;
-        page.map_err(|_| paged::stopped())?
+        let page = page.map_err(|_| paged::stopped())?;
+        if !page.as_ref().is_ok_and(|page| page.has_more) {
+            slot.listings.remove(request_id);
+        }
+        page
     }
 
     pub(crate) async fn stop_keys(&self, id: &str, request_id: &str) {
         let listing = {
             let mut slots = self.slots.lock().unwrap();
-            slots.connections.get_mut(id).and_then(|slot| {
-                active_listing(slot, request_id).ok()?;
-                slot.listing.take()
-            })
+            slots.connections.get_mut(id).and_then(|slot| slot.listings.remove(request_id))
         };
         if let Some(listing) = listing {
             listing.stop().await;
@@ -392,17 +394,19 @@ impl Supervisor {
         let input = input.validate(&fields)?;
         let mut slots = self.slots.lock().unwrap();
         let (slot, address) = key_slot(&mut slots, id)?;
-        if slot.value.as_ref().is_some_and(|read| read.id == request_id) {
+        if slot.values.contains_key(&request_id) {
             return Err(AppError::validation("This value read is already registered."));
         }
-        slot.value_snapshot = Arc::default();
-        slot.value = Some(values::Handle::spawn(
-            request_id,
-            slot.value_transport.clone(),
-            values::Reader::open(fields, address, input, slot.value_snapshot.clone(), password),
+        if slot.values.len() >= MAX_KEY_SESSIONS {
+            return Err(AppError::validation("Too many active value reads. Close a value first."));
+        }
+        let snapshot = values::write::Snapshot::default();
+        let read = values::Handle::spawn(
+            values::Reader::open(fields, address, input, snapshot.clone(), password),
             |reader| Box::pin(reader.page()),
             |page| page.has_more,
-        ));
+        );
+        slot.values.insert(request_id, (read, snapshot));
         Ok(())
     }
 
@@ -410,7 +414,7 @@ impl Supervisor {
         let (reply, generation) = {
             let mut slots = self.slots.lock().unwrap();
             let (slot, _) = key_slot(&mut slots, id)?;
-            let read = slot.value.as_ref().filter(|read| read.id == request_id).ok_or_else(paged::stopped)?;
+            let (read, _) = slot.values.get(request_id).ok_or_else(paged::stopped)?;
             (read.next()?, slot.generation)
         };
         let page = reply.await;
@@ -419,7 +423,7 @@ impl Supervisor {
         if slot.generation != generation {
             return Err(servers::dropped());
         }
-        if !slot.value.as_ref().is_some_and(|read| read.id == request_id) {
+        if !slot.values.contains_key(request_id) {
             return Err(paged::stopped());
         }
         page.map_err(|_| paged::stopped())?
@@ -428,11 +432,7 @@ impl Supervisor {
     pub(crate) async fn stop_value(&self, id: &str, request_id: &str) {
         let read = {
             let mut slots = self.slots.lock().unwrap();
-            slots.connections.get_mut(id).and_then(|slot| {
-                slot.value.as_ref().filter(|read| read.id == request_id)?;
-                slot.value_snapshot = Arc::default();
-                slot.value.take()
-            })
+            slots.connections.get_mut(id).and_then(|slot| slot.values.remove(request_id).map(|(read, _)| read))
         };
         if let Some(read) = read {
             read.stop().await;
@@ -450,11 +450,11 @@ impl Supervisor {
         let guard = if create {
             None
         } else {
-            if !slot.value.as_ref().is_some_and(|read| read.id == request_id) {
-                return Err(paged::stopped());
-            }
-            let guard = slot.value_snapshot.lock().unwrap().take();
-            Some(guard.ok_or_else(values::write::conflict)?)
+            let (_, snapshot) = slot.values.get(request_id).ok_or_else(paged::stopped)?;
+            let guard = snapshot.lock().unwrap().take().ok_or_else(values::write::conflict)?;
+            // The snapshot is single-use. Retiring it here leaves capacity for other tabs.
+            slot.values.remove(request_id);
+            Some(guard)
         };
         Ok(WriteAccess { address, guard, _transport: transport })
     }
@@ -481,7 +481,7 @@ impl Supervisor {
 }
 
 fn active_listing<'a>(slot: &'a Slot, request_id: &str) -> Result<&'a ListingHandle> {
-    slot.listing.as_ref().filter(|listing| listing.id == request_id).ok_or_else(paged::stopped)
+    slot.listings.get(request_id).ok_or_else(paged::stopped)
 }
 
 fn key_slot<'a>(slots: &'a mut Slots, id: &str) -> Result<(&'a mut Slot, String)> {
