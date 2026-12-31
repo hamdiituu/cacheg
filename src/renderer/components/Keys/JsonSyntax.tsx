@@ -1,7 +1,8 @@
 import { memo, useMemo } from 'react';
 import { tokenizeJson, type JsonToken } from './json-syntax.js';
 
-export const colourLimitMessage = 'JSON colour is off for this value (limit of 16,384 characters or 1,024 tokens).';
+export const colourLimitMessage = 'JSON colour is off while this draft is over 32,768 characters or 4,096 tokens.';
+export const longLineMessage = 'Lines of 100,000 characters or more are shown without colour.';
 
 export function JsonTokens({ tokens }: { tokens: JsonToken[] }) {
   return tokens.map(({ kind, text }, index) => kind === 'plain' ? text

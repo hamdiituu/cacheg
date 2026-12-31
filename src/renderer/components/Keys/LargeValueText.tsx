@@ -1,7 +1,9 @@
 import { useEffect, useEffectEvent, useRef } from 'react';
 import type { editor } from 'monaco-editor';
 import { editor as monaco } from '../../monaco/plain-editor.js';
+import { applyJsonTheme, jsonLanguage } from '../../monaco/json-language.js';
 import { getMonacoTheme } from '../../theme.js';
+import { colouredLineLength } from './json-syntax.js';
 
 export default function LargeValueText({ label, value, disabled, onChange }: {
   label: string; value: string; disabled?: boolean; onChange?(text: string): void;
@@ -12,15 +14,16 @@ export default function LargeValueText({ label, value, disabled, onChange }: {
   const readOnly = !onChange || !!disabled;
   const reportChange = useEffectEvent((text: string) => onChange?.(text));
   const setup = useEffectEvent(() => monaco.create(host.current!, {
-    value, language: 'plaintext', theme: getMonacoTheme(), automaticLayout: true, ariaLabel: label, readOnly,
+    value, language: jsonLanguage, theme: getMonacoTheme(), automaticLayout: true, ariaLabel: label, readOnly,
     scrollBeyondLastLine: false, wordWrap: 'on', wrappingStrategy: 'simple', lineNumbers: 'off', lineDecorationsWidth: 0, lineNumbersMinChars: 0,
     folding: false, glyphMargin: false, minimap: { enabled: false }, renderWhitespace: 'none',
     renderLineHighlight: 'none', occurrencesHighlight: 'off', selectionHighlight: false,
-    links: false, contextmenu: false, stopRenderingLineAfter: 20_000,
+    links: false, contextmenu: false, stopRenderingLineAfter: 20_000, maxTokenizationLineLength: colouredLineLength,
     unicodeHighlight: { ambiguousCharacters: false, invisibleCharacters: false },
   }));
   useEffect(() => {
     const view = setup();
+    applyJsonTheme();
     instance.current = view;
     const edits = view.onDidChangeModelContent(() => {
       const text = view.getValue();
@@ -29,10 +32,9 @@ export default function LargeValueText({ label, value, disabled, onChange }: {
         reportChange(text);
       }
     });
-    const syncTheme = () => monaco.setTheme(getMonacoTheme());
-    window.addEventListener('cacheg-theme-change', syncTheme);
+    window.addEventListener('cacheg-theme-change', applyJsonTheme);
     return () => {
-      window.removeEventListener('cacheg-theme-change', syncTheme);
+      window.removeEventListener('cacheg-theme-change', applyJsonTheme);
       edits.dispose();
       instance.current = null;
       view.dispose();

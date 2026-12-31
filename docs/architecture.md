@@ -242,11 +242,11 @@ serializer provided a decoded scalar.
 JSON syntax uses the dark and light theme tokens for properties, strings,
 escapes, numbers, booleans, null and punctuation. Native draft inputs keep
 selection, undo and composition while a read-only mirror colours their text.
-The mirror is hidden during IME composition. Syntax colour is bounded to
-16,384 UTF-16 units and 1,024 tokens in a value and 64 tokens per table cell.
-The view or draft shows a limit message when colour is off. Complete JSON
-larger than 64 Ki UTF-16 units opens as original text in the viewport-rendered
-editor. Formatting remains available explicitly. Tables distinguish field
+The mirror is hidden during IME composition. It holds up to 32,768 UTF-16
+units and 4,096 tokens. Longer JSON, and a cut-off prefix, opens in the
+viewport-rendered editor, which colours only the lines in view. A line of
+100,000 characters or more stays plain and the view says so. A table cell
+colours up to 64 tokens. Tables distinguish field
 names, strings, numbers, booleans, null, ISO date strings and binary bytes.
 Empty cells with a known empty value read **Empty**. Type badges share one
 palette across the sidebar, Keys views, details and create form. The sidebar

@@ -878,7 +878,6 @@ input[type='radio'] { accent-color: var(--color-accent); }
   white-space: pre;
   pointer-events: none;
 }
-.keys-value-content[data-large-json='true'] { white-space: pre; overflow-wrap: normal; }
 :root .keys-table-scroll :is(.keys-sort-button, .keys-name-button):not(:disabled):hover { filter: none; }
 
 .shell-sidebar { container-type: inline-size; }
@@ -897,5 +896,4 @@ input[type='radio'] { accent-color: var(--color-accent); }
 :root .btn-new-key:not(:disabled):hover { background: var(--color-selected); filter: none; }
 .keys-large-text { flex: 1; min-width: 0; min-height: 96px; border: 1px solid var(--color-border); }
 .keys-large-text .monaco-editor-background, .keys-large-text .monaco-editor .margin { background: var(--color-input); }
-.keys-large-text .monaco-editor .view-line span { color: var(--color-text); }
 .keys-large-text .monaco-editor .selected-text { background: var(--color-selected); }

@@ -1,8 +1,10 @@
 export type JsonTokenKind = 'plain' | 'property' | 'string' | 'escape' | 'number' | 'boolean' | 'null' | 'operator' | 'delimiter';
 export type JsonToken = { kind: JsonTokenKind; text: string };
 
-export const jsonColourLength = 16_384;
-export const jsonColourTokens = 1_024;
+export const jsonColourLength = 32_768;
+export const jsonColourTokens = 4_096;
+// The editor colours the lines in view and leaves longer lines plain.
+export const colouredLineLength = 100_000;
 
 // A lexer for display, including partial drafts. Validation belongs to the
 // value parser. Tokens always retain their source spelling.
@@ -58,4 +60,13 @@ export function tokenizeJson(text: string, limit = Infinity): JsonToken[] | unde
 
 export function jsonColours(text: string) {
   return text.length <= jsonColourLength ? tokenizeJson(text, jsonColourTokens) : undefined;
+}
+
+export function hasUncolouredLine(text: string) {
+  for (let start = 0; text.length - start >= colouredLineLength;) {
+    const end = text.indexOf('\n', start);
+    if ((end < 0 ? text.length : end) - start >= colouredLineLength) return true;
+    start = end + 1;
+  }
+  return false;
 }

@@ -1,19 +1,19 @@
 import { Suspense, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { colourLimitMessage, JsonTokens } from './JsonSyntax.js';
-import { LargeValueText, largeJsonLength } from './large-value.js';
-import { jsonColours } from './json-syntax.js';
+import { colourLimitMessage, JsonTokens, longLineMessage } from './JsonSyntax.js';
+import { LargeValueText } from './large-value.js';
+import { hasUncolouredLine, jsonColours } from './json-syntax.js';
 
 export function ValueTextInput({ id, label, value, json, disabled, onChange }: {
   id: string; label: string; value: string; json: boolean; disabled?: boolean; onChange(text: string): void;
 }) {
   // Hold the editor choice for the life of the draft so crossing the limit
   // while typing does not replace the input or clear its undo stack.
-  const [large] = useState(() => json && value.length > largeJsonLength);
+  const [large] = useState(() => json && !jsonColours(value));
   if (large) return <div className="value-text-input">
     <Suspense fallback={<p role="status">Opening editor…</p>}>
       <LargeValueText label={label} value={value} disabled={disabled} onChange={onChange} />
     </Suspense>
-    {json && <p className="keys-write-note">{colourLimitMessage}</p>}
+    {json && hasUncolouredLine(value) && <p className="keys-write-note">{longLineMessage}</p>}
   </div>;
   return <NativeValueTextInput id={id} value={value} json={json} onChange={onChange} />;
 }

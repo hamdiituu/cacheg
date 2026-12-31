@@ -167,9 +167,8 @@ test('opens, scrolls and edits a 2 MiB JSON value with bounded renderer tasks', 
     await details(page).getByRole('button', { name: 'Load full value' }).click();
     await expect(viewer).toBeVisible();
   });
-  await expect(details(page).getByText(/^JSON colour is off/)).toBeVisible();
+  await expect(details(page).getByText(/shown without colour/)).toHaveCount(0);
   await expect(details(page).getByRole('textbox', { name: 'JSON value', exact: true })).toBeAttached();
-  await expect(viewer.locator('[data-json-token]')).toHaveCount(0);
   await expect(lines.first()).toBeVisible();
   expect(await lines.count()).toBeLessThan(80);
   const first = await viewer.locator('.view-lines').textContent();
@@ -178,12 +177,20 @@ test('opens, scrolls and edits a 2 MiB JSON value with bounded renderer tasks', 
     await page.mouse.wheel(0, 1_400);
     await expect.poll(() => viewer.locator('.view-lines').textContent()).not.toBe(first);
   });
+  // Only the lines in view are coloured, with the same token as short values.
+  await expect.poll(() => lines.nth(5).locator('span span').last().evaluate((element) => {
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.color = 'var(--color-syntax-string)';
+    const colours = [...element.parentElement!.children].map((child) => getComputedStyle(child).color);
+    const expected = getComputedStyle(probe).color;
+    probe.remove();
+    return colours.includes(expected);
+  })).toBe(true);
   const editor = details(page).getByRole('textbox', { name: 'Value', exact: true });
   await timed('open editor', async () => {
     await details(page).getByRole('button', { name: 'Edit value', exact: true }).click();
     await expect(editor).toBeVisible();
   });
-  await expect(viewer.locator('[data-json-token]')).toHaveCount(0);
   await editor.focus();
   await editor.press('ArrowDown');
   for (let step = 0; step < 3; step++) await editor.press('ArrowRight');
@@ -234,7 +241,8 @@ test('creates from the server, database, Keys toolbar and empty state at narrow 
   await expectToken(row(page, 'empty-created').locator('[data-tree-icon="key"]'), 'icon-key');
 
   await database.click();
-  await expect(database).toHaveAttribute('aria-selected', 'true');
+  // The open key stays the only highlighted row of its database.
+  await expect(database).toHaveAttribute('aria-selected', 'false');
   await page.keyboard.press('Tab');
   await expect(newKey(database)).toBeFocused();
   await page.keyboard.press('Enter');

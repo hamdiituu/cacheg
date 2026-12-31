@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { jsonColours, jsonColourLength, tokenizeJson } from '../../../src/renderer/components/Keys/json-syntax.js';
+import { colouredLineLength, hasUncolouredLine, jsonColours, jsonColourLength, tokenizeJson } from '../../../src/renderer/components/Keys/json-syntax.js';
 import { parseValueJson } from '../../../src/renderer/components/Keys/value-json.js';
 import { collectionTable, jsonTable } from '../../../src/renderer/components/Keys/value-table.js';
 import { keyTypeKind, keyTypeLabels, textCellKind } from '../../../src/renderer/components/Keys/value-kinds.js';
@@ -29,7 +29,10 @@ it('keeps broken and clipped JSON and bounds both input and dense output', () =>
   const huge = '9'.repeat(jsonColourLength);
   expect(jsonColours(huge)).toEqual([{ kind: 'number', text: huge }]);
   expect(jsonColours(huge + '9')).toBeUndefined();
-  expect(jsonColours('[' + '0,'.repeat(600) + '0]')).toBeUndefined();
+  expect(jsonColours('[' + '0,'.repeat(2_100) + '0]')).toBeUndefined();
+  const line = 'x'.repeat(colouredLineLength - 1) + '\n';
+  expect(hasUncolouredLine(line + line)).toBe(false);
+  expect(hasUncolouredLine(line + 'x' + line)).toBe(true);
 });
 
 it('distinguishes table kinds, ISO date strings, null, empty strings and missing fields', () => {

@@ -7,9 +7,9 @@ import { errorMessage } from '../../../shared/errors/index.js';
 import { formatByteSize, formatNumber } from '../../format-number.js';
 import { displayName, type KeyEntry } from './key-names.js';
 import { KeyTypeBadge, KeyTtlText } from './KeyColours.js';
-import { colourLimitMessage, JsonTokens } from './JsonSyntax.js';
-import { LargeValueText, largeJsonLength, loadLargeValueText } from './large-value.js';
-import { jsonColours } from './json-syntax.js';
+import { JsonTokens, longLineMessage } from './JsonSyntax.js';
+import { LargeValueText, loadLargeValueText } from './large-value.js';
+import { hasUncolouredLine, jsonColours } from './json-syntax.js';
 import { localExpiry } from './key-ttl.js';
 import { ValueTable } from './ValueTable.js';
 import { parseValueJson, valueJsonText, type JsonNode } from './value-json.js';
@@ -316,21 +316,20 @@ function FormatSwitch({ format, choose, text, json }: { format: Format; choose(f
   </div>;
 }
 function SingleViewer({ value, text, json, format }: { value: SingleValue; text?: string; json?: JsonNode; format: Format }) {
-  const large = format === 'json' && !value.truncated && (text?.length ?? 0) > largeJsonLength;
   const content = useMemo(() => {
     if (format === 'hex') return hexValue(decodeValueBytes(value.bytes).bytes);
-    if (format === 'json' && json && text !== undefined && !large) return valueJsonText(text, json);
+    if (format === 'json' && json && text !== undefined) return valueJsonText(text, json);
     return text;
-  }, [format, value.bytes, text, json, large]);
+  }, [format, value.bytes, text, json]);
   const shown = content ?? text ?? '';
   const tokens = useMemo(() => format === 'json' ? jsonColours(shown) : undefined, [format, shown]);
-  const uncoloured = format === 'json' && !tokens;
+  const large = format === 'json' && !tokens;
   return <>
-    {uncoloured && <p className="keys-write-note" role="status">{colourLimitMessage}</p>}
+    {large && hasUncolouredLine(shown) && <p className="keys-write-note" role="status">{longLineMessage}</p>}
     {content === undefined && <p role="status">Formatted JSON exceeds the display limit. Showing the original text.</p>}
     {large ? <Suspense fallback={<p role="status">Opening value…</p>}>
       <LargeValueText label="JSON value" value={shown} />
-    </Suspense> : <pre className="keys-value-content" aria-label={`${format.toUpperCase()} value`} tabIndex={0} data-large-json={uncoloured}>{tokens ? <JsonTokens tokens={tokens} /> : shown}</pre>}
+    </Suspense> : <pre className="keys-value-content" aria-label={`${format.toUpperCase()} value`} tabIndex={0}>{tokens ? <JsonTokens tokens={tokens} /> : shown}</pre>}
   </>;
 }
 

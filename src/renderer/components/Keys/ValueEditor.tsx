@@ -1,6 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { KeyTypeBadge } from './KeyColours.js';
-import { largeJsonLength } from './large-value.js';
 import { ValueTextInput } from './ValueTextInput.js';
 import type { EditableKind, EncodedValue, KeyScope, KeyTtl, KeyWrite, ValueCell, ValueFormat } from '../../../shared/domain/index.js';
 import { VALUE_MAX_BYTES, VALUE_ROW_BYTES } from '../../../shared/domain/index.js';
@@ -12,10 +11,6 @@ import { registerValueDraft } from './value-drafts.js';
 
 export type EditMode = 'create' | 'save' | 'addItem' | 'saveItem' | 'ttl';
 const empty: EncodedValue = { format: 'text', text: '' };
-function openDraft(value: EncodedValue): EncodedValue {
-  if (value.format !== 'json' || value.text.length <= largeJsonLength) return formatDraft(value);
-  return { ...value, text: value.text.replace(/\r\n?/g, '\n') };
-}
 
 export function ValueEditor({ id, tabId, scope, mode, kind: currentKind, cells, single, currentTtl, busy, disabled, overwrite, onSave, onCancel, onDiscard }: {
   id: string; tabId: string; scope: KeyScope; mode: EditMode; kind: EditableKind; cells?: ValueCell[]; single?: EncodedValue; currentTtl?: KeyTtl;
@@ -26,7 +21,7 @@ export function ValueEditor({ id, tabId, scope, mode, kind: currentKind, cells, 
   const [opened] = useState(() => {
     const value = single ?? (mode === 'saveItem' && (currentKind === 'list' || currentKind === 'hash') ? initialValue(cells?.[1]) : empty);
     const member = mode === 'saveItem' ? initialValue(cells?.[0]) : empty;
-    return { value, member, valueDraft: openDraft(value), memberDraft: openDraft(member),
+    return { value, member, valueDraft: formatDraft(value), memberDraft: formatDraft(member),
       score: currentKind === 'zset' && cells?.[1]?.kind === 'text' ? cells[1].value : '0',
       expiry: initialExpiry(scope.kind, mode === 'ttl' ? currentTtl : undefined) };
   });
