@@ -41,6 +41,7 @@ test('runs a line or a selection, keeps history in memory, and tracks the databa
   await expect(last).toContainText('hello there');
   await run('SELECT 3');
   await expect(view.getByTestId('console-database')).toHaveText('DB 3');
+  await expect(page.getByRole('button', { name: 'Activate Console · DB 3 tab' })).toBeVisible();
 
   await input.fill('SET a 1\nLPUSH a nope\nSET b 2');
   await input.press('ControlOrMeta+a');
@@ -114,6 +115,7 @@ test('read-only console refuses writes, and the summary reads on request', async
   await row.click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Server Summary' }).click();
   const summary = page.getByRole('region', { name: 'Server summary' });
+  await expect(row).toHaveAttribute('aria-selected', 'true');
   const keys = summary.getByRole('table', { name: 'Keys per database' });
   await expect(keys.getByRole('row', { name: /DB 0/ })).toContainText('1');
   await expect(summary.getByText('No limit')).toBeVisible();

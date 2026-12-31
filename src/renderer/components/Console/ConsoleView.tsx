@@ -3,7 +3,7 @@ import type { ConnectionProfile, ConsoleOutput, ConsoleReply, ConsoleSuggestion 
 import { errorMessage } from '../../../shared/errors/index.js';
 import { formatNumber } from '../../format-number.js';
 import { useConnectionStore } from '../../stores/connections.js';
-import type { LiveTab } from '../../stores/workspace.js';
+import { consoleTitle, useWorkspaceStore, type LiveTab } from '../../stores/workspace.js';
 import { ConfirmKeyWrite } from '../Keys/ValueEditor.js';
 import { addHistory, commandsAt, commandWord, linesText, replyLines, shownCommand } from './console-text.js';
 
@@ -50,6 +50,15 @@ export function ConsoleView({ tab }: { tab: LiveTab }) {
   const profile = useConnectionStore((state) => state.profiles.find((item) => item.id === tab.connectionId));
   if (!profile) return <div className="server-summary"><p className="keys-write-note">This connection no longer exists.</p></div>;
   return <Console key={profile.id} profile={profile} tab={tab} />;
+}
+
+/** Keep the tab and the sidebar on the database that SELECT chose. A name the user gave stays. */
+function followDatabase(id: string, database: number) {
+  const { tabs, updateTab } = useWorkspaceStore.getState();
+  const tab = tabs.find((item) => item.id === id);
+  if (tab?.keyScope?.kind !== 'redis' || tab.keyScope.database === database) return;
+  updateTab(id, { keyScope: { kind: 'redis', database },
+    ...(tab.title === consoleTitle(tab.keyScope) ? { title: consoleTitle({ kind: 'redis', database }) } : {}) });
 }
 
 function Console({ profile, tab }: { profile: ConnectionProfile; tab: LiveTab }) {
@@ -167,6 +176,7 @@ function Console({ profile, tab }: { profile: ConnectionProfile; tab: LiveTab })
         if (result.database !== null) {
           databaseNow.current = result.database;
           setDatabase(result.database);
+          followDatabase(tab.id, result.database);
         }
         if (result.remember) history.current.lines = addHistory(history.current.lines, line);
         update(key, { command: shownCommand(line, result.remember), pending: false,

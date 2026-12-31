@@ -36,6 +36,8 @@ interface WorkspaceState extends PersistedWorkspace {
 export interface ValueTarget { scope: KeyScope; entry: KeyEntry; action?: 'delete' }
 export interface LiveTab extends WorkspaceTab { keyTarget?: ValueTarget; inlineKey?: Pick<ValueTarget, 'scope' | 'entry'>; keyAction?: 'create' }
 
+export const consoleTitle = (scope: KeyScope) => scope.kind === 'redis' ? `Console · DB ${scope.database}` : 'Console';
+
 const welcome: WorkspaceTab = { id: 'welcome', kind: 'welcome', title: 'Welcome', connectionId: null };
 
 export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
@@ -81,8 +83,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     },
     openConsole: (connectionId, scope) => {
       if (scope.kind === 'hazelcast') return;
-      const title = scope.kind === 'redis' ? `Console · DB ${scope.database}` : 'Console';
-      open({ id: crypto.randomUUID(), kind: 'console', title, connectionId, keyScope: scope });
+      open({ id: crypto.randomUUID(), kind: 'console', title: consoleTitle(scope), connectionId, keyScope: scope });
     },
     openSummary: (connectionId) => {
       const existing = get().tabs.find((tab) => tab.kind === 'server-summary' && tab.connectionId === connectionId);
