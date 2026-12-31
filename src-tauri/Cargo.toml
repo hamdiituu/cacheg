@@ -29,7 +29,7 @@ rfd = { version = "0.18", default-features = false, features = ["common-controls
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = { version = "1.0.157", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "raw_value"] }
 sha2 = "0.11.3"
 tauri = { version = "2.13.1", features = [] }
 tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util", "fs"] }

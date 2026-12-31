@@ -47,6 +47,8 @@ struct Slot {
     cancel: Cancel,
     listing: Option<ListingHandle>,
     value: Option<values::Handle>,
+    value_snapshot: values::write::Snapshot,
+    write_transport: Arc<AsyncMutex<()>>,
     value_transport: Arc<AsyncMutex<()>>,
     listing_transport: Arc<AsyncMutex<()>>,
     key_requests: Arc<AsyncMutex<Option<ReadClient>>>,
@@ -121,6 +123,8 @@ impl Supervisor {
                 last_used: Instant::now(),
                 listing: None,
                 value: None,
+                value_snapshot: Arc::default(),
+                write_transport: Arc::default(),
                 value_transport: Arc::default(),
                 listing_transport: Arc::default(),
                 key_requests: Arc::default(),
@@ -210,6 +214,7 @@ impl Supervisor {
         } else {
             slot.listing = None;
             slot.value = None;
+            slot.value_snapshot = Arc::default();
             slot.key_requests = Arc::default();
         }
         self.emit(id, state);
@@ -388,10 +393,11 @@ impl Supervisor {
         if slot.value.as_ref().is_some_and(|read| read.id == request_id) {
             return Err(AppError::validation("This value read is already registered."));
         }
+        slot.value_snapshot = Arc::default();
         slot.value = Some(values::Handle::spawn(
             request_id,
             slot.value_transport.clone(),
-            values::Reader::open(fields, address, input, password),
+            values::Reader::open(fields, address, input, slot.value_snapshot.clone(), password),
             |reader| Box::pin(reader.page()),
             |page| page.has_more,
         ));
@@ -422,12 +428,33 @@ impl Supervisor {
             let mut slots = self.slots.lock().unwrap();
             slots.connections.get_mut(id).and_then(|slot| {
                 slot.value.as_ref().filter(|read| read.id == request_id)?;
+                slot.value_snapshot = Arc::default();
                 slot.value.take()
             })
         };
         if let Some(read) = read {
             read.stop().await;
         }
+    }
+
+    pub(crate) fn write_access(&self, id: &str, request_id: &str, create: bool) -> Result<WriteAccess> {
+        let mut slots = self.slots.lock().unwrap();
+        let (slot, address) = key_slot(&mut slots, id)?;
+        let transport = slot
+            .write_transport
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| AppError::validation("A key write is already in progress."))?;
+        let guard = if create {
+            None
+        } else {
+            if !slot.value.as_ref().is_some_and(|read| read.id == request_id) {
+                return Err(paged::stopped());
+            }
+            let guard = slot.value_snapshot.lock().unwrap().take();
+            Some(guard.ok_or_else(values::write::conflict)?)
+        };
+        Ok(WriteAccess { address, guard, _transport: transport })
     }
 
     pub(crate) fn key_access(&self, id: &str) -> Result<KeyAccess> {
@@ -459,6 +486,12 @@ fn key_slot<'a>(slots: &'a mut Slots, id: &str) -> Result<(&'a mut Slot, String)
     };
     slot.last_used = Instant::now();
     Ok((slot, address))
+}
+
+pub(crate) struct WriteAccess {
+    pub(crate) address: String,
+    pub(crate) guard: Option<values::write::Guard>,
+    pub(crate) _transport: tokio::sync::OwnedMutexGuard<()>,
 }
 
 pub(crate) struct KeyAccess {

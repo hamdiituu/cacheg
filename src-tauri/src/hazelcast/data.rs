@@ -250,3 +250,142 @@ fn murmur3(payload: &[u8]) -> i32 {
 #[cfg(test)]
 #[path = "tests/data.rs"]
 mod tests;
+
+/// Encode exactly the Java serializer requested by a cache value editor.
+pub(crate) fn encode_scalar(kind: &str, text: &str) -> Result<Data> {
+    let invalid = Error::InvalidInput("value does not fit its serialization type");
+    let (id, payload) = match kind {
+        "String" => return Value::String(text.into()).encode(),
+        "JSON" => return Value::Json(text.into()).encode(),
+        "Boolean" => return Value::Boolean(text.parse().map_err(|_| invalid)?).encode(),
+        "Byte" => (BYTE, text.parse::<i8>().map_err(|_| invalid)?.to_be_bytes().to_vec()),
+        "Short" => (SHORT, text.parse::<i16>().map_err(|_| invalid)?.to_be_bytes().to_vec()),
+        "Integer" => (INTEGER, text.parse::<i32>().map_err(|_| invalid)?.to_be_bytes().to_vec()),
+        "Long" => (LONG, text.parse::<i64>().map_err(|_| invalid)?.to_be_bytes().to_vec()),
+        "Float" => (FLOAT, float(text, str::parse::<f32>, f32::is_finite)?.to_be_bytes().to_vec()),
+        "Double" => (DOUBLE, float(text, str::parse::<f64>, f64::is_finite)?.to_be_bytes().to_vec()),
+        "BigInteger" => (BIG_INTEGER, big_number(text, false).ok_or(invalid)?),
+        "BigDecimal" => (BIG_DECIMAL, big_number(text, true).ok_or(invalid)?),
+        _ => return Err(invalid),
+    };
+    let mut bytes = Vec::from(0i32.to_be_bytes());
+    bytes.extend(id.to_be_bytes());
+    bytes.extend(payload);
+    Ok(Data(bytes))
+}
+
+fn float<T>(
+    text: &str,
+    parse: impl FnOnce(&str) -> std::result::Result<T, std::num::ParseFloatError>,
+    finite: impl FnOnce(T) -> bool,
+) -> Result<T>
+where
+    T: Copy,
+{
+    let invalid = Error::InvalidInput("value does not fit its serialization type");
+    let value = parse(text).map_err(|_| invalid)?;
+    if matches!(text, "NaN" | "inf" | "-inf" | "Infinity" | "-Infinity") || finite(value) {
+        Ok(value)
+    } else {
+        Err(Error::InvalidInput("value does not fit its serialization type"))
+    }
+}
+
+fn big_number(text: &str, decimal: bool) -> Option<Vec<u8>> {
+    let negative = text.starts_with('-');
+    let text = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let (coefficient, exponent) = if decimal {
+        if let Some((coefficient, exponent)) = text.split_once(['e', 'E']) {
+            (coefficient, exponent.parse::<i64>().ok()?)
+        } else {
+            (text, 0)
+        }
+    } else {
+        (text, 0)
+    };
+    let mut scale = None;
+    let mut digits = 0;
+    let mut magnitude = vec![0u8];
+    for byte in coefficient.bytes() {
+        if byte == b'.' && decimal && scale.is_none() {
+            scale = Some(0i64);
+            continue;
+        }
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        digits += 1;
+        if digits > 9865 {
+            return None;
+        }
+        scale = scale.map(|count| count + 1);
+        let mut carry = u16::from(byte - b'0');
+        for part in &mut magnitude {
+            carry += u16::from(*part) * 10;
+            *part = carry as u8;
+            carry >>= 8;
+        }
+        if carry != 0 {
+            magnitude.push(carry as u8);
+        }
+        if magnitude.len() > 4096 {
+            return None;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    if negative && magnitude.iter().any(|byte| *byte != 0) {
+        let mut carry = 1u16;
+        for byte in &mut magnitude {
+            carry += u16::from(!*byte);
+            *byte = carry as u8;
+            carry >>= 8;
+        }
+        if magnitude.last()? & 128 == 0 {
+            magnitude.push(255);
+        }
+    } else if magnitude.last()? & 128 != 0 {
+        magnitude.push(0);
+    }
+    if magnitude.len() > 4096 {
+        return None;
+    }
+    let mut payload = Vec::from((magnitude.len() as u32).to_be_bytes());
+    payload.extend(magnitude.into_iter().rev());
+    if decimal {
+        let scale = i32::try_from(scale.unwrap_or_default().checked_sub(exponent)?).ok()?;
+        payload.extend(scale.to_be_bytes());
+    }
+    Some(payload)
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+
+    #[test]
+    fn serializes_scalars_with_their_original_java_type_and_precision() {
+        for (kind, value, type_id) in [
+            ("Byte", "-128", BYTE),
+            ("Short", "32767", SHORT),
+            ("Integer", "-2147483648", INTEGER),
+            ("Long", "9223372036854775807", LONG),
+            ("Float", "1.5", FLOAT),
+            ("Double", "-12.125", DOUBLE),
+            ("BigInteger", "-9223372036854775809", BIG_INTEGER),
+            ("BigInteger", "128", BIG_INTEGER),
+            ("BigDecimal", "-12345e-6", BIG_DECIMAL),
+            ("Boolean", "true", BOOLEAN),
+            ("JSON", "{ \"x\":0 }", JSON),
+        ] {
+            let data = encode_scalar(kind, value).unwrap();
+            assert_eq!(data.type_id(), type_id);
+            assert_eq!(data.value_text().as_deref(), Some(value));
+        }
+        assert!(encode_scalar("Character", "A").is_err());
+        assert!(encode_scalar("Byte", "128").is_err());
+        assert!(encode_scalar("BigDecimal", "1e2147483649").is_err());
+        assert!(encode_scalar("Float", "1e200").is_err());
+    }
+}

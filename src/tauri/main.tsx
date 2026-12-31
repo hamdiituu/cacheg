@@ -46,6 +46,7 @@ const api: CacheGDesktopApi = {
     start: (id, requestId, search) => call('cacheg:keys:start', { id, requestId, ...search }),
     next: (id, requestId) => call('cacheg:keys:next', { id, requestId }),
     stop: (id, requestId) => call('cacheg:keys:stop', { id, requestId }),
+    write: (id, requestId, input) => call('cacheg:keys:write', { id, requestId, ...input }),
     startValue: (id, requestId, request) => call('cacheg:keys:value-start', { id, requestId, ...request }),
     nextValue: (id, requestId) => call('cacheg:keys:value-next', { id, requestId }),
     stopValue: (id, requestId) => call('cacheg:keys:value-stop', { id, requestId }),

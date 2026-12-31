@@ -18,7 +18,14 @@ async fn connect(fixture: &Fixture, mut fields: Value) -> Value {
     id
 }
 
-async fn start(fixture: &Fixture, id: &Value, scope: Value, key: &[u8], full: bool, expected: Option<&str>) -> Value {
+pub(super) async fn start(
+    fixture: &Fixture,
+    id: &Value,
+    scope: Value,
+    key: &[u8],
+    full: bool,
+    expected: Option<&str>,
+) -> Value {
     let mut input = request(json!({ "id": id["id"], "scope": scope, "name": STANDARD.encode(key), "full": full }));
     if let Some(kind) = expected {
         input["expectedType"] = kind.into();
@@ -31,11 +38,11 @@ fn redis_scope(database: u32) -> Value {
     json!({ "kind": "redis", "database": database })
 }
 
-fn from_base64(value: &Value) -> Vec<u8> {
+pub(super) fn from_base64(value: &Value) -> Vec<u8> {
     STANDARD.decode(value.as_str().unwrap()).unwrap()
 }
 
-async fn redis_client(address: &str) -> redis::aio::MultiplexedConnection {
+pub(super) async fn redis_client(address: &str) -> redis::aio::MultiplexedConnection {
     redis::Client::open(format!("redis://{address}")).unwrap().get_multiplexed_async_connection().await.unwrap()
 }
 

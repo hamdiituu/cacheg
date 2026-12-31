@@ -27,7 +27,6 @@ const WINDOW_SAVE_DELAY: Duration = Duration::from_millis(500);
 const CLOSING: &str = "cacheg:event:window-closing";
 /// A page that does not start must not keep the window hidden.
 const SHOW_LIMIT: Duration = Duration::from_secs(3);
-const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
 /// Whether to start again after closing.
 #[derive(Default)]
@@ -184,16 +183,10 @@ fn open_window(app: &AppHandle, db: Arc<Database>) -> SetupResult<()> {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
             let window = closing.clone();
-            window.state::<Arc<Ipc>>().close_connections();
             if let Some(state) = window_state(&window) {
                 let _ = closing_db.set_setting(WINDOW_STATE, &state.to_string());
             }
             let _ = window.emit_to(WINDOW, CLOSING, ());
-            // A page that hangs must not keep the window open.
-            async_runtime::spawn(async move {
-                tokio::time::sleep(CLOSE_LIMIT).await;
-                let _ = window.destroy();
-            });
         }
     });
     save_window_state(window, db);

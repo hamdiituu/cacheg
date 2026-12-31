@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { ConnectionProfile, KeyMetadata, KeyPage, KeyScope, KeySearch, KeyView, ValueView, WorkspaceTab } from '../../../shared/domain/index.js';
+import type { ConnectionProfile, KeyMetadata, KeyPage, KeyScope, KeySearch, KeyWrite, KeyView, ValueView, WorkspaceTab } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
 import { useWorkspaceStore } from '../../stores/workspace.js';
 import { useConnectionStore } from '../../stores/connections.js';
@@ -7,6 +7,9 @@ import { Chevron, Icon } from '../Common/Icon.js';
 import { startListing } from './key-listing.js';
 import { compareEntries, displayName, keyBytes, keyRows, mergeEntries, toggleKeyGroup, type KeyEntry, type KeyGroupRow } from './key-names.js';
 import { KeysTable } from './KeysTable.js';
+import { canLeaveValues, registerValueDraft } from './value-drafts.js';
+import { ValueEditor } from './ValueEditor.js';
+import { decodeValueBytes } from './value-table.js';
 import { KeyValueDetails } from './KeyValueDetails.js';
 import { formatKeyTtl } from './key-ttl.js';
 import { formatByteSize, formatNumber } from '../../format-number.js';
@@ -20,6 +23,8 @@ export function KeysView({ tab, visible }: { tab: WorkspaceTab; visible: boolean
   const profile = useConnectionStore((state) => state.profiles.find((item) => item.id === connectionId));
   const live = useConnectionStore((state) => connectionId ? state.states[connectionId] : undefined);
   const [error, setError] = useState('');
+  const connectedAt = live?.status === 'connected' ? live.connectedAt : undefined;
+
   if (!profile) return <p className="keys-message">Connection profile unavailable.</p>;
 
   const changeConnection = async () => {
@@ -48,17 +53,17 @@ export function KeysView({ tab, visible }: { tab: WorkspaceTab; visible: boolean
           onClick={() => void changeConnection()}>{live?.status === 'connected' ? 'Disconnect' : 'Connect'}</button>
       </div>
     </header>
-    {live?.status === 'connected'
-      ? <KeyBrowser key={live.connectedAt} profile={profile} visible={visible} view={view} tab={tab} />
-      : live?.status === 'error' || error
-        ? <p className="error-banner" role="alert">{live?.status === 'error' ? live.error.message : error}</p>
-        : <p className="keys-message" role="status">{live?.status === 'connecting' ? 'Connecting…' : 'Connect to browse keys.'}</p>}
+    {live?.status !== 'connected' && (live?.status === 'error' || error
+      ? <p className="error-banner" role="alert">{live?.status === 'error' ? live.error.message : error}</p>
+      : <p className="keys-message" role="status">{live?.status === 'connecting' ? 'Connecting…' : 'Connect to browse keys.'}</p>)}
+    <KeyBrowser key={JSON.stringify([profile.serverType, profile.host, profile.port, profile.database, profile.clusterName])}
+      profile={profile} visible={visible} view={view} tab={tab} connectedAt={connectedAt} />
   </div>;
 }
 
 type Query = { revision: number; search: KeySearch };
 
-function KeyBrowser({ profile, visible, view, tab }: { profile: ConnectionProfile; visible: boolean; view: KeyView; tab: WorkspaceTab }) {
+function KeyBrowser({ profile, visible, view, tab, connectedAt }: { profile: ConnectionProfile; visible: boolean; view: KeyView; tab: WorkspaceTab; connectedAt?: number }) {
   const hazelcast = profile.serverType === 'hazelcast';
   const memcached = profile.serverType === 'memcached';
   const [pattern, setPattern] = useState('');
@@ -67,13 +72,20 @@ function KeyBrowser({ profile, visible, view, tab }: { profile: ConnectionProfil
   const [maps, setMaps] = useState<{ names: string[]; loading: boolean; error: string }>({ names: [], loading: hazelcast, error: '' });
   const [map, setMap] = useState('');
   const [mapRevision, refreshMaps] = useState(0);
-  const [query, setQuery] = useState<Query | null>(() => hazelcast ? null : {
+  const [query, setQuery] = useState<Query | null>(() => hazelcast || connectedAt === undefined ? null : {
     revision: 0,
     search: { scope: memcached ? { kind: 'memcached' } : { kind: 'redis', database: profile.database }, pattern: '', keyType: null },
   });
 
   useEffect(() => {
-    if (!hazelcast) return;
+    if (hazelcast || connectedAt === undefined) return;
+    setQuery((previous) => previous ?? {
+      revision: 0, search: { scope: memcached ? { kind: 'memcached' } : { kind: 'redis', database: profile.database }, pattern: '', keyType: null },
+    });
+  }, [hazelcast, memcached, connectedAt, profile.database]);
+
+  useEffect(() => {
+    if (!hazelcast || connectedAt === undefined) return;
     let current = true;
     void window.cacheg.keys.maps(profile.id).then((names) => {
       if (!current) return;
@@ -81,7 +93,8 @@ function KeyBrowser({ profile, visible, view, tab }: { profile: ConnectionProfil
       setMap((map) => names.includes(map) ? map : names[0] ?? '');
       setQuery((previous) => {
         const scope = previous?.search.scope;
-        const selected = scope?.kind === 'hazelcast' && names.includes(scope.map) ? scope.map : names[0];
+        if (scope?.kind === 'hazelcast' && names.includes(scope.map)) return previous;
+        const selected = names[0];
         return selected === undefined ? null : {
           revision: (previous?.revision ?? 0) + 1,
           search: { scope: { kind: 'hazelcast', map: selected }, pattern: '', keyType: null },
@@ -91,7 +104,7 @@ function KeyBrowser({ profile, visible, view, tab }: { profile: ConnectionProfil
       if (current) setMaps({ names: [], loading: false, error: errorMessage(error) });
     });
     return () => { current = false; };
-  }, [hazelcast, mapRevision, profile.id]);
+  }, [hazelcast, mapRevision, profile.id, connectedAt]);
 
   const search = (scope: KeyScope) => setQuery((previous) => ({
     revision: (previous?.revision ?? 0) + 1,
@@ -100,15 +113,20 @@ function KeyBrowser({ profile, visible, view, tab }: { profile: ConnectionProfil
 
   const controls = <form className="keys-controls" onSubmit={(event) => {
       event.preventDefault();
+      if (connectedAt === undefined) return;
       if (hazelcast && !map) return;
-      search(hazelcast ? { kind: 'hazelcast', map } : memcached ? { kind: 'memcached' } : { kind: 'redis', database: Number(database) });
+      void canLeaveValues([profile.id]).then((allowed) => {
+        if (allowed) search(hazelcast ? { kind: 'hazelcast', map } : memcached ? { kind: 'memcached' } : { kind: 'redis', database: Number(database) });
+      });
     }}>
       {hazelcast ? <>
         <label className="form-field">Map
           <select className="form-input" aria-label="Map" value={map} disabled={maps.loading || !maps.names.length}
             onChange={(event) => {
-              setMap(event.target.value);
-              search({ kind: 'hazelcast', map: event.target.value });
+              const next = event.target.value;
+              void canLeaveValues([profile.id]).then((allowed) => {
+                if (allowed) { setMap(next); search({ kind: 'hazelcast', map: next }); }
+              });
             }}>
             {!maps.names.length && <option value="">{maps.loading ? 'Loading maps…' : 'No maps found'}</option>}
             {maps.names.map((name) => <option key={name} value={name}>{name}</option>)}
@@ -136,20 +154,21 @@ function KeyBrowser({ profile, visible, view, tab }: { profile: ConnectionProfil
         <button className="btn btn-primary" type="submit">Search</button>
       </>}
     </form>;
-  return <>
+  return <div className="keys-browser" hidden={connectedAt === undefined && !query}>
     {!memcached && controls}
     {maps.error && <p className="error-banner" role="alert">{maps.error}</p>}
-    {query && <KeyListing key={query.revision} id={profile.id} search={query.search} visible={visible} view={view}
+    {query && <KeyListing key={query.revision} profile={profile} connectedAt={connectedAt} search={query.search} visible={visible} view={view}
       detailView={tab.valueView ?? 'plain'}
       onDetailView={(valueView) => useWorkspaceStore.getState().updateTab(tab.id, { valueView })}
       searchControls={memcached ? controls : undefined} />}
-  </>;
+  </div>;
 }
 
-function KeyListing({ id, search, visible, view, detailView, onDetailView, searchControls }: {
-  id: string; search: KeySearch; visible: boolean; view: KeyView; searchControls?: ReactNode;
+function KeyListing({ profile, connectedAt, search, visible, view, detailView, onDetailView, searchControls }: {
+  profile: ConnectionProfile; connectedAt?: number; search: KeySearch; visible: boolean; view: KeyView; searchControls?: ReactNode;
   detailView: ValueView; onDetailView(view: ValueView): void;
 }) {
+  const { id } = profile;
   const active = useRef<ReturnType<typeof startListing> | null>(null);
   const foreground = useRef(0);
   const groupOnArrival = search.scope.kind === 'redis';
@@ -169,6 +188,14 @@ function KeyListing({ id, search, visible, view, detailView, onDetailView, searc
   const [manual, setManual] = useState('');
   const [manualFormat, setManualFormat] = useState('text');
   const [manualError, setManualError] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [createError, setCreateError] = useState('');
+  const [unknownCreate, setUnknownCreate] = useState(false);
+  const [listRefresh, reloadKeys] = useState(0);
+  const [refreshed, setRefreshed] = useState<{ entry: KeyEntry }>();
+  const listingChanges = useRef(new Set<string>());
+  useLayoutEffect(() => creating || saving ? registerValueDraft(id, saving, () => setCreating(false)) : undefined, [creating, id, saving]);
   const orderedEntries = result.prefixOrder ?? result.entries;
   const grouped = result.prefixOrder !== null;
   const rows = useMemo(() => view === 'list' ? keyRows(orderedEntries, grouped, expanded) : [],
@@ -176,6 +203,11 @@ function KeyListing({ id, search, visible, view, detailView, onDetailView, searc
   const flushPage = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    if (connectedAt === undefined) return;
+    setStopped(false);
+    setError('');
+    listingChanges.current.clear();
+    setResult({ entries: [], prefixOrder: groupOnArrival ? [] : null });
     let pending: KeyEntry[] = [];
     let page: Omit<KeyPage, 'keys'> | undefined;
     let timer: number | undefined;
@@ -188,9 +220,10 @@ function KeyListing({ id, search, visible, view, detailView, onDetailView, searc
       pending = [];
       page = undefined;
       setResult((previous) => {
-        const all = entries.length ? previous.entries.concat(entries) : previous.entries;
+        const added = entries.filter((entry) => !listingChanges.current.has(entry.binary));
+        const all = added.length ? previous.entries.concat(added) : previous.entries;
         let prefixOrder = previous.prefixOrder;
-        if (prefixOrder && entries.length) prefixOrder = mergeEntries(prefixOrder, entries.slice(), true);
+        if (prefixOrder && added.length) prefixOrder = mergeEntries(prefixOrder, added, true);
         else if (prefixOrder === null && groupOnPause && settled) prefixOrder = all.slice().sort(compareEntries);
         return { entries: all, prefixOrder, page: currentPage ?? previous.page };
       });
@@ -215,7 +248,7 @@ function KeyListing({ id, search, visible, view, detailView, onDetailView, searc
       flushPage.current = null;
       active.current = null;
     };
-  }, [groupOnArrival, groupOnPause, id, search]);
+  }, [groupOnArrival, groupOnPause, id, search, connectedAt, listRefresh]);
 
   const page = result.page;
   const canStop = loading || (search.scope.kind === 'memcached' && page?.hasMore && !stopped && !error);
@@ -226,6 +259,53 @@ function KeyListing({ id, search, visible, view, detailView, onDetailView, searc
         : error ? count
           : page?.hasMore ? `${count}, more available`
             : result.entries.length ? `${count} · All keys loaded.` : 'No keys found · All keys loaded.';
+  function open(entry: KeyEntry) {
+    if (entry.binary === selected?.binary && !creating) return;
+    void canLeaveValues([id]).then((allowed) => {
+      if (!allowed) return;
+      setCreating(false);
+      setSelected(entry);
+    });
+  }
+
+  function acceptMetadata(entry: KeyEntry, metadata: KeyMetadata | null) {
+    if (!metadata) listingChanges.current.add(entry.binary);
+    setResult((previous) => {
+      const replace = (items: KeyEntry[]) => metadata
+        ? items.map((item) => item.binary === entry.binary && search.scope.kind === 'memcached'
+          ? { ...item, snapshot: metadata } : item)
+        : items.filter((item) => item.binary !== entry.binary);
+      return { ...previous, entries: replace(previous.entries), prefixOrder: previous.prefixOrder && replace(previous.prefixOrder) };
+    });
+    setRefreshed({ entry });
+  }
+
+  async function create(input: KeyWrite) {
+    if (saving || connectedAt === undefined || profile.readOnly) return;
+    setSaving(true);
+    setCreateError('');
+    setUnknownCreate(false);
+    try {
+      const result = await window.cacheg.keys.write(id, crypto.randomUUID(), input);
+      const binary = atob(result.name);
+      listingChanges.current.add(binary);
+      const entry: KeyEntry = search.scope.kind === 'hazelcast'
+        ? { binary, label: decodeValueBytes(input.name ?? '').text, keyType: 'String' }
+        : { binary };
+      setResult((previous) => {
+        if (previous.entries.some((item) => item.binary === binary)) return previous;
+        return { ...previous, entries: previous.entries.concat(entry),
+          prefixOrder: previous.prefixOrder && mergeEntries(previous.prefixOrder, [entry], true) };
+      });
+      setCreating(false);
+      setSelected(entry);
+      setRefreshed({ entry });
+    } catch (cause) {
+      setCreateError(errorMessage(cause));
+      setUnknownCreate(!!cause && typeof cause === 'object' && 'category' in cause && cause.category === 'UnknownWriteOutcome');
+    } finally { setSaving(false); }
+  }
+
   return <div className="keys-listing">
     {searchControls && <div className="keys-memcached-controls">
       {searchControls}
@@ -238,7 +318,7 @@ function KeyListing({ id, search, visible, view, detailView, onDetailView, searc
             return;
           }
           setManualError('');
-          setSelected({ binary });
+          open({ binary });
         } catch {
           setManualError('Enter a valid Base64 key name.');
         }
@@ -263,9 +343,18 @@ function KeyListing({ id, search, visible, view, detailView, onDetailView, searc
         {searchControls && <p className="keys-snapshot">Memcached lists a snapshot that may be incomplete on a busy server.</p>}
       </div>
       <button className="btn" type="button"
-        disabled={!page?.hasMore || stopped || !!error || loading}
+        disabled={connectedAt === undefined || !page?.hasMore || stopped || !!error || loading}
         onClick={() => void active.current?.next()}>Load more</button>
-      <button className="btn" type="button" disabled={!canStop} onClick={() => {
+      {!profile.readOnly && connectedAt !== undefined && !creating && <button className="btn" type="button" onClick={() => {
+        void canLeaveValues([id]).then((allowed) => {
+          if (!allowed) return;
+          setSelected(null);
+          setCreateError('');
+          setUnknownCreate(false);
+          setCreating(true);
+        });
+      }}>New key</button>}
+      <button className="btn" type="button" disabled={connectedAt === undefined || !canStop} onClick={() => {
         active.current?.stop();
         flushPage.current?.();
         setStopped(true);
@@ -274,13 +363,21 @@ function KeyListing({ id, search, visible, view, detailView, onDetailView, searc
     </div>
     {error && <p className="error-banner" role="alert">{error}</p>}
     {manualError && <p className="error-banner" role="alert">{manualError}</p>}
+    {creating && <div className="keys-create">
+      <ValueEditor scope={search.scope} mode="create" kind={search.scope.kind === 'memcached' ? 'item' : 'string'}
+        busy={saving} disabled={connectedAt === undefined || profile.readOnly} onSave={(input) => void create(input)}
+        onCancel={() => void canLeaveValues([id]).then((allowed) => { if (allowed) setCreating(false); })} />
+      {createError && <p className="error-banner" role="alert">{createError}</p>}
+      {unknownCreate && <button type="button" className="btn" disabled={connectedAt === undefined}
+        onClick={() => reloadKeys((previous) => previous + 1)}>Reload keys</button>}
+    </div>}
     <div className="keys-results" ref={results}>
-      {view === 'list' && <KeyRows id={id} scope={search.scope} rows={rows} visible={visible} selected={selected?.binary}
+      {view === 'list' && <KeyRows id={id} scope={search.scope} rows={rows} visible={visible && connectedAt !== undefined} selected={selected?.binary}
         anchorEntries={groupOnPause && grouped ? orderedEntries : undefined}
-        expanded={expanded} onOpen={setSelected} onToggle={(row) => setExpanded((previous) => toggleKeyGroup(previous, row))} />}
+        expanded={expanded} onOpen={open} refreshed={refreshed} onToggle={(row) => setExpanded((previous) => toggleKeyGroup(previous, row))} />}
       <KeysTable id={id} scope={search.scope} entries={result.entries}
-        binaryNameOrder={groupOnArrival ? result.prefixOrder ?? undefined : undefined} active={view === 'table'} visible={visible}
-        selected={selected?.binary} onOpen={setSelected} foreground={foreground}
+        binaryNameOrder={groupOnArrival ? result.prefixOrder ?? undefined : undefined} active={view === 'table'} visible={visible && connectedAt !== undefined}
+        selected={selected?.binary} onOpen={open} foreground={foreground} refreshed={refreshed}
         hasMore={!!page?.hasMore && !loading && !stopped && !error} onLoadMore={() => void active.current?.next()} />
       {selected && <>
         <div role="separator" tabIndex={0} className="keys-details-resize" aria-label="Resize key details"
@@ -305,14 +402,16 @@ function KeyListing({ id, search, visible, view, detailView, onDetailView, searc
           }} />
         <div className="keys-details-pane" style={{ height: `${detailSize}%` }}>
           <KeyValueDetails key={selected.binary} id={id} scope={search.scope} entry={selected} foreground={foreground}
-            view={detailView} onView={onDetailView} onClose={() => setSelected(null)} />
+            view={detailView} onView={onDetailView} onClose={() => setSelected(null)}
+            connection={profile.name} readOnly={profile.readOnly} connectedAt={connectedAt}
+            onWritten={(entry) => setRefreshed({ entry })} onMetadata={acceptMetadata} />
         </div>
       </>}
     </div>
   </div>;
 }
 
-function useVisibleMetadata(id: string, scope: KeyScope, names: string) {
+function useVisibleMetadata(id: string, scope: KeyScope, names: string, refreshed?: { entry: KeyEntry }) {
   const [result, setResult] = useState<{ names: string; rows?: Map<string, KeyMetadata>; error?: string }>();
   useEffect(() => {
     if (!names || scope.kind !== 'redis') return;
@@ -333,11 +432,11 @@ function useVisibleMetadata(id: string, scope: KeyScope, names: string) {
     }
     const delay = window.setTimeout(() => void read(), 90);
     return () => { current = false; window.clearTimeout(delay); };
-  }, [id, names, scope]);
+  }, [id, names, scope, refreshed]);
   return result?.names === names ? result : undefined;
 }
 
-function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, onOpen, onToggle }: {
+function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, onOpen, onToggle, refreshed }: {
   id: string;
   scope: KeyScope;
   rows: ReturnType<typeof keyRows>;
@@ -347,6 +446,7 @@ function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, 
   expanded: Set<string>;
   onOpen(entry: KeyEntry): void;
   onToggle(row: KeyGroupRow): void;
+  refreshed?: { entry: KeyEntry };
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ top: 0, height: 0 });
@@ -384,7 +484,7 @@ function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, 
   const end = Math.min(rows.length, last + overscan);
   const names = scope.kind === 'redis' && visible && box.height > 0
     ? JSON.stringify(rows.slice(first, last).flatMap((row) => 'entry' in row ? [btoa(row.entry.binary)] : [])) : '';
-  const metadata = useVisibleMetadata(id, scope, names === '[]' ? '' : names);
+  const metadata = useVisibleMetadata(id, scope, names === '[]' ? '' : names, refreshed);
 
   function move(index: number) {
     if (index < 0 || index >= rows.length) return;

@@ -12,7 +12,9 @@ export interface KeySearch {
   keyType: string | null;
 }
 
-export type KeyTtl = { state: 'unavailable' | 'persistent' } | { state: 'expiresAt'; millis: number };
+export type KeyTtl = { state: 'unavailable' | 'persistent' }
+  | { state: 'expiresAt' | 'estimatedAt'; millis: number }
+  | { state: 'distantExpiry'; millis: string };
 
 export interface KeyMetadata {
   kind: string;
@@ -78,4 +80,23 @@ export interface ValuePage {
   hasMore: boolean;
   capped: boolean;
   omitted: number;
+  writable: boolean;
+  writeBlocked?: string;
 }
+
+
+export type ValueFormat = 'text' | 'json' | 'hex';
+export type EncodedValue = { format: ValueFormat; text: string };
+export type EditableKind = 'string' | 'hash' | 'list' | 'set' | 'zset' | 'item' | 'boolean'
+  | 'byte' | 'short' | 'integer' | 'long' | 'float' | 'double' | 'json' | 'biginteger' | 'bigdecimal';
+export type KeyWrite = {
+  action: 'create' | 'save' | 'addItem' | 'saveItem' | 'deleteItem' | 'delete' | 'ttl';
+  kind: EditableKind;
+  value?: EncodedValue;
+  member?: EncodedValue;
+  target?: string;
+  score?: string;
+  ttl?: string;
+  scope?: KeyScope;
+  name?: string;
+};

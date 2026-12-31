@@ -188,6 +188,7 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
     setNotice(undefined);
     setBusy(kind);
     try { await operation(); } catch (caught) {
+      if (caught && typeof caught === 'object' && 'category' in caught && caught.category === 'Cancelled') return;
       const ms = caught && typeof caught === 'object' && 'durationMs' in caught ? caught.durationMs : undefined;
       setNotice({ error: true, text: errorMessage(caught) + (typeof ms === 'number' ? ` (${formatNumber(ms)} ms)` : '') });
     } finally { setBusy(null); }

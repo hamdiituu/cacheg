@@ -2,6 +2,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Ipc, Payload};
+use crate::audit::AuditContext;
 use crate::error::{AppError, Result};
 use crate::keys::{Scope, Search};
 
@@ -37,6 +38,19 @@ impl Ipc {
             "value-stop" => {
                 connections.supervisor.stop_value(id, request_id).await;
                 Ok(Value::Null)
+            }
+            "write" => {
+                let input: crate::keys::values::write::Input = payload.parse()?;
+                let (action, summary) = input.action.audit();
+                let context = AuditContext {
+                    connection_id: Some(id.into()),
+                    ..AuditContext::new("connection", action, "write", summary)
+                };
+                self.audit
+                    .run_async(context, async {
+                        connections.write_key(id, request_id, input).await.map(|written| json!(written))
+                    })
+                    .await
             }
             "maps" => connections.key_maps(id).await.map(|maps| json!(maps)),
             "inspect" => {

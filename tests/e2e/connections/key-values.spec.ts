@@ -46,7 +46,7 @@ test('opens exact JSON and binary from both key views and remembers the value ta
   const keyTable = keys.getByRole('table', { name: 'Key table' });
   await keyTable.getByRole('button', { name: 'array', exact: true }).click();
   await expect(valueView.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(valueTable.getByRole('columnheader', { name: /"new"/ })).toBeVisible();
+  await expect(valueTable.getByRole('columnheader', { name: /new/ })).toBeVisible();
 
   await keyTable.getByRole('button', { name: 'binary', exact: true }).click();
   await expect(details.getByLabel('HEX value')).toHaveText('00000000 00 c3 28 ff');

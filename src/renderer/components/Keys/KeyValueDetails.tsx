@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   VALUE_COLLECTION_BYTES, VALUE_MAX_BYTES, VALUE_MAX_ROWS, VALUE_PREVIEW, VALUE_ROW_BYTES, VALUE_VIEWS,
-  type KeyScope, type SingleValue, type ValuePage, type ValueView,
+  type EncodedValue, type KeyMetadata, type KeyScope, type KeyWrite, type SingleValue, type ValueCell, type ValuePage, type ValueView,
 } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
 import { formatByteSize, formatNumber } from '../../format-number.js';
@@ -9,6 +9,9 @@ import { displayName, type KeyEntry } from './key-names.js';
 import { formatKeyTtl } from './key-ttl.js';
 import { ValueTable } from './ValueTable.js';
 import { parseValueJson, valueJsonText, type JsonNode } from './value-json.js';
+import { canLeaveValues, registerValueDraft } from './value-drafts.js';
+import { editableKind, initialValue } from './value-edit.js';
+import { ConfirmKeyWrite, ValueEditor, type EditMode } from './ValueEditor.js';
 import { startValueRead } from './value-read.js';
 import {
   collectionTable, decodeValueBytes, hexValue, jsonColumnsLimit, jsonTable, singleText, type ValueRow,
@@ -23,40 +26,60 @@ interface ValueState {
   omitted: number;
 }
 
-export function KeyValueDetails({ id, scope, entry, foreground, view, onView, onClose }: {
-  id: string; scope: KeyScope; entry: KeyEntry; foreground: RefObject<number>;
+export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, entry, foreground, view, onView, onClose, onWritten, onMetadata }: {
+  id: string; connection: string; readOnly: boolean; connectedAt?: number; scope: KeyScope; entry: KeyEntry; foreground: RefObject<number>;
   view: ValueView; onView(view: ValueView): void; onClose(): void;
+  onWritten(entry: KeyEntry): void; onMetadata(entry: KeyEntry, metadata: KeyMetadata | null): void;
 }) {
   const [state, setState] = useState<ValueState>({ rows: [], omitted: 0 });
   const [loading, setLoading] = useState(true);
   const [stopped, setStopped] = useState(false);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<ValueRow>();
+  const [draft, setDraft] = useState<{ mode: EditMode; kind: NonNullable<ReturnType<typeof editableKind>>; target?: ValueCell[]; single?: EncodedValue }>();
+  const [writeError, setWriteError] = useState<{ message: string; category?: string }>();
+  const [review, setReview] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [chosenFormat, chooseFormat] = useState<Format>();
+  const [deleteTarget, setDeleteTarget] = useState<{ title: string; label: string; row?: string }>();
+  const refreshRow = useRef(false);
+  useLayoutEffect(() => draft || saving ? registerValueDraft(id, saving, () => setDraft(undefined)) : undefined, [draft, id, saving]);
   const [request, setRequest] = useState<{ revision: number; full: boolean; expectedType?: string }>({ revision: 0, full: false });
   const read = useRef<ReturnType<typeof startValueRead>>(null);
   const bytes = btoa(entry.binary);
+  const acceptMetadata = useEffectEvent(onMetadata);
+  const currentEntry = useEffectEvent(() => entry);
   useEffect(() => {
+    if (connectedAt === undefined) return;
     foreground.current++;
     let priority = true;
     const release = () => { if (priority) { foreground.current--; priority = false; } };
+    let first = true;
     const session = startValueRead(id, { scope, name: bytes, full: request.full, expectedType: request.expectedType },
-      (page) => setState((state) => ({
+      (page) => {
+        const key = currentEntry();
+        if ((refreshRow.current && (page.metadata || page.status === 'missing'))
+          || (first && scope.kind === 'memcached' && !key.snapshot && page.metadata)) acceptMetadata(key, page.metadata);
+        if (!page.hasMore) refreshRow.current = false;
+        const opening = first;
+        first = false;
+        setState((state) => ({
         page,
         metadata: page.status === 'missing' ? undefined
           : page.metadata ? { ...page.metadata, size: page.metadata.size ?? (page.metadata.kind === state.metadata?.kind ? state.metadata?.size ?? null : null) } : state.metadata,
-        rows: page.status === 'ready' ? state.rows.concat(page.rows) : [],
-        omitted: state.omitted + page.omitted,
-      })),
+        rows: page.status === 'ready' ? (opening ? page.rows : state.rows.concat(page.rows)) : [],
+        omitted: (opening ? 0 : state.omitted) + page.omitted,
+      })); },
       (error) => setError(errorMessage(error)),
       (loading) => { setLoading(loading); if (!loading) release(); });
-    read.current = { next: session.next, stop: () => { session.stop(); release(); } };
+    read.current = { token: session.token, next: session.next, stop: () => { session.stop(); release(); } };
     void session.next();
     return () => {
       session.stop();
       release();
       read.current = null;
     };
-  }, [id, scope, bytes, foreground, request]);
+  }, [id, scope, bytes, foreground, request, connectedAt]);
 
   const { page } = state;
   const snapshot = !page && entry.snapshot;
@@ -65,51 +88,150 @@ export function KeyValueDetails({ id, scope, entry, foreground, view, onView, on
   const single = page?.status === 'ready' ? page.single : null;
   const text = useMemo(() => single ? singleText(single) : undefined, [single]);
   const json = useMemo(() => text === undefined || single?.truncated ? undefined : parseValueJson(text), [text, single?.truncated]);
+  const format = chosenFormat ?? (json ? 'json' : text !== undefined ? 'text' : 'hex');
   const collection = useMemo(() => kind ? collectionTable(kind, state.rows) : undefined, [kind, state.rows]);
   const table = useMemo(() => collection ?? (text !== undefined && json ? jsonTable(text, json) : undefined), [collection, text, json]);
   const largeName = entry.binary.length > 4096;
   const canLoad = (page?.status === 'large' || single?.truncated)
     && metadata?.size != null && metadata.size <= VALUE_MAX_BYTES && !request.full;
 
-  function reload(full = false) {
+  function reload(full = false, preserveDraft = false) {
+    if (!preserveDraft) {
+      setDraft(undefined);
+      setReview(false);
+      setWriteError(undefined);
+    }
+    if (connectedAt === undefined) return;
     read.current?.stop();
     setState({ rows: [], omitted: 0 });
     setLoading(true);
     setStopped(false);
     setError('');
     setSelected(undefined);
+    chooseFormat(undefined);
     setRequest((request) => ({ revision: request.revision + 1, full, expectedType: kind ?? request.expectedType }));
   }
 
+  const editable = editableKind(scope, kind);
+  const canWrite = !readOnly && connectedAt !== undefined && !!page?.writable && !loading && !stopped && !!editable;
+  const selectedCells = selected && collection ? state.rows[Number(selected.id)] : undefined;
+  const target = draft?.target?.[0];
+  const targetIndex = target && state.rows.findIndex((row) => row[0]?.kind === target.kind && row[0]?.value === target.value);
+  const targetMissing = !!target && (targetIndex === undefined || targetIndex < 0);
+  const name = displayName(entry, 0, largeName);
+  const ttl = metadata?.ttl;
+  const when = ttl && 'millis' in ttl && typeof ttl.millis === 'number' ? new Date(ttl.millis) : undefined;
+  const deadline = when && Number.isFinite(when.valueOf()) ? when.toISOString().replace('T', ' ').replace('Z', ' UTC') : undefined;
+  const lockedReason = page?.hasMore ? 'Load all items to enable editing.'
+    : page?.capped || state.omitted ? 'The read limit prevents editing this collection.'
+    : stopped ? 'Reload the value to enable editing.'
+    : page?.status === 'ready' && !page.writable && !single?.truncated ? (page.writeBlocked ?? 'The server did not provide a write guard for this value.')
+    : undefined;
+
+  const discard = async (next: () => void) => { if (await canLeaveValues([id])) next(); };
+  function begin(mode: EditMode, cells?: ValueCell[]) {
+    setWriteError(undefined);
+    setReview(false);
+    const initial = single && (scope.kind === 'hazelcast' && text !== undefined
+      ? { format: 'text' as const, text } : initialValue({ kind: 'bytes', value: single.bytes }));
+    if (editable) setDraft({ mode, kind: editable, target: cells, single: initial || undefined });
+  }
+
+  async function write(input: KeyWrite) {
+    const token = read.current?.token;
+    if (!token || !canWrite || saving) return;
+    setSaving(true);
+    setWriteError(undefined);
+    try {
+      await window.cacheg.keys.write(id, token, input);
+      setDraft(undefined);
+      setReview(false);
+      onWritten(entry);
+      refreshRow.current = true;
+      reload(request.full);
+    } catch (cause) {
+      const category = cause && typeof cause === 'object' && 'category' in cause ? String(cause.category) : undefined;
+      setWriteError({ message: errorMessage(cause), category });
+      setReview(false);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return <section className="keys-details" aria-label="Key details">
-    <div className="keys-value-header">
-      <dl>
-        <dt>Name</dt><dd><code>{displayName(entry, 0, largeName)}</code></dd>
-        {entry.keyType && <><dt>Key type</dt><dd>{entry.keyType}</dd></>}
-        {metadata?.exists && <>
-          <dt>Type</dt><dd>{metadata.kind}</dd>
-          <dt>TTL</dt><dd>{formatKeyTtl(metadata.ttl)}</dd>
-          <dt>Size</dt><dd>{metadata.size === null ? '—' : `${formatByteSize(metadata.size, true)} · ${metadata.sizeKind}`}</dd>
-        </>}
-        {single?.typeId !== undefined && !kind?.startsWith('Raw bytes') &&
-          <><dt>Serialization type ID</dt><dd>{single.typeId}</dd></>}
-        {page?.single?.flags !== undefined && <><dt>Client flags</dt><dd>{page.single.flags}</dd></>}
-      </dl>
-      <div className="keys-value-actions">
-        <button className="btn" type="button" onClick={() => reload()}>Reload value</button>
-        <button className="btn" type="button" onClick={onClose}>Close details</button>
+    <header className="keys-value-header">
+      <div className="keys-value-heading">
+        <code title={name}>{name}</code>
+        <div className="keys-value-actions">
+          {canWrite && !writeError && !draft && <>
+            {!collection && <button className="btn" type="button" onClick={() => begin('save')}>Edit value</button>}
+            {collection && <button className="btn" type="button" onClick={() => begin('addItem')}>Add item</button>}
+            <button className="btn" type="button" onClick={() => begin('ttl')}>Edit TTL</button>
+            <button className="btn" type="button" onClick={() => setDeleteTarget({ title: 'Delete key', label: '' })}>Delete key</button>
+          </>}
+          <button className="btn" type="button" disabled={saving || connectedAt === undefined}
+            onClick={() => void discard(() => reload())}>Reload value</button>
+          <button className="btn" type="button" disabled={saving} onClick={() => void discard(onClose)}>Close details</button>
+        </div>
       </div>
-    </div>
-    <details open={largeName || undefined}>
-      <summary>Exact bytes (Base64)</summary>
-      <textarea className="form-input" aria-label="Exact bytes (Base64)" readOnly value={bytes} rows={largeName ? 3 : 1} />
-    </details>
-    <details className="keys-value-limits">
-      <summary>Read limits</summary>
-      <p>Automatic value reads are limited to {previewLabel}. Full reads are limited to {maxLabel}.</p>
-      {scope.kind === 'redis' && <p>Collections keep up to {formatNumber(VALUE_MAX_ROWS)} rows or
-        {' '}{formatByteSize(VALUE_COLLECTION_BYTES)} of data. Each row can show up to {formatByteSize(VALUE_ROW_BYTES)}.</p>}
-    </details>
+      <div className="keys-value-heading keys-value-meta">
+        <div className="keys-value-actions">
+          {entry.keyType && <span title="Key type">{entry.keyType}</span>}
+          {metadata?.exists && <>
+            <span title="Value type">{metadata.kind}</span>
+            <span>{ttl && formatKeyTtl(ttl)}{deadline && <> · {ttl?.state === 'estimatedAt' && 'about '}<time dateTime={when?.toISOString()}>{deadline}</time></>}</span>
+            <span>{metadata.size === null ? '—' : `${formatByteSize(metadata.size, true)} · ${metadata.sizeKind}`}</span>
+          </>}
+          {single?.typeId !== undefined && !kind?.startsWith('Raw bytes') && <span>Type ID {single.typeId}</span>}
+          {page?.single?.flags !== undefined && <span>Client flags <span>{page.single.flags}</span></span>}
+        </div>
+        <div className="keys-value-actions">
+          {table && <div role="group" aria-label="Value view" className="keys-view-switch">
+            {VALUE_VIEWS.map((option) => <button key={option} className="btn" type="button" aria-pressed={view === option}
+              onClick={() => onView(option)}>{option === 'plain' ? 'Plain' : 'Table'}</button>)}
+          </div>}
+          {(!table || view === 'plain') && single && <FormatSwitch format={format} choose={chooseFormat} text={text} json={json} />}
+          <details className="keys-value-disclosure">
+            <summary>Exact bytes (Base64)</summary>
+            <div><textarea className="form-input" aria-label="Exact bytes (Base64)" readOnly value={bytes} rows={3} /></div>
+          </details>
+          <details className="keys-value-disclosure keys-value-limits">
+            <summary>Read limits</summary>
+            <div><p>Automatic value reads are limited to {previewLabel}. Full reads are limited to {maxLabel}.</p>
+            {scope.kind === 'redis' && <p>Collections keep up to {formatNumber(VALUE_MAX_ROWS)} rows or
+              {' '}{formatByteSize(VALUE_COLLECTION_BYTES)} of data. Each row can show up to {formatByteSize(VALUE_ROW_BYTES)}.</p>}</div>
+          </details>
+        </div>
+      </div>
+    </header>
+    {draft && <ValueEditor scope={scope} mode={draft.mode} kind={draft.kind} cells={draft.target} single={draft.single}
+      busy={saving} disabled={!canWrite || editable !== draft.kind || targetMissing || !!writeError} overwrite={review}
+      onSave={(input) => void write({ ...input, target: targetIndex === undefined ? undefined : String(targetIndex) })}
+      onCancel={() => void discard(() => { setDraft(undefined); setReview(false); })} />}
+    {writeError && <div className="keys-value-actions">
+      <p className="error-banner" role="alert">{writeError.message}</p>
+      <button className="btn" type="button" disabled={connectedAt === undefined}
+        onClick={() => void discard(() => reload(request.full))}>Reload server value</button>
+      {draft && <button className="btn" type="button" disabled={connectedAt === undefined}
+        onClick={() => { setWriteError(undefined); setReview(true); reload(true, true); }}>Review server value and keep draft</button>}
+    </div>}
+    {review && !loading && error && <button className="btn" type="button" disabled={connectedAt === undefined}
+      onClick={() => reload(true, true)}>Retry snapshot review</button>}
+    {review && !loading && !error && <p role="status">{targetMissing
+      ? 'The selected item is no longer present.'
+      : 'The server snapshot is displayed below. Overwrite applies your draft to this snapshot if it still matches.'}</p>}
+    {review && !loading && target && targetIndex !== undefined && targetIndex >= 0 && collection?.rows[targetIndex] &&
+      <pre className="keys-review-item" aria-label="Current server item">{collection.rows[targetIndex].details()}</pre>}
+    {deleteTarget && editable && <ConfirmKeyWrite title={deleteTarget.title} confirm="Delete"
+      message={`Delete ${deleteTarget.label ? `${deleteTarget.label} in key` : 'key'} ${name} on ${connection}?`}
+      onCancel={() => setDeleteTarget(undefined)} onConfirm={() => {
+        setDeleteTarget(undefined);
+        void write({ action: deleteTarget.row === undefined ? 'delete' : 'deleteItem', kind: editable, target: deleteTarget.row });
+      }} />}
+    {!readOnly && page?.status === 'ready' && !editable && <p className="keys-write-note">This value type is read-only.</p>}
+    {!readOnly && scope.kind === 'memcached' && !draft && metadata?.ttl.state === 'estimatedAt'
+      && <p className="keys-write-note">The server only supplied a relative estimate for expiry. Saving requires an exact expiry.</p>}
+    {!readOnly && editable && lockedReason && <p className="keys-write-note" role="status">{lockedReason}</p>}
     {snapshot && <p className="keys-message">Metadata from the snapshot.</p>}
     {error && <p className="error-banner" role="alert">{error}</p>}
     {page?.single?.flags && page.single.flags !== '0' ? <p className="keys-message">Non-zero client flags may indicate compression or serialization. Hex shows the stored bytes.</p> : null}
@@ -141,16 +263,17 @@ export function KeyValueDetails({ id, scope, entry, foreground, view, onView, on
       {' '}{formatByteSize(VALUE_COLLECTION_BYTES)} per collection or server reply.</p>}
     {state.omitted > 0 && <p role="status">{formatNumber(state.omitted)} rows contain omitted data.
       The per-row display limit is {formatByteSize(VALUE_ROW_BYTES)}.</p>}
-    {table && <div role="group" aria-label="Value view" className="keys-view-switch">
-      {VALUE_VIEWS.map((option) => <button key={option} className="btn" type="button" aria-pressed={view === option}
-        onClick={() => onView(option)}>{option === 'plain' ? 'Plain' : 'Table'}</button>)}
-    </div>}
     {table && <ValueTable key={request.revision} active={view === 'table'} table={table} selected={selected?.id} onOpen={setSelected} />}
-    {(!table || view === 'plain') && single && <SingleViewer key={request.revision} value={single} text={text} json={json} />}
+    {(!table || view === 'plain') && single && <SingleViewer value={single} text={text} json={json} format={format} />}
     {collection && view === 'plain' && <PlainRows rows={collection.rows} selected={selected?.id} onOpen={setSelected} />}
     {selected && <section className="keys-value-item" aria-label="Selected item">
       <div className="keys-value-actions">
         <strong>Selected item</strong>
+        {canWrite && !writeError && selectedCells && !draft && <>
+          <button className="btn" type="button" onClick={() => begin('saveItem', selectedCells)}>Edit item</button>
+          <button className="btn" type="button" onClick={() => setDeleteTarget({ title: 'Delete item', row: selected.id,
+            label: `${kind === 'hash' ? 'field' : kind === 'list' ? 'list item at index' : 'member'} ${selected.columnValue('0') ?? ''}` })}>Delete item</button>
+        </>}
         <button className="btn btn-quiet" type="button" onClick={() => setSelected(undefined)}>Close item</button>
       </div>
       <pre tabIndex={0}>{selected.details()}</pre>
@@ -159,20 +282,20 @@ export function KeyValueDetails({ id, scope, entry, foreground, view, onView, on
 }
 
 type Format = 'text' | 'json' | 'hex';
-function SingleViewer({ value, text, json }: { value: SingleValue; text?: string; json?: JsonNode }) {
-  const [chosen, choose] = useState<Format>();
-  const format = chosen ?? (json ? 'json' : text !== undefined ? 'text' : 'hex');
+function FormatSwitch({ format, choose, text, json }: { format: Format; choose(format: Format): void; text?: string; json?: JsonNode }) {
+  return <div className="keys-view-switch" role="group" aria-label="Value format">
+    {text !== undefined && <button className="btn" type="button" aria-pressed={format === 'text'} onClick={() => choose('text')}>Text</button>}
+    {json && <button className="btn" type="button" aria-pressed={format === 'json'} onClick={() => choose('json')}>JSON</button>}
+    <button className="btn" type="button" aria-pressed={format === 'hex'} onClick={() => choose('hex')}>Hex</button>
+  </div>;
+}
+function SingleViewer({ value, text, json, format }: { value: SingleValue; text?: string; json?: JsonNode; format: Format }) {
   const content = useMemo(() => {
     if (format === 'hex') return hexValue(decodeValueBytes(value.bytes).bytes);
     if (format === 'json' && json && text !== undefined) return valueJsonText(text, json);
     return text;
   }, [format, value.bytes, text, json]);
   return <>
-    <div className="keys-view-switch" role="group" aria-label="Value format">
-      {text !== undefined && <button className="btn" type="button" aria-pressed={format === 'text'} onClick={() => choose('text')}>Text</button>}
-      {json && <button className="btn" type="button" aria-pressed={format === 'json'} onClick={() => choose('json')}>JSON</button>}
-      <button className="btn" type="button" aria-pressed={format === 'hex'} onClick={() => choose('hex')}>Hex</button>
-    </div>
     {content === undefined && <p role="status">Formatted JSON exceeds the display limit. Showing the original text.</p>}
     <pre className="keys-value-content" aria-label={`${format.toUpperCase()} value`} tabIndex={0}>{content ?? text}</pre>
   </>;

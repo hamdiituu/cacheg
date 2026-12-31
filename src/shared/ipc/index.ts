@@ -39,6 +39,9 @@ const keyScope = z.union([
   z.strictObject({ kind: z.literal('memcached') }),
   z.strictObject({ kind: z.literal('hazelcast'), map: z.string().min(1).max(4_194_298) }),
 ]);
+const writeValue = z.strictObject({
+  format: z.enum(['text', 'json', 'hex']), text: z.string().max(6_291_456),
+});
 const listingFields = { id, requestId: id };
 const groupFields = { name, collapsed: z.boolean(), sortOrder: z.number().int().min(0).max(1_000_000) };
 const folderFields = { name, connectionId: id.nullable(), parentId: id.nullable() };
@@ -111,6 +114,14 @@ export const ipcSchemas = {
   }),
   'cacheg:keys:value-next': z.strictObject(listingFields),
   'cacheg:keys:value-stop': z.strictObject(listingFields),
+  'cacheg:keys:write': z.strictObject({
+    ...listingFields, action: z.enum(['create', 'save', 'addItem', 'saveItem', 'deleteItem', 'delete', 'ttl']),
+    kind: z.enum(['string', 'hash', 'list', 'set', 'zset', 'item', 'boolean', 'byte', 'short', 'integer', 'long',
+      'float', 'double', 'json', 'biginteger', 'bigdecimal']),
+    value: writeValue.optional(), member: writeValue.optional(), target: z.string().max(5).optional(),
+    score: z.string().max(128).optional(), ttl: z.string().max(32).optional(),
+    scope: keyScope.optional(), name: z.string().max(22_369_624).optional(),
+  }),
   'cacheg:keys:maps': byId,
   'cacheg:keys:inspect': z.strictObject({
     id, scope: keyScope, names: z.array(z.string().max(22_369_624)).min(1).max(64), includeSize: z.boolean(),

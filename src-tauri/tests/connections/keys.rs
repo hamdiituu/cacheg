@@ -396,7 +396,7 @@ async fn memcached_refuses_dump_and_still_opens_an_exact_name() {
     let opened = inspect(&fixture, &id, memcached(), b"typed").await;
     assert_eq!(opened["kind"], "item");
     assert_eq!(opened["size"], 3);
-    assert_eq!(opened["ttl"]["state"], "expiresAt");
+    assert_eq!(opened["ttl"]["state"], "estimatedAt");
     assert_eq!(inspect(&fixture, &id, memcached(), b"absent").await["exists"], false);
 }
 

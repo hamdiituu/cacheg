@@ -25,6 +25,7 @@ const MAX_HEADER: usize = 1024;
 
 pub(super) enum Reply {
     Nil,
+    Error(ServerCode),
     Int(i64),
     Bytes(Vec<u8>),
     Array(Vec<Reply>),
@@ -66,6 +67,9 @@ pub(super) enum ServerCode {
     WrongType,
     Permission,
     NoAuth,
+    Full,
+    TooLarge,
+    UnknownCommand,
     Other,
 }
 
@@ -277,12 +281,23 @@ impl<R: BufRead> Parser<'_, R> {
         let (kind, body) = header.strip_suffix(b"\r\n").and_then(|line| line.split_first()).ok_or(Failure::Invalid)?;
         match kind {
             b'+' => Ok(Reply::Bytes(body.to_vec())),
-            b'-' => Err(Failure::Server(match body.split(|&byte| byte == b' ').next() {
-                Some(b"NOPERM") => ServerCode::Permission,
-                Some(b"WRONGTYPE") => ServerCode::WrongType,
-                Some(b"NOAUTH") => ServerCode::NoAuth,
-                _ => ServerCode::Other,
-            })),
+            b'-' => {
+                let code = match body.split(|&byte| byte == b' ').next() {
+                    Some(b"NOPERM") => ServerCode::Permission,
+                    _ if body.starts_with(b"ERR ACL failure")
+                        || body.starts_with(b"ERR user does not have permissions") =>
+                    {
+                        ServerCode::Permission
+                    }
+                    Some(b"WRONGTYPE") => ServerCode::WrongType,
+                    Some(b"NOAUTH") => ServerCode::NoAuth,
+                    Some(b"OOM") => ServerCode::Full,
+                    _ if body.starts_with(b"ERR unknown command") => ServerCode::UnknownCommand,
+                    _ if body.starts_with(b"ERR string exceeds maximum") => ServerCode::TooLarge,
+                    _ => ServerCode::Other,
+                };
+                if depth == 0 { Err(Failure::Server(code)) } else { Ok(Reply::Error(code)) }
+            }
             b':' => Ok(Reply::Int(parse_number(body)?)),
             b'$' | b'*' if body == b"-1" => Ok(Reply::Nil),
             b'$' => self.bulk(parse_number(body)?),

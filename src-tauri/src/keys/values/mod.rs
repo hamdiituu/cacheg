@@ -1,6 +1,8 @@
 //! Read-only value sessions. The supervisor drops the session on replacement or disconnect.
+mod hazelcast_write;
 mod redis;
 mod resp;
+pub(crate) mod write;
 
 use std::future::Future;
 
@@ -27,6 +29,7 @@ pub(crate) struct Input {
     expected_type: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Selection {
     scope: Scope,
     key: Vec<u8>,
@@ -66,6 +69,9 @@ pub(crate) struct Page {
     pub(crate) has_more: bool,
     capped: bool,
     omitted: usize,
+    writable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    write_blocked: Option<&'static str>,
 }
 
 impl Page {
@@ -79,6 +85,8 @@ impl Page {
             has_more: false,
             capped: false,
             omitted: 0,
+            writable: false,
+            write_blocked: None,
         }
     }
 
@@ -131,7 +139,7 @@ impl Single {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 enum Cell {
     Bytes(String),
@@ -144,8 +152,8 @@ pub(crate) type Handle = PagedRead<Page>;
 
 pub(crate) enum Reader {
     Redis(Box<redis::Reader>),
-    Memcached { address: String, selection: Selection },
-    Hazelcast { address: String, cluster: String, selection: Selection },
+    Memcached { address: String, selection: Selection, snapshot: write::Snapshot, editable: bool },
+    Hazelcast { address: String, cluster: String, selection: Selection, snapshot: write::Snapshot, editable: bool },
 }
 
 impl Reader {
@@ -153,29 +161,33 @@ impl Reader {
         mut fields: ConnectionFields,
         address: String,
         selection: Selection,
+        snapshot: write::Snapshot,
         password: impl Future<Output = Result<Option<String>>>,
     ) -> Result<Self> {
+        let editable = !fields.read_only;
         Ok(match &selection.scope {
             Scope::Redis { database } => {
                 fields.database = *database;
-                Self::Redis(Box::new(redis::Reader::new(fields, selection, password.await?)))
+                Self::Redis(Box::new(redis::Reader::new(fields, selection, password.await?, snapshot)))
             }
-            Scope::Memcached => Self::Memcached { address, selection },
-            Scope::Hazelcast { .. } => Self::Hazelcast { address, cluster: fields.cluster_name, selection },
+            Scope::Memcached => Self::Memcached { address, selection, snapshot, editable },
+            Scope::Hazelcast { .. } => {
+                Self::Hazelcast { address, cluster: fields.cluster_name, selection, snapshot, editable }
+            }
         })
     }
 
     pub(crate) async fn page(&mut self) -> Result<Page> {
         match self {
             Self::Redis(reader) => reader.page().await,
-            Self::Memcached { address, selection } => {
+            Self::Memcached { address, selection, snapshot, editable } => {
                 let limit = if selection.full { SINGLE_LIMIT } else { PREVIEW };
-                let item = memcached::read_value(address, &selection.key, limit).await?;
+                let item = memcached::read_value(address, &selection.key, limit, true).await?;
                 let Some(item) = item else { return Ok(Page::missing()) };
-                let mut page = Page::ready(item.metadata).check_type(selection.expected_type.as_deref());
+                let mut page = Page::ready(item.metadata.clone()).check_type(selection.expected_type.as_deref());
                 if page.can_read() {
-                    if let Some(bytes) = item.bytes {
-                        let mut single = Single::new(&bytes);
+                    if let Some(bytes) = &item.bytes {
+                        let mut single = Single::new(bytes);
                         single.flags = Some(item.flags.to_string());
                         page.single = Some(single);
                     } else {
@@ -186,14 +198,28 @@ impl Reader {
                         page.single = Some(single);
                     }
                 }
+                if *editable && page.can_read() && item.bytes.is_some() && item.cas.is_some() {
+                    page.writable = true;
+                    write::save_guard(snapshot, write::Guard::Memcached { key: selection.key.clone(), item });
+                } else if *editable && page.can_read() && item.cas.is_none() {
+                    page.write_blocked = Some("This Memcached server did not supply a CAS token.");
+                }
                 Ok(page)
             }
-            Self::Hazelcast { address, cluster, selection } => hazelcast_value(address, cluster, selection).await,
+            Self::Hazelcast { address, cluster, selection, snapshot, editable } => {
+                hazelcast_value(address, cluster, selection, snapshot, *editable).await
+            }
         }
     }
 }
 
-async fn hazelcast_value(address: &str, cluster: &str, selection: &Selection) -> Result<Page> {
+async fn hazelcast_value(
+    address: &str,
+    cluster: &str,
+    selection: &Selection,
+    snapshot: &write::Snapshot,
+    editable: bool,
+) -> Result<Page> {
     let Scope::Hazelcast { map } = &selection.scope else { return Err(invalid()) };
     let key = hazelcast::Data::from_bytes(selection.key.clone())
         .map_err(|_| AppError::validation("Invalid Hazelcast key bytes."))?;
@@ -203,16 +229,20 @@ async fn hazelcast_value(address: &str, cluster: &str, selection: &Selection) ->
     let entry = client.entry_view_with_limit(map, &key, limit).await.map_err(hazelcast_error)?;
     let Some(entry) = entry else { return Ok(Page::missing()) };
     let metadata = KeyMetadata {
-        kind: entry.kind,
-        ttl: entry.remaining_ttl.map_or(Ttl::Persistent, |ttl| Ttl::milliseconds(ttl.as_millis() as i64)),
+        kind: entry.kind.clone(),
+        ttl: entry.expiry.map_or(Ttl::Persistent, Ttl::at),
         size: Some(entry.size as u64),
         size_kind: "serialized value",
         exists: true,
     };
     let mut page = Page::ready(metadata).check_type(selection.expected_type.as_deref());
     if page.can_read() {
-        if let Some(value) = entry.value {
-            page.single = Some(decode_hazelcast(&value));
+        if let Some(value) = &entry.value {
+            page.single = Some(decode_hazelcast(value));
+            if editable && value.value_text().is_some() && value.data_type() != "Character" {
+                page.writable = true;
+                write::save_guard(snapshot, write::Guard::Hazelcast { selection: selection.clone(), entry });
+            }
         } else {
             page.status = Status::Large;
         }

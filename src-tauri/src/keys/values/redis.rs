@@ -1,4 +1,6 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
+
+use super::write::{self, Action, Expiry, Input, Kind};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -15,7 +17,8 @@ const PAGE_ITEMS: u64 = 64;
 
 pub(crate) struct Reader {
     state: Option<State>,
-    cancel: CancelSocket,
+    cancel: Arc<CancelSocket>,
+    snapshot: write::Snapshot,
 }
 
 struct State {
@@ -30,6 +33,9 @@ struct State {
     seen: HashSet<Identity>,
     bytes: usize,
     count: usize,
+    watched: bool,
+    editable_rows: Vec<Vec<Cell>>,
+    omitted: bool,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -48,7 +54,12 @@ impl Identity {
 }
 
 impl Reader {
-    pub(super) fn new(profile: ConnectionFields, selection: Selection, password: Option<String>) -> Self {
+    pub(super) fn new(
+        profile: ConnectionFields,
+        selection: Selection,
+        password: Option<String>,
+        snapshot: write::Snapshot,
+    ) -> Self {
         Self {
             state: Some(State {
                 profile,
@@ -62,22 +73,68 @@ impl Reader {
                 seen: HashSet::new(),
                 bytes: 0,
                 count: 0,
+                watched: false,
+                editable_rows: Vec::new(),
+                omitted: false,
             }),
-            cancel: CancelSocket::default(),
+            cancel: Arc::default(),
+            snapshot,
         }
     }
 
     pub(super) async fn page(&mut self) -> Result<Page> {
         let mut state = self.state.take().ok_or_else(invalid)?;
         let factory = self.cancel.factory();
+        let cancel = Arc::downgrade(&self.cancel);
+        let snapshot = self.snapshot.clone();
         let (state, page) = tokio::task::spawn_blocking(move || {
             let page = (|| {
                 let mut socket = if let Some(socket) = state.connection.take() {
                     socket
                 } else {
-                    factory.connect(&state.profile, state.password.take().as_deref())?
+                    let mut socket = factory.connect(&state.profile, state.password.take().as_deref())?;
+                    if !state.profile.read_only {
+                        state.watched = match socket.query(redis::cmd("WATCH").arg(&state.selection.key), 64) {
+                            Ok(Reply::Bytes(reply)) => reply == b"OK",
+                            Err(Failure::Server(_)) => false,
+                            Err(error) => return Err(error.into()),
+                            _ => false,
+                        };
+                    }
+                    socket
                 };
-                let page = state.page(&mut socket)?;
+                let mut page = state.page(&mut socket)?;
+                if !state.profile.read_only && !state.watched && page.can_read() {
+                    page.write_blocked = Some("Editing requires permission to watch this key (WATCH).");
+                }
+                state.omitted |= page.omitted > 0 || page.capped;
+                if state.watched
+                    && !state.omitted
+                    && page.can_read()
+                    && page.metadata.as_ref().is_some_and(|info| info.kind != "stream")
+                {
+                    state.editable_rows.extend(page.rows.iter().cloned());
+                    if !page.has_more
+                        && page.single.as_ref().is_none_or(|value| !value.truncated)
+                        && let Some(cancel) = cancel.upgrade()
+                    {
+                        let kind = page.metadata.as_ref().unwrap().kind.clone();
+                        let single = page.single.as_ref().map(|value| value.bytes.clone());
+                        write::save_guard(
+                            &snapshot,
+                            write::Guard::Redis(Box::new(Guard {
+                                key: state.selection.key.clone(),
+                                kind,
+                                single,
+                                rows: std::mem::take(&mut state.editable_rows),
+                                socket,
+                                _cancel: cancel,
+                            })),
+                        );
+                        page.writable = true;
+                        return Ok(page);
+                    }
+                }
                 if page.has_more {
                     state.connection = Some(socket);
                 }
@@ -107,7 +164,7 @@ impl State {
         }
         let metadata = KeyMetadata {
             kind: kind.clone(),
-            ttl: Ttl::milliseconds(ttl),
+            ttl: absolute_ttl(socket, key, ttl)?,
             size: None,
             size_kind: "memory",
             exists: true,
@@ -394,4 +451,184 @@ fn stream_fields(reply: Reply) -> resp::Result<Cell> {
         }
     }
     Ok(if omitted { Cell::Omitted(size) } else { Cell::Fields(fields) })
+}
+
+fn absolute_ttl(socket: &mut Connection, key: &[u8], ttl: i64) -> Result<Ttl> {
+    if ttl < 0 {
+        return Ok(Ttl::milliseconds(ttl));
+    }
+    match socket.query(redis::cmd("PEXPIRETIME").arg(key), 64) {
+        Ok(Reply::Int(ms @ 0..)) => Ok(Ttl::at(ms as u64)),
+        Ok(Reply::Int(ms)) => Ok(Ttl::milliseconds(ms)),
+        Err(Failure::Server(_)) => {
+            let Ttl::ExpiresAt(ms) = Ttl::milliseconds(ttl) else { return Err(invalid()) };
+            Ok(Ttl::EstimatedAt(ms))
+        }
+        Err(error) => Err(error.into()),
+        _ => Err(invalid()),
+    }
+}
+
+pub(crate) struct Guard {
+    pub(super) key: Vec<u8>,
+    kind: String,
+    single: Option<String>,
+    rows: Vec<Vec<Cell>>,
+    socket: Connection,
+    _cancel: Arc<CancelSocket>,
+}
+
+pub(super) async fn create(
+    mut profile: ConnectionFields,
+    selection: Selection,
+    input: Input,
+    password: Option<String>,
+) -> Result<()> {
+    let super::super::Scope::Redis { database } = selection.scope else { return Err(write::invalid()) };
+    profile.database = database;
+    tokio::task::spawn_blocking(move || {
+        let kind = input.kind.redis_name().ok_or_else(write::invalid)?;
+        let ttl = redis_expiry(input.ttl.as_deref())?;
+        let (member, value, score) = operands(&input, None)?;
+        let cancel = CancelSocket::default();
+        let mut socket = cancel.factory().connect(&profile, password.as_deref())?;
+        let mut command = command(&selection.key, "create", kind);
+        command.arg(member).arg(value).arg(score).arg(ttl);
+        write_result(socket.query(&command, 128))
+    })
+    .await
+    .map_err(|_| write::unknown())?
+}
+
+pub(super) async fn write(mut guard: Guard, input: Input) -> Result<()> {
+    tokio::task::spawn_blocking(move || guard.write(input)).await.map_err(|_| write::unknown())?
+}
+
+impl Guard {
+    fn write(&mut self, input: Input) -> Result<()> {
+        let operation = match input.action {
+            Action::Create => return Err(write::invalid()),
+            Action::Save => "save",
+            Action::AddItem => "add",
+            Action::SaveItem => "edit",
+            Action::DeleteItem => "remove",
+            Action::Delete => "delete",
+            Action::Ttl => "ttl",
+        };
+        if input.kind.redis_name() != Some(&self.kind) {
+            return Err(write::invalid());
+        }
+        let target = if matches!(input.action, Action::SaveItem | Action::DeleteItem) {
+            let id = input.target()?.parse::<usize>().map_err(|_| write::invalid())?;
+            Some(self.rows.get(id).ok_or_else(write::conflict)?.as_slice())
+        } else {
+            None
+        };
+        let old = if input.action == Action::Save {
+            Some(decode(self.single.as_deref().ok_or_else(write::invalid)?)?)
+        } else if input.action == Action::SaveItem {
+            Some(cell_bytes(
+                target
+                    .and_then(|cells| cells.get(usize::from(matches!(input.kind, Kind::Hash | Kind::List))))
+                    .ok_or_else(write::invalid)?,
+            )?)
+        } else {
+            None
+        };
+        let (member, value, score) = operands(&input, old.as_deref())?;
+        let identity = target.map(|row| cell_bytes(&row[0])).transpose()?.unwrap_or_default();
+        let expected = target.and_then(|row| row.get(1)).map(cell_bytes).transpose()?.unwrap_or_default();
+        let ttl = redis_expiry(input.ttl.as_deref())?;
+        let mut command = command(&self.key, operation, &self.kind);
+        command
+            .arg(member)
+            .arg(value)
+            .arg(score)
+            .arg(ttl)
+            .arg(identity)
+            .arg(expected)
+            .arg(uuid::Uuid::new_v4().as_bytes().as_slice());
+        self.socket.query(&redis::cmd("MULTI"), 64).map_err(write::redis_failure)?;
+        self.socket.query(&command, 64).map_err(write::redis_failure)?;
+        let result = self.socket.query(&redis::cmd("EXEC"), 128);
+        match result {
+            Ok(Reply::Array(mut replies)) if replies.len() == 1 => write_result(Ok(replies.remove(0))),
+            Ok(Reply::Nil) => Err(write::conflict()),
+            result => write_result(result),
+        }
+    }
+}
+
+fn decode(encoded: &str) -> Result<Vec<u8>> {
+    STANDARD.decode(encoded).map_err(|_| write::invalid())
+}
+
+fn cell_bytes(cell: &Cell) -> Result<Vec<u8>> {
+    match cell {
+        Cell::Bytes(bytes) => decode(bytes),
+        Cell::Text(text) => Ok(text.as_bytes().to_vec()),
+        _ => Err(write::invalid()),
+    }
+}
+
+fn operands<'a>(input: &'a Input, old: Option<&[u8]>) -> Result<(Vec<u8>, Vec<u8>, &'a str)> {
+    let mut member = Vec::new();
+    let mut value = Vec::new();
+    let mut score = "";
+    if matches!(input.action, Action::Create | Action::Save | Action::AddItem | Action::SaveItem) {
+        let limit = if input.kind.collection() { ROW_LIMIT } else { SINGLE_LIMIT };
+        let bytes = |encoded: &write::Encoded| match old {
+            Some(old) => encoded.for_old(old, limit),
+            None => encoded.bytes(limit),
+        };
+        match input.kind {
+            Kind::Hash => {
+                if input.action != Action::SaveItem {
+                    member = input.member()?.bytes(limit)?;
+                }
+                value = bytes(input.value()?)?;
+            }
+            Kind::Set | Kind::Zset => {
+                member = bytes(input.member()?)?;
+                if input.kind == Kind::Zset {
+                    score = input.score()?;
+                }
+            }
+            Kind::String | Kind::List => value = bytes(input.value()?)?,
+            _ => return Err(write::invalid()),
+        }
+        if member.len() + value.len() > limit {
+            return Err(write::too_large());
+        }
+    }
+    Ok((member, value, score))
+}
+
+fn redis_expiry(ttl: Option<&str>) -> Result<u64> {
+    match ttl.map(|ttl| write::expiry(Some(ttl), false)).transpose()? {
+        None | Some(Expiry::Remove) => Ok(0),
+        Some(Expiry::After(duration)) => Ok(duration),
+    }
+}
+
+fn command(key: &[u8], operation: &str, kind: &str) -> redis::Cmd {
+    let mut command = redis::cmd("EVAL");
+    command.arg(include_str!("write.lua")).arg(1).arg(key).arg(operation).arg(kind);
+    command
+}
+
+fn write_result(result: resp::Result<Reply>) -> Result<()> {
+    match result {
+        Ok(Reply::Int(1)) => Ok(()),
+        Ok(Reply::Int(0)) => Err(write::conflict()),
+        Ok(Reply::Int(-1)) => Err(crate::error::AppError::new(
+            crate::error::Category::PermissionDenied,
+            "Redis or Valkey denied permission for this write.",
+        )),
+        Ok(Reply::Int(-2)) => Err(crate::error::AppError::validation(
+            "This server cannot preserve the hash field expiry with HSETEX KEEPTTL.",
+        )),
+        Ok(Reply::Error(code)) | Err(Failure::Server(code)) => Err(write::redis_failure(Failure::Server(code))),
+        _ => Err(write::unknown()),
+    }
 }

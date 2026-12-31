@@ -5,6 +5,8 @@ import { loadKeysToCap, openView } from '../helpers/ui.js';
 import { memcachedCommand, startMemcached } from '../helpers/memcached.js';
 
 
+const fixtureServerTime = 1_900_000_000;
+
 async function memcachedFixture(dump: (socket: Socket) => void, metadata: (line: string) => string = () => 'EN') {
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
@@ -19,6 +21,7 @@ async function memcachedFixture(dump: (socket: Socket) => void, metadata: (line:
       for (const line of lines) {
         if (line === 'version') socket.write('VERSION 1.6.47\r\n');
         else if (line === 'lru_crawler metadump all') dump(socket);
+        else if (line === 'stats') socket.write(`STAT time ${fixtureServerTime}\r\nEND\r\n`);
         else if (line.startsWith('mg ')) socket.write(metadata(line) + '\r\n');
         else socket.write('ERROR\r\n');
       }
@@ -65,7 +68,7 @@ test('explains a busy or refused Memcached snapshot and opens a typed binary nam
     (line) => {
       metaCommands.push(line);
       if (line === `mg ${key} b s t f u`) return 'HD s3628 t1783 f9007199254740993';
-      if (line === `mg ${key} b v t f u`) return `VA 3628 t1783 f9007199254740993\r\n${value}`;
+      if (line === `mg ${key} b v t f c u`) return `VA 3628 t1783 f9007199254740993 c13\r\n${value}`;
       return 'EN';
     },
   );
@@ -89,11 +92,12 @@ test('explains a busy or refused Memcached snapshot and opens a typed binary nam
   const details = keys.getByRole('region', { name: 'Key details' });
   await expect(details).toContainText('3.5 KiB (3,628 bytes) · value');
   await expect(details.getByText('"a:\\x00\\xff"', { exact: true })).toBeVisible();
-  await expect(details.getByText('29 min 43 s', { exact: true })).toBeVisible();
+  const expiry = new Date((fixtureServerTime + 1783) * 1000).toISOString().replace('T', ' ').replace('Z', ' UTC');
+  await expect(details.getByText(expiry, { exact: true })).toBeVisible();
   await expect(details.getByLabel('TEXT value')).toHaveText(value);
   await expect(details.getByText('9007199254740993', { exact: true })).toBeVisible();
   await expect(details.getByText(/flags may indicate compression or serialization/)).toBeVisible();
-  expect(metaCommands).toEqual([`mg ${key} b s t f u`, `mg ${key} b v t f u`]);
+  expect(metaCommands).toEqual([`mg ${key} b s t f u`, `mg ${key} b v t f c u`]);
 });
 
 test('groups Memcached at the first pause and anchors the viewport during a later load', async ({ cacheg }) => {
@@ -246,7 +250,7 @@ test('expands a completed 100,000-key Memcached snapshot with virtual rows', asy
 });
 
 test('measures Memcached table filters at the cap of a million keys', async ({ cacheg }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(48_000);
   const fixture = await startMemcached();
   cacheg.onCleanup(fixture.close);
   for (let start = 0; start < 1_000_000; start += 4000) {

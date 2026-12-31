@@ -51,8 +51,15 @@ moving local setups. Chromium E2E starts a loopback Redis process when available
 The Keys browser test uses a read-only profile, real Redis database and type
 filters, virtual rows, exact binary names, and a deliberately delayed page
 response after Stop. A Memcached browser test covers busy and refused messages
-and opening a typed binary name. The installed-server runner also covers the
-following.
+and opening a typed binary name. Key edit E2E covers draft validation and
+preservation on conflict, deliberate overwrite, TTL actions, read-only controls,
+and cancellation of destructive actions and navigation.
+
+The browser exercises the Redis table at the 100,000-row cap and verifies
+completed metadata filters against a fixed 100-key prefix. The real-server
+runner measures the full metadata sweep without Chromium tracing.
+
+The installed-server runner also covers the following.
 
 - Redis and Valkey filter and inspect binary names and distinguish NOPERM.
 - A loopback RESP fixture returns duplicate SCAN names, stalls pages, and drops
@@ -113,3 +120,14 @@ seed a one-million-member set and a 100 MiB string, then report paged read and
 Stop latency, prefix read latency and sampled RSS. Throughput and RSS are
 measurements. The runner applies an overall 15-minute timeout and tears down
 fixtures on timeout as well as on normal exit and failure.
+
+
+The write fixtures exercise Redis and Valkey strings and all editable
+collection types, including list movement and hash field expiry. They check
+Memcached CAS, client flags, exact expiry, binary data and an oversized replace.
+Hazelcast writes cover each editable serializer, conditional replacement and
+removal, and lease-protected expiry changes. A loopback relay cuts connections
+after write dispatch to verify the unknown result and absence of automatic
+retries. An ACL fixture checks Redis and Valkey server-side permission denial.
+The Hazelcast Community fixture and unauthenticated Memcached fixture do not
+provide a server ACL mode for equivalent permission tests.

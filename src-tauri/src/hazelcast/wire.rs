@@ -170,7 +170,7 @@ async fn read_tail(
             return Err(Error::EntryTooLarge {
                 size: length - HEADER,
                 type_id: i32::from_be_bytes(field(&heap_header, 4)?),
-                remaining_ttl: super::entry_ttl(&fixed.bytes, &initial.bytes)?,
+                observed: super::entry_revision(&fixed.bytes, &initial.bytes)?,
             });
         }
         let frame = read_payload(input, length, frame_flags).await?;

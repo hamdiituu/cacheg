@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { ConnectionEvent, ConnectionGroup, ConnectionProfile, ConnectionState, ProfileInput, ServerDetails } from '../../shared/domain/index.js';
 import { errorMessage } from '../../shared/errors/index.js';
+import { canLeaveValues } from '../components/Keys/value-drafts.js';
 import { confirmAction } from '../confirm-action.js';
 import { useSavedLibraryStore } from './saved.js';
 
@@ -35,7 +36,9 @@ export const useConnectionStore = create<ConnectionsState>()((set, get) => ({
     return { states: next };
   }),
   connect: (id) => window.cacheg.connections.connect(id),
-  disconnect: (id) => window.cacheg.connections.disconnect(id),
+  disconnect: async (id) => {
+    if (await canLeaveValues([id], true)) await window.cacheg.connections.disconnect(id);
+  },
   testDraft: (input, requestId, id) => window.cacheg.connections.test(input, requestId, id),
   cancelTest: (requestId) => window.cacheg.connections.cancelTest(requestId),
   load: async () => {
@@ -66,11 +69,19 @@ export const useConnectionStore = create<ConnectionsState>()((set, get) => ({
   },
   saveProfile: async (input, id) => {
     const api = window.cacheg.connections;
+    const previous = id && get().profiles.find((profile) => profile.id === id);
+    const resets = previous && (previous.host !== input.host || previous.port !== input.port
+      || previous.serverType !== input.serverType || previous.username !== input.username
+      || previous.database !== input.database || previous.clusterName !== input.clusterName
+      || previous.tls !== input.tls || previous.caFile !== input.caFile || previous.tlsInsecure !== input.tlsInsecure
+      || (!previous.readOnly && input.readOnly) || input.secret.action === 'replace' || (previous.hasSecret && input.secret.action === 'clear'));
+    if (id && resets && !await canLeaveValues([id], true)) throw { category: 'Cancelled', message: 'The key edit is still open.' };
     const result = id ? await api.updateProfile(id, input) : await api.createProfile(input);
     await get().load();
     return result;
   },
   deleteProfile: async (id) => {
+    if (!await canLeaveValues([id], true)) throw { category: 'Cancelled', message: 'The key edit is still open.' };
     await window.cacheg.connections.deleteProfile(id);
     await Promise.all([get().load(), useSavedLibraryStore.getState().load()]);
   },

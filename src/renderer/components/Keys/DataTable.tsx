@@ -16,6 +16,7 @@ interface Props<Row, C extends string> {
   rows: readonly Row[];
   rowId(row: Row): string;
   cells(row: Row): readonly string[];
+  renderCell?(row: Row, column: C, text: string): ReactNode;
   selected?: string;
   onOpen(row: Row): void;
   sort?: TableSort<C>;
@@ -30,7 +31,7 @@ interface Props<Row, C extends string> {
 }
 
 export function DataTable<Row, C extends string>({
-  label, active = true, columns, rows, rowId, cells, selected, onOpen, sort, onSort, isFiltered, onClearFilters,
+  label, active = true, columns, rows, rowId, cells, renderCell, selected, onOpen, sort, onSort, isFiltered, onClearFilters,
   filter, hint, options, onViewport, metadataRevision,
 }: Props<Row, C>) {
   const id = useId();
@@ -185,9 +186,13 @@ export function DataTable<Row, C extends string>({
                     else if (event.key === 'End') move(rows.length - 1);
                     else return;
                     event.preventDefault();
-                  }}>{firstCell || <span aria-label="Empty cell">—</span>}</button>
+                  }}>{renderCell && columns[0] ? renderCell(row, columns[0].id, firstCell ?? '')
+                    : firstCell || <span aria-label="Empty cell">—</span>}</button>
               </th>
-              {rest.map((text, index) => <td key={columns[index + 1]?.id}>{text}</td>)}
+              {rest.map((text, index) => {
+                const column = columns[index + 1];
+                return <td key={column?.id}>{renderCell && column ? renderCell(row, column.id, text) : text}</td>;
+              })}
             </tr>;
           })}
           {spacer(Math.max(0, rows.length - end))}

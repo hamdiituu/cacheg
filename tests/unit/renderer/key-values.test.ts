@@ -28,7 +28,7 @@ it('formats JSON without changing numeric tokens, order, duplicate fields, or es
 it('unions ordered array columns, separates duplicate fields and preserves nested item text', () => {
   const source = '[{"z":1,"z":9007199254740993},{"a":2,"z":{"n":0.0000000000000000001}},{}]';
   const table = jsonTable(source, parseValueJson(source)!)!;
-  expect(table.columns.map((column) => column.title)).toEqual(['"z"', '"z" (2)', '"a"']);
+  expect(table.columns.map((column) => column.title)).toEqual(['z', 'z (2)', 'a']);
   expect([...table.rows[0]!.columns.values()]).toEqual(['1', '9007199254740993']);
   expect(table.rows[1]!.details()).toContain('0.0000000000000000001');
   expect(table.rows[2]!.details()).toBe('{}');
@@ -45,4 +45,20 @@ it('builds full collection rows and filters and sorts numeric columns', () => {
   expect(filtered[1]!.details()).toBe('Member\nHex\n00000000 ff\n\nScore\n2');
   const duplicate = collectionTable('stream', [[{ kind: 'bytes', value: 'MS0w' }, { kind: 'fields', value: [['eA==', 'MQ=='], ['eA==', 'Mg==']] }]])!;
   expect(duplicate.rows[0]!.details()).toContain('Field\nx\nValue\n1\n\nField\nx\nValue\n2');
+});
+
+it('keeps text, null, empty and missing values distinguishable and filters exact decimal tokens', () => {
+  const source = '[{"n":9007199254740992},{"n":9007199254740993},{"n":"9007199254740993"},{"n":null},{"n":"null"},{"n":""},{}]';
+  const table = jsonTable(source, parseValueJson(source)!)!;
+  const [column] = table.columns;
+  const id = column!.id;
+  expect(table.rows.map((row) => [row.columns.get(id), row.cellKind?.(id)])).toEqual([
+    ['9007199254740992', 'number'], ['9007199254740993', 'number'], ['9007199254740993', 'text'],
+    ['null', 'null'], ['null', 'text'], ['', 'text'], [undefined, undefined],
+  ]);
+  expect(projectValues(table, new Map([[id, { mode: 'more', text: '9007199254740992' }]])).map((row) => row.id)).toEqual(['1']);
+  expect(projectValues(table, new Map([[id, { mode: 'between', text: '9007199254740993', end: '9.007199254740993e15' }]])).map((row) => row.id)).toEqual(['1']);
+  expect(projectValues(table, new Map([[id, { mode: 'equals', text: '' }]])).map((row) => row.id)).toEqual(['5']);
+  expect(projectValues(table, new Map([[id, { mode: 'starts', text: 'NULL' }]])).map((row) => row.id)).toEqual(['3', '4']);
+  expect(projectValues(table, new Map([[id, { mode: 'ends', text: '993' }]])).map((row) => row.id)).toEqual(['1', '2']);
 });

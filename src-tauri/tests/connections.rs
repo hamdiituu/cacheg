@@ -85,6 +85,7 @@ impl Fixture {
     }
 }
 
+#[track_caller]
 fn ok(result: Value) -> Value {
     assert_eq!(result["ok"], true, "{result}");
     result["value"].clone()
@@ -406,3 +407,6 @@ mod keys;
 
 #[path = "connections/values.rs"]
 mod values;
+
+#[path = "connections/writes.rs"]
+mod writes;

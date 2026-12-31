@@ -20,6 +20,7 @@ export function startValueRead(
   const registered = orderedControl(controls, id, () => current ? api.startValue(id, token, request) : Promise.resolve());
 
   return {
+    token,
     async next() {
       if (!current || pending || !more) return;
       pending = true;

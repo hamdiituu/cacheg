@@ -71,8 +71,8 @@ Groups show how many loaded keys they contain. A listing stops at 100,000
 unique keys or 16 MiB of raw names. Plain names display directly. Ambiguous
 names use a quoted form that distinguishes literal escapes from control bytes.
 The selected key's Base64 field exposes its exact name, including invalid UTF-8.
-The Keys IPC has read-only operations. It transfers values as Base64 across IPC
-and keeps them in memory.
+The Keys IPC transfers exact value bytes as Base64 on reads and keeps drafts and
+read snapshots in memory. Writes use a separate validated request.
 
 The viewport and key details use the same TTL formatting. Remaining time
 shows up to two nonzero units from days, hours, minutes and seconds. A
@@ -127,8 +127,11 @@ streams use XRANGE with an exclusive continuation ID. A page requests about 64
 items. SCAN can return a larger batch. Each Load more requests up to eight
 pages and pauses after at least 256 new rows, completion or a read limit.
 Collection counts are server estimates taken while paging. The shared virtual
-table projects filters and sorting over loaded rows and opens the complete
-retained item on selection. JSON objects use one row per field, including
+table fills the details pane, projects filters and sorting over loaded rows and
+opens the complete retained item on selection. JSON strings and field names
+display as plain text. Number cells compare their original decimal tokens for
+sort and for less-than, more-than and inclusive between filters. Text filters
+support contains, exact, prefix and suffix comparisons. JSON objects use one row per field, including
 duplicates. Arrays of objects use columns in first-seen order, with a separate
 column for repeated names.
 
@@ -158,3 +161,60 @@ Stop, a replacement key, reload, detail or tab close, and disconnect destroy
 the current session. The renderer also checks that a reply belongs to the
 current read before displaying it. Value sessions share neither the listing
 socket nor the metadata socket.
+
+
+## Key writes and expiry
+
+Writable profiles can create a key, edit a fully read value, change a key's
+expiry or delete it. Redis and Valkey support strings, hashes, lists, sets
+and sorted sets. A collection is created with its first item. Streams remain
+read-only. Hazelcast supports String, Boolean, the primitive numeric
+serializers, BigInteger, BigDecimal and JSON. Its editor keeps the Java
+serializer. New Hazelcast keys use the String serializer in the selected map.
+Memcached supports text, JSON and hex with the original client flags.
+Binary byte values use hex. JSON validation preserves the original source
+bytes, including number tokens, whitespace and repeated fields.
+
+Writes compare against the displayed read. A conflicting write leaves the
+draft open. Review server value and keep draft reads a new snapshot before
+enabling Overwrite. Reviewing lists shows the current item at the original
+index. Cancel is the default when confirming the deletion of a key or an
+item. Unsaved-edit checks cover selection changes, reloads, closing a tab,
+disconnects and window close. A confirmed write refreshes the selected value
+and the loaded row. An unconfirmed write is never retried.
+
+- **Redis and Valkey.** A dedicated connection starts WATCH before the
+  initial read and retains it through all collection pages. The mutation
+  runs in EXEC on that connection. A one-key script checks key type and
+  item identity and performs multi-command changes together. SET KEEPTTL
+  retains a string's deadline. In-place collection changes retain the key's
+  deadline while the key exists. HSETEX KEEPTTL preserves a hash field's own
+  expiry. Older servers can edit persistent fields. An expiring field
+  requires HSETEX with KEEPTTL. PEXPIRETIME shows the server's absolute
+  deadline when available. Only an estimate is shown if access to that
+  command is denied or the server lacks it.
+- **Memcached.** Reads take the value and CAS token from the same response.
+  CacheG brackets remaining expiry with the server's clock to identify its
+  absolute deadline at one-second resolution. Binary ADD, REPLACE and DELETE
+  let the server check absent keys or CAS tokens. REPLACE preserves the
+  previous flags and submits the observed absolute expiry. CacheG checks for
+  an external touch just before the CAS. A touch between that check and the
+  write can still change the deadline without changing CAS. A server that
+  disables the binary protocol cannot accept standard key writes. Memcached
+  builds with 64-bit flags can preserve them using text CAS on text-safe
+  names. A binary name with wide flags cannot be replaced safely through
+  these protocols.
+- **Hazelcast.** PutIfAbsent protects creation. For existing entries CacheG
+  takes a leased key lock, checks the entry's serialized value, revision and
+  expiry, then uses ReplaceIfSame, RemoveIfSame or SetTtl. Replacement resets
+  expiry to the map default on Hazelcast 5.7. CacheG restores the remaining
+  TTL under the same lock. The absolute expiry and idle deadline can move.
+  If replacement succeeds and expiry restoration is interrupted or refused,
+  the replacement can retain the map's default expiry. The map's idle policy
+  remains independent of TTL. The protocol cannot combine the two requests.
+
+TTL input is a positive whole duration in milliseconds, or seconds for
+Memcached. Removing an expiry is a separate choice. Zero, negative input and
+out-of-range durations are rejected. Memcached interprets protocol expiry
+values over 30 days as absolute Unix time. CacheG converts long durations using
+the server clock and checks the 32-bit date range first.

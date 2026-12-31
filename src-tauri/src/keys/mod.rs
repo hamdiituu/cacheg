@@ -82,7 +82,7 @@ struct KeyName {
     snapshot: Option<KeyMetadata>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct KeyMetadata {
     kind: String,
@@ -98,15 +98,21 @@ impl KeyMetadata {
     }
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "state", content = "millis", rename_all = "camelCase")]
 enum Ttl {
     Unavailable,
     Persistent,
     ExpiresAt(u64),
+    EstimatedAt(u64),
+    DistantExpiry(String),
 }
 
 impl Ttl {
+    fn at(ms: u64) -> Self {
+        if ms <= 8_640_000_000_000_000 { Self::ExpiresAt(ms) } else { Self::DistantExpiry(ms.to_string()) }
+    }
+
     fn milliseconds(ms: i64) -> Self {
         match ms {
             -1 => Self::Persistent,
@@ -356,7 +362,7 @@ pub(crate) async fn inspect(
             let entry = client.entry_view(&map, &key).await.map_err(hazelcast_error)?;
             Ok(vec![entry.map_or_else(KeyMetadata::missing, |entry| KeyMetadata {
                 kind: entry.value.data_type(),
-                ttl: entry.remaining_ttl.map_or(Ttl::Persistent, |ttl| Ttl::milliseconds(ttl.as_millis() as i64)),
+                ttl: entry.expiry_ms().map_or(Ttl::Persistent, Ttl::at),
                 size: Some(entry.value.as_bytes().len() as u64),
                 size_kind: "serialized value",
                 exists: true,

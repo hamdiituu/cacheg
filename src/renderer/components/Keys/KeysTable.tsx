@@ -9,9 +9,9 @@ import { formatKeyTtl } from './key-ttl.js';
 import { formatByteSize, formatNumber } from '../../format-number.js';
 import { DataTable } from './DataTable.js';
 
-export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible, selected, onOpen, foreground, hasMore, onLoadMore }: {
+export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible, selected, onOpen, foreground, hasMore, onLoadMore, refreshed }: {
   id: string; scope: KeyScope; entries: KeyEntry[]; binaryNameOrder?: KeyEntry[]; active: boolean; visible: boolean;
-  selected?: string; onOpen(entry: KeyEntry): void; foreground: RefObject<number>; hasMore: boolean; onLoadMore(): void;
+  selected?: string; onOpen(entry: KeyEntry): void; foreground: RefObject<number>; hasMore: boolean; onLoadMore(): void; refreshed?: { entry: KeyEntry };
 }) {
   const [error, setError] = useState('');
   const [{ first, last, ready }, setViewport] = useState({ first: 0, last: 0, ready: false });
@@ -39,6 +39,25 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
   useLayoutEffect(() => {
     if (withNewKeys !== projection) setProjection(withNewKeys);
   }, [withNewKeys, projection]);
+
+  const refreshWrittenRow = useEffectEvent(async (entry: KeyEntry, current: () => boolean) => {
+    try {
+      if (scope.kind === 'redis') {
+        const value = await window.cacheg.keys.inspect(id, scope, [btoa(entry.binary)], true);
+        if (!current()) return;
+        acceptVisible([entry], value);
+      }
+      project(filters, sort);
+    } catch (cause) {
+      if (current()) setError(errorMessage(cause));
+    }
+  });
+  useEffect(() => {
+    if (!refreshed) return;
+    let current = true;
+    void refreshWrittenRow(refreshed.entry, () => current);
+    return () => { current = false; };
+  }, [refreshed]);
 
   function availableTypes() {
     const options = new Set<string>();

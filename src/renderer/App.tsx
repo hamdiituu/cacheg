@@ -1,3 +1,4 @@
+import { canLeaveValues } from './components/Keys/value-drafts.js';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { WorkspaceTab } from '../shared/domain/index.js';
 import { containsKnownSecretMaterial } from '../shared/redaction/index.js';
@@ -104,12 +105,20 @@ export default function App() {
         void persist().then(() => setSaveError(''), (error: unknown) => setSaveError(errorMessage(error)));
       }, 450);
     });
-    const close = window.cacheg.events.onClosing(() => {
-      window.clearTimeout(timer);
-      void Promise.allSettled([persist(), useSettingsStore.getState().flush()])
-        .then(() => window.cacheg.window.close());
+    return () => { window.clearTimeout(timer); remove(); };
+  }, [persist, ready, startupError]);
+
+  useEffect(() => {
+    let asking = false;
+    return window.cacheg.events.onClosing(() => {
+      if (asking) return;
+      asking = true;
+      void canLeaveValues().then(async (allowed) => {
+        if (!allowed) return;
+        if (ready && !startupError) await Promise.allSettled([persist(), useSettingsStore.getState().flush()]);
+        await window.cacheg.window.close();
+      }).finally(() => { asking = false; });
     });
-    return () => { window.clearTimeout(timer); remove(); close(); };
   }, [persist, ready, startupError]);
 
   useEffect(() => installSelectAll(), []);

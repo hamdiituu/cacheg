@@ -35,3 +35,13 @@ can supply the previous type and choose a deliberate full read. Pages carry a
 single byte payload or collection rows, metadata, and a read or limit status.
 Each session ID is unique to one open. The renderer discards replies after
 replacement or cancellation.
+
+
+`cacheg:keys:write` uses the read session ID for changes to an existing key.
+The session binds the operation to the key and holds the server guard. A
+collection item target is its original loaded row number, independent of any
+renderer filter or sort. Creation supplies its own scope and exact name.
+Hazelcast creation accepts a UTF-8 key name and returns the serialized key
+bytes in Base64, as other successful writes return their key identity.
+Validation covers action fields and value format. A conflict or an unconfirmed
+write requires a fresh read before the next mutation.
