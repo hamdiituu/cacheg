@@ -4,7 +4,7 @@
     <linearGradient id="band" gradientUnits="userSpaceOnUse" x1="245" y1="275" x2="798" y2="770"><stop stop-color="#8f7dff"/><stop offset="1" stop-color="#6a4df0"/></linearGradient>
     <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="517" y1="185" x2="517" y2="765"><stop stop-color="#c9bfff"/><stop offset="1" stop-color="#9a88ff"/></linearGradient>
     <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="690" y1="510" x2="798" y2="455"><stop stop-color="#5a3fd6"/><stop offset="1" stop-color="#b3a5ff"/></linearGradient>
-    <linearGradient id="glyph" x2="0" y2="1"><stop stop-color="#ffd95e"/><stop offset="1" stop-color="#ffae2b"/></linearGradient>
+    <linearGradient id="glyph" gradientUnits="userSpaceOnUse" x1="0" y1="534" x2="0" y2="630"><stop stop-color="#ffd95e"/><stop offset="1" stop-color="#ffae2b"/></linearGradient>
   </defs>
   <rect x="92" y="92" width="840" height="840" rx="202" fill="url(#tile)"/>
   <g transform="translate(512 512) scale(1.12) translate(-521.5 -477.5)">
