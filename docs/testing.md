@@ -96,5 +96,7 @@ and size data and apply the detail predicates up to the listing cap.
 The runner prints the elapsed time, longest batch or snapshot page,
 concurrent command latency, and sampled resident memory. The real-server
 Chromium benchmarks print renderer task lengths and sampled heap with
-backing storage. Timings are measurements and virtualization is checked
-by counting the rendered rows.
+backing storage. They drive the existing Load more control as soon as a
+part pauses. Test-scoped teardown closes the fixtures on failure and
+timeout. Run the two million-key specs serially. Timings are measurements,
+and virtualization is checked by counting the rendered rows.

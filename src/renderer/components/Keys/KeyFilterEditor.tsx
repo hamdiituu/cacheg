@@ -49,7 +49,7 @@ export function KeyFilterEditor({ id, column, title, filters, types, redis, onCh
       </select>
     </label> : <>
       <label className="form-field">{title}
-        <select className="form-input" name="mode" value={mode} autoFocus
+        <select className="form-input" name="mode" aria-label={title} value={mode} autoFocus
           onChange={(event) => setMode(event.target.value as typeof mode)}>
           {column === 'ttl' && <option value="persistent">No expiry</option>}
           <option value="less">Less than</option><option value="more">More than</option>
@@ -60,7 +60,7 @@ export function KeyFilterEditor({ id, column, title, filters, types, redis, onCh
           required defaultValue={amount} disabled={mode === 'persistent'} />
       </label>
       <label className="form-field">Unit
-        <select className="form-input" name="unit" defaultValue={unit} disabled={mode === 'persistent'}>
+        <select className="form-input" name="unit" aria-label="Unit" defaultValue={unit} disabled={mode === 'persistent'}>
           {Object.keys(units).map((value) => <option key={value}>{value}</option>)}
         </select>
       </label>

@@ -39,12 +39,22 @@ export function useKeyDetails(
     run.current = controller;
     setRunning(true);
     let published = performance.now();
+    const channel = new MessageChannel();
     try {
       let offset = 0;
       while (!controller.signal.aborted) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 2));
+        if (reading.current || foreground.current > 0) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 4));
+          continue;
+        }
+        // Let input, foreground reads and rendering run between IPC calls.
+        // A timer between every batch can be clamped even when idle.
+        await new Promise<void>((resolve) => {
+          channel.port1.onmessage = () => resolve();
+          channel.port2.postMessage(null);
+        });
         if (controller.signal.aborted) return;
-        if (reading.current || foreground.current > 0) continue;
+        if (foreground.current > 0) continue;
         const loaded = currentEntries();
         const batch: KeyEntry[] = [];
         while (offset < loaded.length && batch.length < batchLimit) {
@@ -68,6 +78,8 @@ export function useKeyDetails(
         setPaused(true);
       }
     } finally {
+      channel.port1.close();
+      channel.port2.close();
       if (run.current === controller) {
         run.current = null;
         refresh();
@@ -101,8 +113,19 @@ export function useKeyDetails(
     setError('');
   }
 
+  function acceptVisible(batch: KeyEntry[], result: KeyMetadata[]) {
+    const completed = requirement === 2 ? sizes : cache;
+    const pendingBefore = entries.length - completed.size;
+    accept(batch, result, true);
+    refresh();
+    if (requirement && pendingBefore > 0 && completed.size === entries.length && !run.current) {
+      setError('');
+      onSettled();
+    }
+  }
+
   return {
-    cache, sizes, revision, accept, refresh, running, error, stop, resume,
+    cache, sizes, revision, acceptVisible, running, error, stop, resume,
     pending: requirement === 2 ? entries.length - sizes.size : requirement === 1 ? entries.length - cache.size : 0,
   };
 }

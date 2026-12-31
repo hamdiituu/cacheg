@@ -25,7 +25,7 @@ export async function startMemcached() {
   await new Promise<void>((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
   const server = spawn(executable, [
     '-l', address.address, '-U', '0', '-p', String(address.port), '-m', '256', '-t', '2',
-    '-o', 'hashpower=20,lru_crawler_sleep=1000',
+    '-o', 'hashpower=20',
   ], { stdio: 'ignore' });
   let launchError: Error | undefined;
   server.on('error', (error) => { launchError = error; });

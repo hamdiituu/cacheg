@@ -83,9 +83,11 @@ the List view. Memcached time and item size come from the dump snapshot.
 Clicking a header sorts the loaded keys. Each column can also filter them.
 Name contains matches the shown text, including escaped or hexadecimal
 names. Type, remaining time and size filters combine with the name filter
-using AND. The table shows matches out of the loaded count and offers to
-load more when a filtered page is empty. Table filters leave server-side
-search unchanged.
+using AND. Time comparisons use finite remaining time. No expiry selects
+persistent keys. The table shows matches out of the loaded count and
+offers to load more when a filtered page is empty. Switching views
+retains the current table filters and sort. Starting a new search resets
+both. Table filters leave server-side search unchanged.
 
 Redis and Valkey read missing metadata for the loaded keys while a detail
 sort or filter is active. The renderer sends one batch at a time on the
@@ -105,6 +107,7 @@ Known values sort first in either direction. Missing or unavailable
 values sort last in arrival order and fail detail filters. A key reported
 missing reads Gone. A key whose recorded expiry has elapsed also fails
 detail filters. TTL reads store an expiry timestamp calculated when the
-reply arrives. Comparison uses the time when the filter is applied or
-reapplied. The table does not reorder as the clock advances. Memcached
+reply arrives. Comparison uses the time when a filter is applied or reapplied, or when
+new keys are added to the table. The table does not reorder as the clock
+advances. Memcached
 uses snapshot metadata, and Hazelcast uses the serialized key type.

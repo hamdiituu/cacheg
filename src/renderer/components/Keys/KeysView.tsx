@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { ConnectionProfile, KeyMetadata, KeyPage, KeyScope, KeySearch, KeyView, WorkspaceTab } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
 import { useWorkspaceStore } from '../../stores/workspace.js';
@@ -146,6 +146,7 @@ function KeyListing({ id, search, visible, view, searchControls }: {
   id: string; search: KeySearch; visible: boolean; view: KeyView; searchControls?: ReactNode;
 }) {
   const active = useRef<ReturnType<typeof startListing> | null>(null);
+  const foreground = useRef(0);
   const groupOnArrival = search.scope.kind === 'redis';
   const groupOnPause = search.scope.kind === 'memcached';
   const [result, setResult] = useState<{
@@ -161,7 +162,7 @@ function KeyListing({ id, search, visible, view, searchControls }: {
   const [manualError, setManualError] = useState('');
   const orderedEntries = result.prefixOrder ?? result.entries;
   const grouped = result.prefixOrder !== null;
-  const rows = useMemo(() => keyRows(orderedEntries, grouped && view === 'list', expanded),
+  const rows = useMemo(() => view === 'list' ? keyRows(orderedEntries, grouped, expanded) : [],
     [orderedEntries, grouped, expanded, view]);
   const flushPage = useRef<(() => void) | null>(null);
 
@@ -270,9 +271,9 @@ function KeyListing({ id, search, visible, view, searchControls }: {
         expanded={expanded} onOpen={setSelected} onToggle={(row) => setExpanded((previous) => toggleKeyGroup(previous, row))} />}
       <KeysTable id={id} scope={search.scope} entries={result.entries}
         binaryNameOrder={groupOnArrival ? result.prefixOrder ?? undefined : undefined} active={view === 'table'} visible={visible}
-        selected={selected?.binary} onOpen={setSelected}
+        selected={selected?.binary} onOpen={setSelected} foreground={foreground}
         hasMore={!!page?.hasMore && !loading && !stopped && !error} onLoadMore={() => void active.current?.next()} />
-      {selected && <KeyDetails key={selected.binary} id={id} scope={search.scope} entry={selected} />}
+      {selected && <KeyDetails key={selected.binary} id={id} scope={search.scope} entry={selected} foreground={foreground} />}
     </div>
   </div>;
 }
@@ -406,18 +407,19 @@ function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, 
   </div>;
 }
 
-function KeyDetails({ id, scope, entry }: { id: string; scope: KeyScope; entry: KeyEntry }) {
+function KeyDetails({ id, scope, entry, foreground }: { id: string; scope: KeyScope; entry: KeyEntry; foreground: RefObject<number> }) {
   const [state, setState] = useState<{ metadata?: KeyMetadata; error?: string }>();
   const bytes = btoa(entry.binary);
   useEffect(() => {
     let current = true;
+    foreground.current++;
     void window.cacheg.keys.inspect(id, scope, [bytes], true).then(([metadata]) => {
       if (current) setState({ metadata });
     }, (error: unknown) => {
       if (current) setState({ error: errorMessage(error) });
-    });
+    }).finally(() => { foreground.current--; });
     return () => { current = false; };
-  }, [id, scope, bytes]);
+  }, [id, scope, bytes, foreground]);
   const snapshot = state?.metadata === undefined ? entry.snapshot : undefined;
   const metadata = state?.metadata ?? snapshot;
   const large = entry.binary.length > 4096;

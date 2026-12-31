@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { KeyScope } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
 import { type KeyEntry } from './key-names.js';
@@ -13,9 +13,9 @@ const overscan = 8;
 const minWidth = 88;
 const maxWidth = 960;
 
-export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible, selected, onOpen, hasMore, onLoadMore }: {
+export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible, selected, onOpen, foreground, hasMore, onLoadMore }: {
   id: string; scope: KeyScope; entries: KeyEntry[]; binaryNameOrder?: KeyEntry[]; active: boolean; visible: boolean;
-  selected?: string; onOpen(entry: KeyEntry): void; hasMore: boolean; onLoadMore(): void;
+  selected?: string; onOpen(entry: KeyEntry): void; foreground: RefObject<number>; hasMore: boolean; onLoadMore(): void;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
   const resizeStart = useRef({ x: 0, width: 0 });
@@ -26,19 +26,23 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
   const [sort, setSort] = useState<KeySort>();
   const [filters, setFilters] = useState<KeyFilters>({});
   const [editor, setEditor] = useState<KeyColumn>();
-  const foreground = useRef(0);
   const editorButton = useRef<HTMLButtonElement | null>(null);
-  const [projection, setProjection] = useState<{ order: KeyEntry[]; through: number; now: number }>();
+  const [projection, setProjection] = useState<{ order: KeyEntry[]; through: number }>();
   const columns = tableColumns(scope.kind);
   const filtered = Object.keys(filters).length > 0;
   const requirement = detailRequirement(scope.kind, filters, sort);
-  const { cache, sizes, revision, accept, refresh, running, pending, error: sweepError, stop, resume } =
+  const { cache, sizes, revision, acceptVisible, running, pending, error: sweepError, stop, resume } =
     useKeyDetails(id, scope, entries, active && visible, requirement, foreground, () => project(filters, sort));
-  const ordered = useMemo(() => {
-    if (!projection) return entries;
-    const added = filterKeys(entries.slice(projection.through), scope.kind, filters, cache, sizes, projection.now);
-    return added.length ? projection.order.concat(added) : projection.order;
+  const withNewKeys = useMemo(() => {
+    if (!projection || projection.through === entries.length) return projection;
+    const added = filterKeys(entries.slice(projection.through), scope.kind, filters, cache, sizes, Date.now());
+    return { order: added.length ? projection.order.concat(added) : projection.order, through: entries.length };
   }, [entries, projection, scope.kind, filters, cache, sizes]);
+  const ordered = withNewKeys?.order ?? entries;
+  useLayoutEffect(() => {
+    if (withNewKeys !== projection) setProjection(withNewKeys);
+  }, [withNewKeys, projection]);
+
   const types = useMemo(() => {
     if (editor !== 'type') return [];
     const known = new Set<string>();
@@ -100,8 +104,7 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
         const batch = names.slice(index, index + 64);
         const result = await window.cacheg.keys.inspect(id, scope, batch.map((entry) => btoa(entry.binary)), true);
         if (!isCurrent()) return;
-        accept(batch, result, true);
-        refresh();
+        acceptVisible(batch, result);
         setError('');
       }
     } catch (caught) {
@@ -122,7 +125,7 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
       current = false;
       if (!dispatched) window.clearTimeout(timer);
     };
-  }, [active, visible, scope.kind, entries, first, last, hasViewport, filtered, requirement]);
+  }, [active, visible, scope.kind, entries, first, last, hasViewport, filtered, requirement, foreground]);
 
   function project(nextFilters: KeyFilters, nextSort?: KeySort) {
     const hasFilters = Object.keys(nextFilters).length > 0;
@@ -137,7 +140,7 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
       ? byName ? nextSort.direction === 'ascending' ? byName : byName.slice().reverse()
         : sortKeys(matches, scope.kind, nextSort, cache, now)
       : matches;
-    setProjection({ order, through: entries.length, now });
+    setProjection({ order, through: entries.length });
   }
 
   function applyFilters(next: KeyFilters) {
@@ -186,7 +189,10 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
     <div className="keys-table-options">
       <p id={`keys-sort-${id}`}>Filters and sort apply to loaded keys only.
         {requirement > 0 && ' Results update together when detail reading pauses or finishes.'}</p>
-      {filtered && <button type="button" className="btn btn-quiet" onClick={() => applyFilters({})}>Clear all filters</button>}
+      {filtered && <button type="button" className="btn btn-quiet" onClick={() => {
+        applyFilters({});
+        closeEditor();
+      }}>Clear all filters</button>}
       {sort && <button type="button" className="btn btn-quiet" onClick={() => applySort()}>Clear sort</button>}
     </div>
     {editor && <KeyFilterEditor key={editor} id={`keys-filter-${id}`} column={editor}
