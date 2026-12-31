@@ -164,7 +164,7 @@ test('tests a draft and browses the Keys tab on a read-only Redis connection', a
   await binaryRow.click();
   const details = keys.getByRole('region', { name: 'Key details' });
   await expect(details.getByText('"root:binary:\\x00\\xff\\x0a"', { exact: true })).toBeVisible();
-  await expect(details.getByText(/bytes \(memory\)/)).toBeVisible();
+  await expect(details.getByText(/^\d+ B · memory$/)).toBeVisible();
   await details.getByText('Exact bytes (Base64)').click();
   await expect(details.getByRole('textbox', { name: 'Exact bytes (Base64)' })).toHaveValue(binary.toString('base64'));
   await expect(details).not.toContainText('secret-value-never-shown');
@@ -175,7 +175,7 @@ test('tests a draft and browses the Keys tab on a read-only Redis connection', a
   await expect(status.getByText(/Connected · Redis/)).toBeVisible();
   await expect(status.getByText(/Connected since/)).toBeVisible();
   await status.getByRole('button', { name: 'Open Keys', exact: true }).click();
-  await expect(details.getByText(/bytes \(memory\)/)).toBeVisible();
+  await expect(details.getByText(/^\d+ B · memory$/)).toBeVisible();
   await page.getByRole('button', { name: 'Close Keys', exact: true }).click();
   await expect(keys).toHaveCount(0);
   await status.getByRole('button', { name: 'Open Keys', exact: true }).click();

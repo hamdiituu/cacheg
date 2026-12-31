@@ -1,4 +1,5 @@
 import type { KeyTtl } from '../../../shared/domain/index.js';
+import { formatNumber } from '../../format-number.js';
 
 const units = [[86_400, 'd'], [3600, 'h'], [60, 'min'], [1, 's']] as const;
 
@@ -12,7 +13,7 @@ export function formatKeyTtl(ttl: KeyTtl, now = Date.now()): string {
   for (const [duration, unit] of units) {
     const count = Math.floor(seconds / duration);
     if (count === 0) continue;
-    parts.push(`${count} ${unit}`);
+    parts.push(`${formatNumber(count)} ${unit}`);
     if (parts.length === 2) break;
     seconds %= duration;
   }

@@ -9,6 +9,7 @@ import { ActionDialog } from '../Common/ActionDialog.js';
 import { ProfileDot } from './ProfileDot.js';
 import { Icon } from '../Common/Icon.js';
 import { profileEndpoint, profileFields, profileInput, switchServerType } from './connection-draft.js';
+import { formatNumber } from '../../format-number.js';
 
 export function ConnectionsView({ target, onRequest, onSelect }: {
   target: { id: string | null; creating: boolean; revision: number };
@@ -188,7 +189,7 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
     setBusy(kind);
     try { await operation(); } catch (caught) {
       const ms = caught && typeof caught === 'object' && 'durationMs' in caught ? caught.durationMs : undefined;
-      setNotice({ error: true, text: errorMessage(caught) + (typeof ms === 'number' ? ` (${ms} ms)` : '') });
+      setNotice({ error: true, text: errorMessage(caught) + (typeof ms === 'number' ? ` (${formatNumber(ms)} ms)` : '') });
     } finally { setBusy(null); }
   };
   const runTest = () => void run(async () => {
@@ -199,7 +200,7 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
       const server = await testDraft(draft, requestId, profile?.id);
       setNotice({
         error: false,
-        text: `Test succeeded in ${server.durationMs} ms. ${SERVER_LABELS[server.serverType]}${server.version ? ` ${server.version}` : ''} answered.`,
+        text: `Test succeeded in ${formatNumber(server.durationMs)} ms. ${SERVER_LABELS[server.serverType]}${server.version ? ` ${server.version}` : ''} answered.`,
       });
     } finally { setTestId(undefined); }
   }, 'test');
@@ -319,10 +320,10 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
       {profile && <section className="profile-fieldset" aria-label="Connection status">
         {live?.status === 'connected' ? <div role="status">
           <strong>Connected · {SERVER_LABELS[live.server.serverType]} {live.server.version ?? '(version unavailable)'}</strong>
-          <div>{live.server.address}{live.server.mode ? ` · ${live.server.mode}` : ''} · {live.server.durationMs} ms</div>
+          <div>{live.server.address}{live.server.mode ? ` · ${live.server.mode}` : ''} · {formatNumber(live.server.durationMs)} ms</div>
           <div>Connected since {new Date(live.connectedAt).toLocaleString()}</div>
         </div> : live?.status === 'error' ? <div role="alert" className="error-banner">
-          Error · {live.error.message} ({live.durationMs} ms)
+          Error · {live.error.message} ({formatNumber(live.durationMs)} ms)
         </div> : <div role="status">{live?.status === 'connecting' ? 'Connecting…' : 'Disconnected'}</div>}
         <button type="button" className="btn" disabled={!active && (dirty || busy !== null)} onClick={() => void toggleConnection()}>
           {live?.status === 'connecting' ? 'Cancel Connection' : active ? 'Disconnect' : 'Connect'}

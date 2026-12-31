@@ -10,6 +10,7 @@ import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES } from '../../../shared
 import { useConnectionStore } from '../../stores/connections.js';
 import { theme } from '../../theme.js';
 import { confirmAction } from '../../confirm-action.js';
+import { formatNumber } from '../../format-number.js';
 
 const PAGE_SIZE = 75;
 const EMPTY_PAGE: AuditListPage = { entries: [], total: 0, limit: PAGE_SIZE, offset: 0 };
@@ -99,7 +100,7 @@ export function ActivityLogView() {
 
   const clearFiltered = async () => {
     if (page.total === 0) return;
-    if (!await confirmAction(`Permanently delete ${page.total.toLocaleString()} log entries matching the active filters?`)) return;
+    if (!await confirmAction(`Permanently delete ${formatNumber(page.total)} log entries matching the active filters?`)) return;
     try {
       await window.cacheg.audit.clear({ filter: effectiveFilter });
       setOffset(0);
@@ -242,7 +243,7 @@ function Overview({ summary }: { summary: AuditSummary }) {
         {cards.map(([label, value, color]) => (
           <section key={label} style={styles.card}>
             <div style={styles.cardLabel}>{label}</div>
-            <div style={{ ...styles.cardValue, color }}>{typeof value === 'number' ? value.toLocaleString() : value}</div>
+            <div style={{ ...styles.cardValue, color }}>{typeof value === 'number' ? formatNumber(value) : value}</div>
           </section>
         ))}
       </div>
@@ -270,7 +271,7 @@ function TimelineChart({ points }: { points: AuditSummary['timeline'] }) {
   return (
     <div style={styles.timeline} aria-label="Operations timeline">
       {points.map((point) => (
-        <div key={point.bucketStart} title={`${new Date(point.bucketStart).toLocaleString()}: ${point.count} operations, ${point.errors} errors`} style={{ flex: 1, minWidth: 3, display: 'flex', alignItems: 'flex-end', position: 'relative', height: '100%' }}>
+        <div key={point.bucketStart} title={`${new Date(point.bucketStart).toLocaleString()}: ${formatNumber(point.count)} operations, ${formatNumber(point.errors)} errors`} style={{ flex: 1, minWidth: 3, display: 'flex', alignItems: 'flex-end', position: 'relative', height: '100%' }}>
           <span style={{ width: '100%', height: `${Math.max(3, point.count / max * 100)}%`, minHeight: 2, background: theme.colors.accent, borderRadius: '2px 2px 0 0', opacity: 0.84 }} />
           {point.errors > 0 && <span style={{ position: 'absolute', bottom: 0, width: '100%', height: `${Math.max(3, point.errors / max * 100)}%`, background: theme.colors.danger, borderRadius: '2px 2px 0 0' }} />}
         </div>
@@ -288,7 +289,7 @@ function BarList({ items }: { items: Array<{ label: string; count: number }> }) 
         <div key={item.label}>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 12, marginBottom: 4 }}>
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
-            <strong>{item.count.toLocaleString()}</strong>
+            <strong>{formatNumber(item.count)}</strong>
           </div>
           <div style={{ height: 5, borderRadius: 3, overflow: 'hidden', background: theme.colors.inputSoft }}>
             <div style={{ height: '100%', width: `${item.count / max * 100}%`, background: theme.colors.accent, borderRadius: 3 }} />
@@ -319,7 +320,7 @@ function LogTable({
   return (
     <section data-testid="activity-log-table" style={styles.tableCard}>
       <div style={styles.tableToolbar}>
-        <strong>{page.total.toLocaleString()} entries</strong>
+        <strong>{formatNumber(page.total)} entries</strong>
         <span style={{ flex: 1 }} />
         <button type="button" style={styles.dangerButton} disabled={!page.total} onClick={() => void clearFiltered()}>Delete filtered…</button>
       </div>
@@ -340,7 +341,7 @@ function LogTable({
         {!page.entries.length && <EmptyState />}
       </div>
       <div style={styles.pagination}>
-        <span>{page.total ? `${offset + 1}–${Math.min(offset + page.entries.length, page.total)} of ${page.total.toLocaleString()}` : 'No entries'}</span>
+        <span>{page.total ? `${formatNumber(offset + 1)}–${formatNumber(Math.min(offset + page.entries.length, page.total))} of ${formatNumber(page.total)}` : 'No entries'}</span>
         <span style={{ flex: 1 }} />
         <button type="button" style={styles.button} disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>Previous</button>
         <button type="button" style={styles.button} disabled={offset + page.entries.length >= page.total} onClick={() => setOffset(offset + PAGE_SIZE)}>Next</button>

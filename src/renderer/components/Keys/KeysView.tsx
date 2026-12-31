@@ -8,6 +8,7 @@ import { startListing } from './key-listing.js';
 import { compareEntries, displayName, keyBytes, keyRows, mergeEntries, toggleKeyGroup, type KeyEntry, type KeyGroupRow } from './key-names.js';
 import { KeysTable } from './KeysTable.js';
 import { formatKeyTtl } from './key-ttl.js';
+import { formatByteSize, formatNumber } from '../../format-number.js';
 
 const rowHeight = 28;
 const overscan = 8;
@@ -210,8 +211,8 @@ function KeyListing({ id, search, visible, view, searchControls }: {
 
   const page = result.page;
   const canStop = loading || (search.scope.kind === 'memcached' && page?.hasMore && !stopped && !error);
-  const count = `${result.entries.length.toLocaleString()} loaded`;
-  const status = page?.capped ? `${count} · List limit reached (${page.keyLimit.toLocaleString()} keys or ${page.byteLimit / 1024 / 1024} MiB of key names).`
+  const count = `${formatNumber(result.entries.length)} loaded`;
+  const status = page?.capped ? `${count} · List limit reached (${formatNumber(page.keyLimit)} keys or ${formatByteSize(page.byteLimit)} of key names).`
     : stopped ? `${count} · Listing stopped.`
       : loading ? `${count} · Searching for keys…`
         : error ? count
@@ -397,7 +398,7 @@ function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, 
             }}>
             {group ? <Chevron open={open} /> : <Icon name="key" size={12} />}
             <span className="keys-row-name">{name}</span>
-            {group && <small aria-label={`${row.count.toLocaleString()} loaded keys`}>{row.count.toLocaleString()}</small>}
+            {group && <small aria-label={`${formatNumber(row.count)} loaded keys`}>{formatNumber(row.count)}</small>}
             {(key?.keyType || info) && <small>{key?.keyType ?? (info?.exists ? info.kind : 'Gone')}</small>}
             {info?.exists && <small>{formatKeyTtl(info.ttl)}</small>}
           </button>;
@@ -430,7 +431,7 @@ function KeyDetails({ id, scope, entry, foreground }: { id: string; scope: KeySc
       {metadata?.exists && <>
         <dt>Type</dt><dd>{metadata.kind}</dd>
         <dt>TTL</dt><dd>{formatKeyTtl(metadata.ttl)}</dd>
-        {metadata.size !== null && <><dt>Size</dt><dd>{metadata.size.toLocaleString()} bytes ({metadata.sizeKind})</dd></>}
+        {metadata.size !== null && <><dt>Size</dt><dd>{formatByteSize(metadata.size, true)} · {metadata.sizeKind}</dd></>}
       </>}
     </dl>
     {!state && <p role="status">Loading metadata…</p>}

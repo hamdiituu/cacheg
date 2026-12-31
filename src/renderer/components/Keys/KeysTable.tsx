@@ -6,6 +6,7 @@ import { detailRequirement, filterKeys, keyColumns, sortKeys, tableColumns, tabl
 import { KeyFilterEditor } from './KeyFilterEditor.js';
 import { useKeyDetails } from './use-key-details.js';
 import { formatKeyTtl } from './key-ttl.js';
+import { formatByteSize, formatNumber } from '../../format-number.js';
 
 const rowHeight = 28;
 const headerHeight = 32;
@@ -200,8 +201,8 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
       filters={filters} types={types}
       redis={scope.kind === 'redis'} onChange={applyFilters} onClose={closeEditor} />}
     {(filtered || pending > 0 || running) && <div className="keys-table-options" aria-label="Table results">
-      <span role="status">{filtered ? `${ordered.length.toLocaleString()} of ${entries.length.toLocaleString()} loaded` : ''}
-        {pending > 0 && `${filtered ? ' · ' : ''}${pending.toLocaleString()} pending`}
+      <span role="status">{filtered ? `${formatNumber(ordered.length)} of ${formatNumber(entries.length)} loaded` : ''}
+        {pending > 0 && `${filtered ? ' · ' : ''}${formatNumber(pending)} pending`}
         {running && ' · Reading details…'}</span>
       {running && <button type="button" className="btn" onClick={stop}>Stop details</button>}
       {!running && pending > 0 && <button type="button" className="btn" onClick={resume}>Continue details</button>}
@@ -281,7 +282,7 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
               <td>{entry.keyType ?? (metadata ? metadata.exists ? metadata.kind : 'Gone' : '—')}</td>
               {scope.kind !== 'hazelcast' && <>
                 <td>{metadata?.exists ? formatKeyTtl(metadata.ttl) : '—'}</td>
-                <td>{metadata?.size != null ? `${metadata.size.toLocaleString()} B` : '—'}</td>
+                <td>{metadata?.size != null ? formatByteSize(metadata.size) : '—'}</td>
               </>}
             </tr>;
           })}

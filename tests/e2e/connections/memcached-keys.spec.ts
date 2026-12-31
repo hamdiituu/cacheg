@@ -51,8 +51,8 @@ async function openKeys(page: Page, { address, port }: AddressInfo) {
   return page.getByRole('region', { name: 'Keys', exact: true });
 }
 
-function dumpLine(key: string): string {
-  return `key=${encodeURIComponent(key)} exp=-1 size=3\n`;
+function dumpLine(key: string, size = 3): string {
+  return `key=${encodeURIComponent(key)} exp=-1 size=${size}\n`;
 }
 
 test('explains a busy or refused Memcached snapshot and opens a typed binary name', async ({ cacheg }) => {
@@ -63,7 +63,7 @@ test('explains a busy or refused Memcached snapshot and opens a typed binary nam
     (socket) => { socket.write(refusal + '\r\n'); },
     (line) => {
       metadataCommand = line;
-      return line === `mg ${key} b s t u` ? 'HD s3 t1783' : 'EN';
+      return line === `mg ${key} b s t u` ? 'HD s3628 t1783' : 'EN';
     },
   );
   cacheg.onCleanup(fixture.close);
@@ -84,7 +84,7 @@ test('explains a busy or refused Memcached snapshot and opens a typed binary nam
   await keys.getByRole('button', { name: 'Open key', exact: true }).click();
 
   const details = keys.getByRole('region', { name: 'Key details' });
-  await expect(details).toContainText('3 bytes (value)');
+  await expect(details).toContainText('3.5 KiB (3,628 bytes) · value');
   await expect(details.getByText('"a:\\x00\\xff"', { exact: true })).toBeVisible();
   await expect(details.getByText('29 min 43 s', { exact: true })).toBeVisible();
   expect(metadataCommand).toBe(`mg ${key} b s t u`);
@@ -94,7 +94,7 @@ test('groups Memcached at the first pause and anchors the viewport during a late
   let dump: Socket | undefined;
   const fixture = await memcachedFixture((socket) => {
     dump = socket;
-    socket.write(Array.from({ length: 256 }, (_, i) => dumpLine(`z:deep:key-${String(i).padStart(4, '0')}`)).join(''));
+    socket.write(Array.from({ length: 256 }, (_, i) => dumpLine(`z:deep:key-${String(i).padStart(4, '0')}`, i === 0 ? 3628 : 3)).join(''));
   });
   cacheg.onCleanup(fixture.close);
   const { page } = await cacheg.launch();
@@ -159,7 +159,9 @@ test('groups Memcached at the first pause and anchors the viewport during a late
   await keys.getByRole('button', { name: 'Clear all filters', exact: true }).click();
   const rowInTable = table.getByRole('row').filter({ hasText: 'z:deep:key-0000' });
   await expect(rowInTable.getByRole('cell', { name: 'No expiry', exact: true })).toBeVisible();
-  await expect(rowInTable.getByRole('cell', { name: '3 B', exact: true })).toBeVisible();
+  await expect(rowInTable.getByRole('cell', { name: '3.5 KiB', exact: true })).toBeVisible();
+  await expect(table.getByRole('row').filter({ hasText: 'z:deep:key-0001' })
+    .getByRole('cell', { name: '3 B', exact: true })).toBeVisible();
   await expect(table).toHaveAttribute('aria-rowcount', '2305');
 });
 

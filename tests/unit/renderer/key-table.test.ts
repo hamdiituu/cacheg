@@ -79,3 +79,13 @@ it('filters opaque Hazelcast keys by shown hex and by known serialized key type'
   expect(detailRequirement('redis', {}, { column: 'size', direction: 'ascending' })).toBe(2);
   expect(detailRequirement('redis', { type: 'hash' })).toBe(1);
 });
+
+it('sorts and filters sizes by exact bytes even when their labels round alike', () => {
+  const larger = { binary: 'larger', snapshot: metadata('item', null, 3628) };
+  const smaller = { binary: 'smaller', snapshot: metadata('item', null, 3590) };
+  const entries = [larger, smaller];
+  const cache = new Map<string, KeyMetadata>();
+  expect(sortKeys(entries, 'memcached', { column: 'size', direction: 'ascending' }, cache)).toEqual([smaller, larger]);
+  expect(filterKeys(entries, 'memcached', { size: { mode: 'more', value: 3600, unit: 'B' } }, cache, new Set(), 0))
+    .toEqual([larger]);
+});
