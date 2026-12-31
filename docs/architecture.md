@@ -1,7 +1,9 @@
 # Architecture
 
 - `src/renderer` holds React views and Zustand stores. The editor uses
-  Monaco's plain-text mode. The sidebar lists profiles, live key scopes and saved notes.
+  Monaco's plain-text mode for notes and large JSON values. Smaller value
+  drafts use native input controls. The sidebar lists profiles, live key scopes
+  and saved notes.
 - `src/shared` defines the domain, request schemas and desktop API.
   `src/tauri/main.tsx` connects the API to Tauri.
 - `src-tauri/src` contains the desktop shell, IPC handlers, SQLite repositories,
@@ -44,7 +46,9 @@ Keys tabs are scoped to a profile and its database or map. Their display
 preferences and scope use the normal workspace layout. A restored tab prompts
 for a connection. Searches, loaded names, selected keys and metadata live in
 memory. A sidebar key opens a value tab. An unpinned tab without pending edits
-can be reused. Value tabs and their names are kept out of workspace snapshots.
+can be reused. The sidebar highlights the active key from either a value tab
+or the details pane. Value tabs and selected key names are kept out of
+workspace snapshots.
 
 The renderer shares a listing by profile, scope, pattern and type. Sidebar
 and tab consumers of the same listing request pages from the same cursor.
@@ -108,7 +112,9 @@ read snapshots in memory. Writes use a separate validated request.
 
 The viewport and key details use the same TTL formatting. Remaining time
 shows up to two nonzero units from days, hours, minutes and seconds. A
-positive fractional second rounds up. Zero and expired TTLs read `0 s`.
+positive fractional second rounds up. Visible expiry labels update once a
+second. A known deadline within 60 seconds shows **Expiring soon**. An elapsed
+deadline shows **0 s · Expired** until the server confirms the key state.
 
 The table uses resizable columns and virtualizes rows in the same listing as
 the List view. Memcached time and item size come from the dump snapshot.
@@ -159,8 +165,9 @@ keys it checked and can pause or continue. Sort and filter results settle
 together after the sweep pauses or ends. Text and exact decimal comparisons
 use the same operations as the value table. The value preview column compares
 the displayed prefix or sample before its label. A JSON field is Missing only
-if a complete value was checked and the field was absent. A truncated value
-gives Unknown for every field. Repeated names have distinct columns by
+if a complete JSON object was checked and the field was absent. Field cells
+are blank for confirmed non-object values, including collection samples. A
+truncated or uninspectable JSON prefix keeps its unknown or skipped status. Repeated names have distinct columns by
 occurrence. Up to 100 fields with names of at most 256 UTF-16 units can be
 discovered and up to 16 displayed.
 
@@ -232,6 +239,19 @@ numbers, escapes, member order and duplicate names survive. Formatting has a
 as original text. The text view requires valid UTF-8 unless the server's
 serializer provided a decoded scalar.
 
+JSON syntax uses the dark and light theme tokens for properties, strings,
+escapes, numbers, booleans, null and punctuation. Native draft inputs keep
+selection, undo and composition while a read-only mirror colours their text.
+The mirror is hidden during IME composition. Syntax colour is bounded to
+16,384 UTF-16 units and 1,024 tokens in a value and 64 tokens per table cell.
+The view or draft shows a limit message when colour is off. Complete JSON
+larger than 64 Ki UTF-16 units opens as original text in the viewport-rendered
+editor. Formatting remains available explicitly. Tables distinguish field
+names, strings, numbers, booleans, null, ISO date strings and binary bytes.
+Empty cells with a known empty value read **Empty**. Type badges share one
+palette across the sidebar, Keys views, details and create form. The sidebar
+uses types from listing snapshots or its existing metadata reads.
+
 Each open value read uses a separate session with a dedicated transport and write snapshot.
 Stop, a replacement key, reload, detail or tab close, and disconnect destroy
 the current session. The renderer also checks that a reply belongs to the
@@ -248,7 +268,7 @@ read-only. Hazelcast supports String, Boolean, the primitive numeric
 serializers, BigInteger, BigDecimal and JSON. Its editor keeps the Java
 serializer. New Hazelcast keys use the String serializer in the selected map.
 Memcached supports text, JSON and hex with the original client flags.
-Binary byte values use hex. Valid JSON opens in JSON format with readable indentation. Format retains
+Binary byte values use hex. Small valid JSON values open in JSON format with readable indentation. Format retains
 number tokens, escapes, member order and repeated fields. Saving a draft
 that matches its initial display uses the original source bytes. Replacing
 JSON with invalid JSON syntax requires selecting Text. During editing the
@@ -260,8 +280,15 @@ enabling Overwrite. Reviewing lists shows the current item at the original
 index. Cancel is the default when confirming the deletion of a key or an
 item. Selection changes, reloads, tab close, disconnect and window close ask
 before discarding changed drafts. The in-app dialog defaults to Keep editing.
-Read-only profiles show their status alongside the key controls. The sidebar
-menus expose the same guarded create and delete actions for writable profiles.
+Read-only profiles show their status alongside the key controls. Connected
+writable profiles show **New key** on their server, database and map rows and
+in the Keys tab, including its empty state. Redis and Valkey server rows
+target the profile database. A Hazelcast server without maps prompts for a
+destination map name, up to 256 UTF-16 units. The create form uses the selected
+destination and existing write guards. After confirmation, the sidebar opens
+the scope and any colon-delimited folders, scrolls to the new key and
+highlights it while its value opens. The sidebar menus expose the same
+guarded create and delete actions.
 Copy name copies text when it can be represented faithfully. For binary names
 and Hazelcast serialized keys, it copies exact Base64 and reports the encoding.
 A confirmed write updates loaded listings and refreshes value and metadata

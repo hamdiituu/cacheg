@@ -162,7 +162,7 @@ test('tests a draft and browses the Keys tab on a read-only Redis connection', a
   await group.click();
   await list.getByRole('treeitem', { name: /^binary:/ }).click();
   const binaryRow = list.getByRole('treeitem').filter({ hasText: '"\\x00\\xff\\x0a"' });
-  await expect(binaryRow).toContainText('string');
+  await expect(binaryRow).toContainText('String');
   await binaryRow.click();
   const details = keys.getByRole('region', { name: 'Key details' });
   await expect(details.getByText('"root:binary:\\x00\\xff\\x0a"', { exact: true })).toBeVisible();

@@ -1,4 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { KeyTypeBadge } from './KeyColours.js';
+import { largeJsonLength } from './large-value.js';
+import { ValueTextInput } from './ValueTextInput.js';
 import type { EditableKind, EncodedValue, KeyScope, KeyTtl, KeyWrite, ValueCell, ValueFormat } from '../../../shared/domain/index.js';
 import { VALUE_MAX_BYTES, VALUE_ROW_BYTES } from '../../../shared/domain/index.js';
 import { keyBytes } from './key-names.js';
@@ -9,6 +12,10 @@ import { registerValueDraft } from './value-drafts.js';
 
 export type EditMode = 'create' | 'save' | 'addItem' | 'saveItem' | 'ttl';
 const empty: EncodedValue = { format: 'text', text: '' };
+function openDraft(value: EncodedValue): EncodedValue {
+  if (value.format !== 'json' || value.text.length <= largeJsonLength) return formatDraft(value);
+  return { ...value, text: value.text.replace(/\r\n?/g, '\n') };
+}
 
 export function ValueEditor({ id, tabId, scope, mode, kind: currentKind, cells, single, currentTtl, busy, disabled, overwrite, onSave, onCancel, onDiscard }: {
   id: string; tabId: string; scope: KeyScope; mode: EditMode; kind: EditableKind; cells?: ValueCell[]; single?: EncodedValue; currentTtl?: KeyTtl;
@@ -19,7 +26,7 @@ export function ValueEditor({ id, tabId, scope, mode, kind: currentKind, cells, 
   const [opened] = useState(() => {
     const value = single ?? (mode === 'saveItem' && (currentKind === 'list' || currentKind === 'hash') ? initialValue(cells?.[1]) : empty);
     const member = mode === 'saveItem' ? initialValue(cells?.[0]) : empty;
-    return { value, member, valueDraft: formatDraft(value), memberDraft: formatDraft(member),
+    return { value, member, valueDraft: openDraft(value), memberDraft: openDraft(member),
       score: currentKind === 'zset' && cells?.[1]?.kind === 'text' ? cells[1].value : '0',
       expiry: initialExpiry(scope.kind, mode === 'ttl' ? currentTtl : undefined) };
   });
@@ -86,10 +93,11 @@ export function ValueEditor({ id, tabId, scope, mode, kind: currentKind, cells, 
           {(scope.kind === 'redis' ? redisKinds : hazelcast ? hazelcastKinds : ['item'] as const)
             .map((option) => <option key={option} value={option}>{kindNames[option]}</option>)}
         </select></label>
+        <KeyTypeBadge type={kind} />
       </div>}
-      {showMember && <ValueInput label={kind === 'hash' ? 'Field' : 'Member'} value={member} onChange={setMember} binary={memberHex} wasJson={opened.member.format === 'json'} />}
+      {showMember && <ValueInput label={kind === 'hash' ? 'Field' : 'Member'} value={member} onChange={setMember} disabled={busy || disabled} binary={memberHex} wasJson={opened.member.format === 'json'} />}
       {showValue && <ValueInput label={kind === 'list' ? 'List item' : 'Value'} value={value} onChange={setValue}
-        binary={valueHex} wasJson={opened.value.format === 'json'} type={hazelcast ? kind : undefined} />}
+        disabled={busy || disabled} binary={valueHex} wasJson={opened.value.format === 'json'} type={hazelcast ? kind : undefined} />}
       {kind === 'zset' && mode !== 'ttl' && <label className="form-field">Score
         <input className="form-input" value={score} onChange={(event) => setScore(event.target.value)} maxLength={128} />
       </label>}
@@ -134,10 +142,11 @@ export function ValueEditor({ id, tabId, scope, mode, kind: currentKind, cells, 
   </form>;
 }
 
-function ValueInput({ label, value, onChange, binary, wasJson, type }: {
-  label: string; value: EncodedValue; onChange(value: EncodedValue): void; binary?: boolean; wasJson?: boolean; type?: EditableKind;
+function ValueInput({ label, value, onChange, binary, wasJson, type, disabled }: {
+  label: string; value: EncodedValue; onChange(value: EncodedValue): void; binary?: boolean; wasJson?: boolean; type?: EditableKind; disabled?: boolean;
 }) {
   const [formatError, setFormatError] = useState(false);
+  const inputId = useId();
   const json = value.format === 'json' || type === 'json';
   return <>
     <div className="keys-value-actions">
@@ -155,12 +164,13 @@ function ValueInput({ label, value, onChange, binary, wasJson, type }: {
       }}>Format</button>}
     </div>
     {formatError && <p className="error-banner" role="alert">Enter valid JSON before formatting.</p>}
-    <label className={`form-field${type === 'boolean' ? '' : ' keys-editor-text'}`}>{label}
-      {type === 'boolean' ? <select className="form-input" value={value.text} onChange={(event) => onChange({ format: 'text', text: event.target.value })}>
+    <div className={`form-field${type === 'boolean' ? '' : ' keys-editor-text'}`}>
+      <label htmlFor={inputId}>{label}</label>
+      {type === 'boolean' ? <select id={inputId} className="form-input" value={value.text} onChange={(event) => onChange({ format: 'text', text: event.target.value })}>
         <option value="" disabled>Choose a boolean</option><option value="true">true</option><option value="false">false</option>
-      </select> : <textarea className="form-input" rows={4} maxLength={6_291_456} value={value.text}
-        spellCheck={false} onChange={(event) => { setFormatError(false); onChange({ ...value, text: event.target.value }); }} />}
-    </label>
+      </select> : <ValueTextInput id={inputId} label={label} value={value.text} json={json} disabled={disabled}
+        onChange={(text) => { setFormatError(false); onChange({ ...value, text }); }} />}
+    </div>
   </>;
 }
 

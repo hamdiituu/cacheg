@@ -32,7 +32,7 @@ interface WorkspaceState extends PersistedWorkspace {
 }
 
 export interface ValueTarget { scope: KeyScope; entry: KeyEntry; action?: 'delete' }
-export interface LiveTab extends WorkspaceTab { keyTarget?: ValueTarget; keyAction?: 'create' }
+export interface LiveTab extends WorkspaceTab { keyTarget?: ValueTarget; inlineKey?: Pick<ValueTarget, 'scope' | 'entry'>; keyAction?: 'create' }
 
 const welcome: WorkspaceTab = { id: 'welcome', kind: 'welcome', title: 'Welcome', connectionId: null };
 

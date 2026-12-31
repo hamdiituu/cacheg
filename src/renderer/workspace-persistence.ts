@@ -12,7 +12,7 @@ export function workspaceSnapshot({ tabs, activeTabId, groups, sidebarWidth }: O
   const total = keptGroups.reduce((sum, group) => sum + group.weight, 0);
   const layout = keptGroups.map((group) => ({ ...group, weight: group.weight / total }));
   return {
-    tabs: saved.map(({ keyAction: _keyAction, ...tab }) => ({
+    tabs: saved.map(({ keyAction: _keyAction, inlineKey: _inlineKey, ...tab }) => ({
       ...tab,
       title: redactText(tab.title),
       editorContent: containsKnownSecretMaterial(tab.editorContent) ? undefined : tab.editorContent,

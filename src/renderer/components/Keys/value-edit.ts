@@ -124,8 +124,4 @@ export function ttlNote(scope: KeyScope['kind']) {
   return 'The server sets expiry in milliseconds.';
 }
 
-export const kindNames: Record<EditableKind, string> = {
-  string: 'String', hash: 'Hash', list: 'List', set: 'Set', zset: 'Sorted set', item: 'Item',
-  byte: 'Byte', short: 'Short', integer: 'Integer', long: 'Long', float: 'Float', double: 'Double',
-  biginteger: 'BigInteger', bigdecimal: 'BigDecimal', boolean: 'Boolean', json: 'JSON',
-};
+export { keyTypeLabels as kindNames } from './value-kinds.js';
