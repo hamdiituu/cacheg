@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { JSON_KEY_TYPE } from '../../../shared/domain/index.js';
 import type { ConnectionProfile, KeyDatabase, KeyMetadata, KeyScope, KeySearch, KeyWrite, KeyView, ValueView } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
 import { useWorkspaceStore, type LiveTab } from '../../stores/workspace.js';
@@ -19,6 +20,12 @@ import { formatByteSize, formatNumber } from '../../format-number.js';
 const rowHeight = 28;
 const overscan = 8;
 const emptyRows = keyRows([], false, new Set());
+
+/** Only some Redis and Valkey servers have the JSON document type. */
+const useHasJson = (id: string) => useConnectionStore((state) => {
+  const live = state.states[id];
+  return live?.status === 'connected' && live.server.json === true;
+});
 
 export function KeysView({ tab, visible }: { tab: LiveTab; visible: boolean }) {
   return tab.keyTarget ? <ValueTab tab={tab} target={tab.keyTarget} /> : <KeysBrowserTab tab={tab} visible={visible} />;
@@ -100,6 +107,7 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
   const initialScope = tab.keyScope;
   const [pattern, setPattern] = useState('');
   const [type, setType] = useState('');
+  const json = useHasJson(profile.id);
   const redis = !hazelcast && !memcached;
   const [database, setDatabase] = useState(String(initialScope?.kind === 'redis' ? initialScope.database : profile.database));
   const [keyspace, setKeyspace] = useState<{ connectedAt: number; databases: KeyDatabase[] | null }>();
@@ -108,6 +116,7 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
   const [map, setMap] = useState(initialScope?.kind === 'hazelcast' ? initialScope.map : '');
   const [mapRevision, refreshMaps] = useState(0);
   const [createMap, setCreateMap] = useState('');
+  const [namingMap, setNamingMap] = useState(false);
   const [query, setQuery] = useState<Query | null>(() => (hazelcast && initialScope?.kind !== 'hazelcast') || connectedAt === undefined ? null : {
     revision: 0,
     search: { scope: initialScope ?? (memcached ? { kind: 'memcached' } : { kind: 'redis', database: profile.database }), pattern: '', keyType: null },
@@ -210,6 +219,8 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
           setMaps((previous) => ({ ...previous, loading: true, error: '' }));
           refreshMaps((revision) => revision + 1);
         }}>Refresh maps</button>
+        {query && !profile.readOnly && connectedAt !== undefined && !namingMap &&
+          <button className="btn" type="button" onClick={() => setNamingMap(true)}>New map</button>}
       </> : <>
         {!memcached && <label className="form-field">Database
           <input className="form-input keys-database" type="number" required min={0} max={2_147_483_647}
@@ -224,6 +235,7 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
           <select className="form-input" aria-label="Type" value={type} onChange={(event) => setType(event.target.value)}>
             <option value="">All types</option>
             {['string', 'hash', 'list', 'set', 'zset', 'stream', 'vectorset'].map((kind) => <option key={kind}>{kind}</option>)}
+            {(json || type === JSON_KEY_TYPE) && <option value={JSON_KEY_TYPE}>JSON</option>}
           </select>
         </label>}
         <button className="btn btn-primary" type="submit">Search</button>
@@ -241,17 +253,26 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
           onClick={() => chooseDatabase(database)}>DB {database} · {formatNumber(keys)} {keys === 1 ? 'key' : 'keys'}</button>)}
       </div>}
     </div>}
-    {hazelcast && !query && !profile.readOnly && connectedAt !== undefined && !maps.loading && !maps.error &&
-      (tab.keyAction === 'create' ? <form className="keys-controls" aria-label="New key destination" onSubmit={(event) => {
+    {hazelcast && (!query || namingMap) && !profile.readOnly && connectedAt !== undefined && !maps.loading && !maps.error &&
+      (tab.keyAction === 'create' || namingMap ? <form className="keys-controls" aria-label="New key destination" onSubmit={(event) => {
         event.preventDefault();
         if (!createMap.trim()) return;
-        setMap(createMap);
-        search({ kind: 'hazelcast', map: createMap }, true);
+        void canLeaveValueTabs([tab.id]).then((allowed) => {
+          if (!allowed) return;
+          setNamingMap(false);
+          setMap(createMap);
+          search({ kind: 'hazelcast', map: createMap }, true);
+          useWorkspaceStore.getState().updateTab(tab.id, { keyAction: 'create' });
+        });
       }}>
         <label className="form-field">Map name<input className="form-input" required maxLength={256} autoFocus
           value={createMap} onChange={(event) => setCreateMap(event.target.value)} /></label>
-        <button className="btn" type="button" onClick={() => useWorkspaceStore.getState().updateTab(tab.id, { keyAction: undefined })}>Cancel</button>
+        <button className="btn" type="button" onClick={() => {
+          setNamingMap(false);
+          useWorkspaceStore.getState().updateTab(tab.id, { keyAction: undefined });
+        }}>Cancel</button>
         <button className="btn btn-primary" type="submit">Continue</button>
+        <p className="keys-write-note">Hazelcast creates a new map with its first entry.</p>
       </form> : <div className="keys-controls"><NewKeyButton onOpen={() => useWorkspaceStore.getState().updateTab(tab.id, { keyAction: 'create' })} /></div>)}
     {maps.error && <p className="error-banner" role="alert">{maps.error}</p>}
     {query && <KeyListing key={query.revision} retryError={query.revision > 0} tab={tab} profile={profile} connectedAt={connectedAt} search={query.search} visible={visible} view={view}
@@ -273,6 +294,7 @@ function KeyListing({ retryError, tab, profile, connectedAt, search, visible, vi
   detailView: ValueView; onDetailView(view: ValueView): void;
 } & PreviewColumns) {
   const { id } = profile;
+  const json = useHasJson(id);
   const active = useRef<ReturnType<typeof acquireListing> | null>(null);
   const foreground = useRef(0);
   const groupOnArrival = search.scope.kind === 'redis';
@@ -442,7 +464,7 @@ function KeyListing({ retryError, tab, profile, connectedAt, search, visible, vi
     {error && <p className="error-banner" role="alert">{error}</p>}
     {manualError && <p className="error-banner" role="alert">{manualError}</p>}
     {creating && <div className="keys-create">
-      <ValueEditor id={id} tabId={tab.id} scope={search.scope} mode="create" kind={search.scope.kind === 'memcached' ? 'item' : 'string'}
+      <ValueEditor id={id} tabId={tab.id} scope={search.scope} json={json} mode="create" kind={search.scope.kind === 'memcached' ? 'item' : 'string'}
         busy={saving} disabled={connectedAt === undefined || profile.readOnly} onSave={(input) => void create(input)}
         onDiscard={() => setCreating(false)} onCancel={() => void canLeaveValueTabs([tab.id]).then((allowed) => { if (allowed) setCreating(false); })} />
       {createError && <p className="error-banner" role="alert">{createError}</p>}

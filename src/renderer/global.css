@@ -638,6 +638,16 @@ input[type='radio'] { accent-color: var(--color-accent); }
 .keys-value-editor select { max-width: 220px; }
 .keys-value-editor textarea { resize: vertical; }
 .keys-review-item { margin: 0; max-height: 100px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.keys-item-rows { display: grid; gap: 8px; justify-items: start; min-width: 0; }
+.keys-item-group { display: grid; gap: 6px; justify-items: start; width: 100%; min-width: 0; }
+.keys-item-group + .keys-item-group[data-entry="true"] { border-top: 1px solid var(--color-border); padding-top: 8px; }
+.keys-item-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; width: 100%; min-width: 0; }
+.keys-item-cell { flex: 1 1 290px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 6px; align-items: start; min-width: 0; }
+.keys-item-cell > .error-banner { grid-column: 1 / -1; grid-row: 2; }
+.keys-item-cell > .keys-value-actions { flex-direction: column; align-items: stretch; margin: 0; }
+.keys-value-editor .keys-item-cell .value-text-layer > textarea { flex: none; height: 36px; min-height: 36px; resize: vertical; }
+.keys-item-row > .btn-quiet { align-self: center; }
+.keys-item-score { flex: 0 1 130px; }
 .keys-write-note { color: var(--color-text-muted); margin: 0; font-size: 12px; }
 .keys-write-dialog { width: min(440px, 90vw); background: var(--color-panel); color: var(--color-text); border: 1px solid var(--color-border); border-radius: 6px; }
 .keys-write-dialog p { overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }

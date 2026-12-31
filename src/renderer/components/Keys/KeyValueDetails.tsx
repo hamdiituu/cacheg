@@ -188,7 +188,7 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
         <div className="keys-value-actions">
           {canWrite && !writeError && !draft && <>
             {!collection && <button className="btn" type="button" onClick={() => begin('save')}>Edit value</button>}
-            {collection && <button className="btn" type="button" onClick={() => begin('addItem')}>Add item</button>}
+            {collection && <button className="btn" type="button" onClick={() => begin('addItem')}>{kind === 'stream' ? 'Add entry' : 'Add item'}</button>}
             <button className="btn" type="button" onClick={() => begin('ttl')}>Edit TTL</button>
             <button className="btn" type="button" onClick={() => setDeleteTarget({ title: 'Delete key', label: '' })}>Delete key</button>
           </>}
@@ -262,7 +262,7 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
     {page?.single?.flags && page.single.flags !== '0' ? <p className="keys-message">Non-zero client flags may indicate compression or serialization. Hex shows the stored bytes.</p> : null}
     {page?.status === 'missing' && <p role="status">This key is no longer present. It may have expired or been deleted.</p>}
     {page?.status === 'changed' && <p role="status">This key changed type. Reload to read the new value.</p>}
-    {page?.status === 'unsupported' && <p role="status">This type cannot be shown yet.</p>}
+    {page?.status === 'unsupported' && <p role="status">CacheG cannot show or edit this type yet.</p>}
     {page?.status === 'large' && <p role="status">
       {metadata?.size != null && formatByteSize(metadata.size, true)} value exceeds the {previewLabel} automatic read limit.
       {metadata?.size != null && metadata.size > VALUE_MAX_BYTES ? ` The maximum is ${maxLabel}.` : ''}
@@ -295,7 +295,7 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
     {!draft && selected && <section className="keys-value-item" aria-label="Selected item">
       <div className="keys-value-actions">
         <strong>Selected item</strong>
-        {canWrite && !writeError && selectedCells && !draft && <>
+        {canWrite && !writeError && selectedCells && !draft && kind !== 'stream' && <>
           <button className="btn" type="button" onClick={() => begin('saveItem', selectedCells)}>Edit item</button>
           <button className="btn" type="button" onClick={() => setDeleteTarget({ title: 'Delete item', row: selected.id,
             label: `${kind === 'hash' ? 'field' : kind === 'list' ? 'list item at index' : 'member'} ${selected.columnValue('0') ?? ''}` })}>Delete item</button>

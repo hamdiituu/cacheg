@@ -311,12 +311,12 @@ test('uses the selected Hazelcast map and asks for a destination when the server
   await destination.getByLabel('Map name').fill('First map');
   await destination.getByRole('button', { name: 'Continue' }).click();
 
-  async function createMapKey(name: string) {
+  async function createMapKey(name: string, map = 'First map') {
     const form = keys(page).getByRole('form', { name: 'Create key' });
     await form.getByLabel('New key name').fill(name);
     await form.getByRole('textbox', { name: 'Value', exact: true }).fill('data');
     await form.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(page.locator('html')).toHaveAttribute('data-created-map', 'First map');
+    await expect(page.locator('html')).toHaveAttribute('data-created-map', map);
     await expect(row(page, name)).toHaveAttribute('aria-selected', 'true');
     await expect(details(page).getByLabel('TEXT value', { exact: true })).toHaveText('data');
   }
@@ -327,4 +327,9 @@ test('uses the selected Hazelcast map and asks for a destination when the server
   await newKey(map).click();
   await createMapKey('second');
   await expect(row(page, 'first')).toHaveAttribute('aria-selected', 'false');
+
+  await keys(page).getByRole('button', { name: 'New map', exact: true }).click();
+  await destination.getByLabel('Map name').fill('Second map');
+  await destination.getByRole('button', { name: 'Continue' }).click();
+  await createMapKey('third', 'Second map');
 });

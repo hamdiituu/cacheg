@@ -262,9 +262,17 @@ socket nor the metadata socket.
 ## Key writes and expiry
 
 Writable profiles can create a key, edit a fully read value, change a key's
-expiry or delete it. Redis and Valkey support strings, hashes, lists, sets
-and sorted sets. A collection is created with its first item. Streams remain
-read-only. Hazelcast supports String, Boolean, the primitive numeric
+expiry or delete it. Redis and Valkey support strings, hashes, lists, sets,
+sorted sets and streams. A new collection or stream can start with up to 200
+items or stream fields, written together or not at all. Each row is limited to
+256 KiB and one write to 2 MiB. Repeated hash fields and repeated members are
+refused. New stream entries take the server's IDs or increasing explicit IDs.
+Streams stay append-only: a new entry is checked against the last ID, and
+existing entries cannot be edited. An append does not conflict with entries
+that producers add meanwhile. Servers with the JSON.SET command, checked at
+connect, also offer the JSON document type (`ReJSON-RL`). CacheG reads and
+replaces the whole document and restores its expiry in the same script.
+Vector sets are view-only. Time series cannot be shown or created. Hazelcast supports String, Boolean, the primitive numeric
 serializers, BigInteger, BigDecimal and JSON. Its editor keeps the Java
 serializer. New Hazelcast keys use the String serializer in the selected map.
 Memcached supports text, JSON and hex with the original client flags.
@@ -284,7 +292,8 @@ Read-only profiles show their status alongside the key controls. Connected
 writable profiles show **New key** on their server, database and map rows and
 in the Keys tab, including its empty state. Redis and Valkey server rows
 target the profile database. A Hazelcast server without maps prompts for a
-destination map name, up to 256 UTF-16 units. The create form uses the selected
+destination map name, up to 256 UTF-16 units. **New map** asks for one on a
+server that already has maps. The create form uses the selected
 destination and existing write guards. After confirmation, the sidebar opens
 the scope and any colon-delimited folders, scrolls to the new key and
 highlights it while its value opens. The sidebar menus expose the same
@@ -310,7 +319,8 @@ the key is removed from loaded views. Unconfirmed writes are never retried.
   Collection creation with a TTL needs TYPE, the collection add command and
   PEXPIRE. List removal needs TYPE, LINDEX, LPOS, LSET and LREM. Set renames
   need TYPE, SISMEMBER, SADD and SREM. Sorted set renames need TYPE, ZSCORE,
-  ZADD and ZREM. These scripts need EVAL and access to the key. Existing-key
+  ZADD and ZREM. Streams need XADD. JSON needs JSON.GET, JSON.SET, PTTL and
+  PEXPIRE. These scripts need EVAL and access to the key. Existing-key
   writes also need WATCH, MULTI, EXEC and access to the relevant read commands.
 - **Memcached.** Reads take the value and CAS token from the same response.
   CacheG brackets remaining expiry with the server's clock to identify its

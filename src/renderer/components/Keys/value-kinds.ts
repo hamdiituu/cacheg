@@ -1,3 +1,4 @@
+import { JSON_KEY_TYPE } from '../../../shared/domain/index.js';
 import type { JsonNode } from './value-json.js';
 
 export type CellKind = 'text' | 'number' | 'boolean' | 'null' | 'date' | 'binary' | 'field' | 'json' | 'muted';
@@ -27,6 +28,6 @@ export const keyTypeLabels = {
 } as const;
 
 export function keyTypeKind(type: string) {
-  const lower = type.toLowerCase();
+  const lower = type === JSON_KEY_TYPE ? 'json' : type.toLowerCase();
   return Object.hasOwn(keyTypeLabels, lower) ? lower as keyof typeof keyTypeLabels : 'other';
 }

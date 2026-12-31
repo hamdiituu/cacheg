@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, KEY_VIEWS, VALUE_VIEWS, SERVER_TYPES, TAB_KINDS } from '../domain/index.js';
+import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, JSON_KEY_TYPE, KEY_VIEWS, KEY_WRITE_ITEMS, VALUE_VIEWS, SERVER_TYPES, TAB_KINDS } from '../domain/index.js';
 
 const empty = z.strictObject({});
 const id = z.string().min(1).max(120);
@@ -104,7 +104,7 @@ export const ipcSchemas = {
   'cacheg:conn:cancel-test': z.strictObject({ requestId: id }),
   'cacheg:keys:start': z.strictObject({
     ...listingFields, scope: keyScope, pattern: z.string().max(1024),
-    keyType: z.enum(['string', 'hash', 'list', 'set', 'zset', 'stream', 'vectorset']).nullable(),
+    keyType: z.enum(['string', 'hash', 'list', 'set', 'zset', 'stream', 'vectorset', JSON_KEY_TYPE]).nullable(),
   }),
   'cacheg:keys:next': z.strictObject(listingFields),
   'cacheg:keys:stop': z.strictObject(listingFields),
@@ -116,10 +116,15 @@ export const ipcSchemas = {
   'cacheg:keys:value-stop': z.strictObject(listingFields),
   'cacheg:keys:write': z.strictObject({
     ...listingFields, action: z.enum(['create', 'save', 'addItem', 'saveItem', 'deleteItem', 'delete', 'ttl']),
-    kind: z.enum(['string', 'hash', 'list', 'set', 'zset', 'item', 'boolean', 'byte', 'short', 'integer', 'long',
+    kind: z.enum(['string', 'hash', 'list', 'set', 'zset', 'stream', 'item', 'boolean', 'byte', 'short', 'integer', 'long',
       'float', 'double', 'json', 'biginteger', 'bigdecimal']),
     value: writeValue.optional(), member: writeValue.optional(), target: z.string().max(5).optional(),
-    score: z.string().max(128).optional(), ttl: z.string().max(32).optional(),
+    score: z.string().max(128).optional(),
+    items: z.array(z.strictObject({
+      member: writeValue.optional(), value: writeValue.optional(),
+      score: z.string().max(128).optional(), id: z.string().max(41).optional(),
+    })).min(1).max(KEY_WRITE_ITEMS).optional(),
+    ttl: z.string().max(32).optional(),
     scope: keyScope.optional(), name: z.string().max(22_369_624).optional(),
   }),
   'cacheg:keys:preview': z.strictObject({

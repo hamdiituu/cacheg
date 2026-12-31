@@ -135,7 +135,11 @@ Memcached CAS, client flags, exact expiry, binary data and an oversized replace.
 Hazelcast writes cover each editable serializer, conditional replacement and
 removal, and lease-protected expiry changes. A loopback relay cuts connections
 after write dispatch to verify the unknown result and absence of automatic
-retries. An ACL fixture checks Redis and Valkey server-side permission denial.
+retries. The runner creates every Redis and Valkey collection and stream with
+several items and checks refused batches leave no key. JSON documents run on a
+stand-in module (`src-tauri/tests/c`) compiled with `cc` and loaded into the
+local Valkey build, because neither server includes the JSON type. The real
+RedisJSON module and Redis 8 builds with JSON are untested. An ACL fixture checks Redis and Valkey server-side permission denial.
 The Hazelcast Community fixture and unauthenticated Memcached fixture do not
 provide a server ACL mode for equivalent permission tests.
 

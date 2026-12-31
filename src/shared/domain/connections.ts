@@ -52,6 +52,8 @@ export interface ServerDetails {
   version: string | null;
   address: string;
   mode: string | null;
+  /** The server offers the JSON document type. */
+  json?: boolean;
   durationMs: number;
 }
 export type ConnectionState =

@@ -9,11 +9,14 @@ use super::{
     COLLECTION_LIMIT, Cell, ITEM_LIMIT, KeyMetadata, PREVIEW, Page, ROW_LIMIT, SINGLE_LIMIT, Selection, Single, Status,
     Ttl, invalid,
 };
-use crate::error::Result;
+use crate::error::{AppError, Result};
 use crate::servers;
 use crate::storage::ConnectionFields;
 
 const PAGE_ITEMS: u64 = 64;
+const WRITE_ITEMS: usize = 200;
+/// The type name that Redis 8 and the JSON module report for a document.
+pub(super) const JSON: &str = "ReJSON-RL";
 
 pub(crate) struct Reader {
     state: Option<State>,
@@ -108,11 +111,7 @@ impl Reader {
                     page.write_blocked = Some("Editing requires permission to watch this key (WATCH).");
                 }
                 state.omitted |= page.omitted > 0 || page.capped;
-                if state.watched
-                    && !state.omitted
-                    && page.can_read()
-                    && page.metadata.as_ref().is_some_and(|info| info.kind != "stream")
-                {
+                if state.watched && !state.omitted && page.can_read() {
                     state.editable_rows.extend(page.rows.iter().cloned());
                     if !page.has_more
                         && page.single.as_ref().is_none_or(|value| !value.truncated)
@@ -177,6 +176,9 @@ impl State {
         let opening = self.kind.is_none();
         self.kind = Some(kind.clone());
 
+        if kind == JSON {
+            return self.document(socket, page);
+        }
         let cardinality = match kind.as_str() {
             "string" => "STRLEN",
             "hash" => "HLEN",
@@ -245,6 +247,34 @@ impl State {
             }
             Err(error) => Err(error.into()),
         }
+    }
+
+    fn document(&self, socket: &mut Connection, mut page: Page) -> Result<Page> {
+        // The server can only serialize a whole document, so its size is known afterwards.
+        let reply = match socket.query(redis::cmd("JSON.GET").arg(&self.selection.key), resp::STRING_BULK) {
+            Ok(reply) => reply,
+            Err(Failure::Server(ServerCode::WrongType)) => return self.changed(socket),
+            Err(error) => return Err(error.into()),
+        };
+        let (size, single) = match reply {
+            Reply::Bytes(bytes) => {
+                let shown = if self.selection.full { bytes.len() } else { bytes.len().min(PREVIEW) };
+                let mut single = Single::new(&bytes[..shown]);
+                single.truncated = shown < bytes.len();
+                (bytes.len(), Some(single))
+            }
+            Reply::Omitted { size, .. } => (size, None),
+            Reply::Nil => return self.changed(socket),
+            _ => return Err(invalid()),
+        };
+        let metadata = page.metadata.as_mut().unwrap();
+        metadata.size = Some(size as u64);
+        metadata.size_kind = "value";
+        if single.is_none() {
+            page.status = Status::Large;
+        }
+        page.single = single;
+        if key_type(socket, &self.selection.key)? == JSON { Ok(page) } else { self.changed(socket) }
     }
 
     fn changed(&self, socket: &mut Connection) -> Result<Page> {
@@ -490,10 +520,11 @@ pub(super) async fn create(
         let kind = input.kind.redis_name().ok_or_else(write::invalid)?;
         let ttl = redis_expiry(input.ttl.as_deref())?;
         let (member, value, score) = operands(&input, None)?;
+        let items = items(&input)?;
         let cancel = CancelSocket::default();
         let mut socket = cancel.factory().connect(&profile, password.as_deref())?;
         let mut command = command(&selection.key, "create", kind);
-        command.arg(member).arg(value).arg(score).arg(ttl);
+        command.arg(member).arg(value).arg(score).arg(ttl).arg("").arg("").arg("").arg(items);
         write_result(socket.query(&command, 128))
     })
     .await
@@ -539,6 +570,7 @@ impl Guard {
         let identity = target.map(|row| cell_bytes(&row[0])).transpose()?.unwrap_or_default();
         let expected = target.and_then(|row| row.get(1)).map(cell_bytes).transpose()?.unwrap_or_default();
         let ttl = redis_expiry(input.ttl.as_deref())?;
+        let items = items(&input)?;
         let mut command = command(&self.key, operation, &self.kind);
         command
             .arg(member)
@@ -547,7 +579,12 @@ impl Guard {
             .arg(ttl)
             .arg(identity)
             .arg(expected)
-            .arg(uuid::Uuid::new_v4().as_bytes().as_slice());
+            .arg(uuid::Uuid::new_v4().as_bytes().as_slice())
+            .arg(items);
+        if input.action == Action::AddItem && input.kind == Kind::Stream {
+            // An append never overwrites, and a busy stream would always conflict.
+            self.socket.query(&redis::cmd("UNWATCH"), 64).map_err(write::redis_failure)?;
+        }
         self.socket.query(&redis::cmd("MULTI"), 64).map_err(write::redis_failure)?;
         self.socket.query(&command, 64).map_err(write::redis_failure)?;
         let result = self.socket.query(&redis::cmd("EXEC"), 128);
@@ -575,7 +612,9 @@ fn operands<'a>(input: &'a Input, old: Option<&[u8]>) -> Result<(Vec<u8>, Vec<u8
     let mut member = Vec::new();
     let mut value = Vec::new();
     let mut score = "";
-    if matches!(input.action, Action::Create | Action::Save | Action::AddItem | Action::SaveItem) {
+    if input.items.is_none()
+        && matches!(input.action, Action::Create | Action::Save | Action::AddItem | Action::SaveItem)
+    {
         let limit = if input.kind.collection() { ROW_LIMIT } else { SINGLE_LIMIT };
         let bytes = |encoded: &write::Encoded| match old {
             Some(old) => encoded.for_old(old, limit),
@@ -595,6 +634,11 @@ fn operands<'a>(input: &'a Input, old: Option<&[u8]>) -> Result<(Vec<u8>, Vec<u8
                 }
             }
             Kind::String | Kind::List => value = bytes(input.value()?)?,
+            Kind::Json => {
+                let encoded = input.value()?;
+                value = encoded.bytes(limit)?;
+                encoded.check_json()?;
+            }
             _ => return Err(write::invalid()),
         }
         if member.len() + value.len() > limit {
@@ -602,6 +646,79 @@ fn operands<'a>(input: &'a Input, old: Option<&[u8]>) -> Result<(Vec<u8>, Vec<u8
         }
     }
     Ok((member, value, score))
+}
+
+/// Flattens items to the triplets that the script reads.
+fn items(input: &Input) -> Result<Vec<Vec<u8>>> {
+    let creating = input.action == Action::Create;
+    let stream = input.kind == Kind::Stream;
+    let Some(items) = &input.items else {
+        let needed = stream && (creating || input.action == Action::AddItem);
+        return if needed { Err(write::invalid()) } else { Ok(Vec::new()) };
+    };
+    let accepted =
+        if stream { creating || input.action == Action::AddItem } else { creating && input.kind.collection() };
+    if !accepted || items.is_empty() {
+        return Err(write::invalid());
+    }
+    if items.len() > WRITE_ITEMS {
+        return Err(AppError::validation("One write can contain up to 200 items or stream fields."));
+    }
+    let mut seen = HashSet::new();
+    let mut total = 0;
+    let mut ids = Vec::new();
+    let mut arguments = Vec::with_capacity(items.len() * 3);
+    for item in items {
+        let bytes = |value: &Option<write::Encoded>| value.as_ref().ok_or_else(write::invalid)?.bytes(ROW_LIMIT);
+        let first = if input.kind == Kind::List { Vec::new() } else { bytes(&item.member)? };
+        let second = match input.kind {
+            Kind::Set => Vec::new(),
+            Kind::Zset => write::valid_score(item.score.as_deref())?.as_bytes().to_vec(),
+            _ => bytes(&item.value)?,
+        };
+        let size = first.len() + second.len();
+        total += size;
+        if size > ROW_LIMIT || total > SINGLE_LIMIT {
+            return Err(write::too_large());
+        }
+        if !matches!(input.kind, Kind::List | Kind::Stream) && !seen.insert(first.clone()) {
+            return Err(AppError::validation("Each field or member must be different."));
+        }
+        let id = match item.id.as_deref() {
+            Some(id) if stream => {
+                ids.push(stream_id(id)?);
+                ids.last().unwrap().map_or("*".into(), |(ms, seq)| format!("{ms}-{seq}"))
+            }
+            Some(_) => return Err(write::invalid()),
+            None => String::new(),
+        };
+        arguments.extend([first, second, id.into_bytes()]);
+    }
+    if stream {
+        if items[0].id.is_none() || !creating && ids.len() != 1 {
+            return Err(write::invalid());
+        }
+        // The entries land together only if the server cannot refuse a later ID.
+        let automatic = ids.iter().all(Option::is_none);
+        if !automatic && (ids.iter().any(Option::is_none) || !ids.is_sorted_by(|a, b| a < b)) {
+            return Err(AppError::validation("Give every entry an increasing ID, or leave all of them automatic."));
+        }
+    }
+    Ok(arguments)
+}
+
+fn stream_id(id: &str) -> Result<Option<(u64, u64)>> {
+    if id == "*" {
+        return Ok(None);
+    }
+    let number =
+        |text: &str| text.bytes().all(|byte| byte.is_ascii_digit()).then(|| text.parse::<u64>().ok()).flatten();
+    let (ms, seq) = id.split_once('-').unwrap_or((id, "0"));
+    number(ms)
+        .zip(number(seq))
+        .filter(|id| *id != (0, 0))
+        .map(Some)
+        .ok_or_else(|| AppError::validation("Enter a stream ID such as 1767225600000-0, or leave it automatic."))
 }
 
 fn redis_expiry(ttl: Option<&str>) -> Result<u64> {
@@ -628,6 +745,7 @@ fn write_result(result: resp::Result<Reply>) -> Result<()> {
         Ok(Reply::Int(-2)) => Err(crate::error::AppError::validation(
             "This server cannot preserve the hash field expiry with HSETEX KEEPTTL.",
         )),
+        Ok(Reply::Int(-3)) => Err(AppError::validation("The entry ID must be greater than the last ID in the stream.")),
         Ok(Reply::Error(code)) | Err(Failure::Server(code)) => Err(write::redis_failure(Failure::Server(code))),
         _ => Err(write::unknown()),
     }
