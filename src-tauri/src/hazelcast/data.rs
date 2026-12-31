@@ -77,6 +77,19 @@ impl Data {
         i32::from_be_bytes(self.0[4..HEADER].try_into().expect("HeapData header"))
     }
 
+    pub(crate) fn data_type(&self) -> String {
+        match self.type_id() {
+            BOOLEAN => "Boolean",
+            INTEGER => "Integer",
+            LONG => "Long",
+            DOUBLE => "Double",
+            STRING => "String",
+            JSON => "JSON",
+            type_id => return format!("Raw bytes (type {type_id})"),
+        }
+        .into()
+    }
+
     pub fn decode(&self) -> Result<Decoded<'_>> {
         let payload = &self.0[HEADER..];
         let invalid = Error::Protocol("invalid serialized value");

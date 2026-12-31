@@ -64,6 +64,7 @@ const kindIcon: Record<WorkspaceTab['kind'], IconName> = {
   activity: 'history',
   'release-notes': 'notes',
   updates: 'update',
+  keys: 'key',
 };
 
 interface ScrollMetrics {
@@ -455,7 +456,7 @@ function Tab({
           }}
         >
           <Icon name={kindIcon[tab.kind]} size={13} />
-          <span style={s.tabTitle}>{tab.title}</span>
+          <span style={s.tabTitle}>{tab.title}{tab.kind === 'keys' && profile ? ` · ${profile.name}` : ''}</span>
         </button>
       )}
       <button

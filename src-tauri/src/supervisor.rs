@@ -13,6 +13,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 use crate::audit::{AuditContext, AuditService};
 use crate::error::{AppError, Category, Result};
 use crate::ipc::Emit;
+use crate::keys::{self, ListingHandle, Page, ReadClient, Search};
 use crate::servers::{self, CONNECT_TIMEOUT, PROBE_TIMEOUT, ServerDetails};
 use crate::storage::ConnectionFields;
 use crate::util::now_ms;
@@ -43,7 +44,10 @@ type Cancel = watch::Sender<()>;
 
 struct Slot {
     generation: u64,
-    _cancel: Cancel,
+    cancel: Cancel,
+    listing: Option<ListingHandle>,
+    listing_transport: Arc<AsyncMutex<()>>,
+    key_requests: Arc<AsyncMutex<Option<ReadClient>>>,
     outcome: watch::Sender<Outcome>,
     last_used: Instant,
 }
@@ -106,7 +110,18 @@ impl Supervisor {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
         let (cancel, mut cancelled) = watch::channel(());
         let (outcome, attempt) = watch::channel(None);
-        slots.connections.insert(id.into(), Slot { generation, _cancel: cancel, outcome, last_used: Instant::now() });
+        slots.connections.insert(
+            id.into(),
+            Slot {
+                generation,
+                cancel,
+                outcome,
+                last_used: Instant::now(),
+                listing: None,
+                listing_transport: Arc::default(),
+                key_requests: Arc::default(),
+            },
+        );
         self.emit(id, State::Connecting);
 
         let supervisor = self.clone();
@@ -188,6 +203,9 @@ impl Supervisor {
         };
         if matches!(state, State::Connected { .. }) {
             slot.last_used = Instant::now();
+        } else {
+            slot.listing = None;
+            slot.key_requests = Arc::default();
         }
         self.emit(id, state);
         slot.outcome.send_replace(outcome);
@@ -298,6 +316,60 @@ impl Supervisor {
         })
     }
 
+    pub(crate) fn start_keys(
+        &self,
+        id: &str,
+        request_id: String,
+        fields: ConnectionFields,
+        search: Search,
+        password: impl Future<Output = Result<Option<String>>> + Send + 'static,
+    ) -> Result<()> {
+        search.validate(&fields)?;
+        let mut slots = self.slots.lock().unwrap();
+        let (slot, address) = key_slot(&mut slots, id)?;
+        if slot.listing.as_ref().is_some_and(|listing| listing.id == request_id) {
+            return Err(AppError::validation("This key listing is already registered."));
+        }
+        slot.listing =
+            Some(ListingHandle::spawn(request_id, fields, address, search, password, slot.listing_transport.clone()));
+        Ok(())
+    }
+
+    pub(crate) async fn next_keys(&self, id: &str, request_id: &str) -> Result<Page> {
+        let (reply, generation) = {
+            let mut slots = self.slots.lock().unwrap();
+            let (slot, _) = key_slot(&mut slots, id)?;
+            (active_listing(slot, request_id)?.next()?, slot.generation)
+        };
+        let page = reply.await;
+        let mut slots = self.slots.lock().unwrap();
+        let (slot, _) = key_slot(&mut slots, id)?;
+        if slot.generation != generation {
+            return Err(servers::dropped());
+        }
+        active_listing(slot, request_id)?;
+        page.map_err(|_| keys::listing_stopped())?
+    }
+
+    pub(crate) async fn stop_keys(&self, id: &str, request_id: &str) {
+        let listing = {
+            let mut slots = self.slots.lock().unwrap();
+            slots.connections.get_mut(id).and_then(|slot| {
+                active_listing(slot, request_id).ok()?;
+                slot.listing.take()
+            })
+        };
+        if let Some(listing) = listing {
+            listing.stop().await;
+        }
+    }
+
+    pub(crate) fn key_access(&self, id: &str) -> Result<KeyAccess> {
+        let mut slots = self.slots.lock().unwrap();
+        let (slot, address) = key_slot(&mut slots, id)?;
+        Ok(KeyAccess { address, cancelled: slot.cancel.subscribe(), requests: slot.key_requests.clone() })
+    }
+
     pub fn cancel_test(&self, id: &str) {
         if let Some(test) = self.slots.lock().unwrap().tests.get(id) {
             let _ = test.send(());
@@ -306,6 +378,49 @@ impl Supervisor {
 
     fn emit(&self, id: &str, state: State<'_>) {
         (self.emit)("cacheg:event:connection-state", json!({ "id": id, "state": state }));
+    }
+}
+
+fn active_listing<'a>(slot: &'a Slot, request_id: &str) -> Result<&'a ListingHandle> {
+    slot.listing.as_ref().filter(|listing| listing.id == request_id).ok_or_else(keys::listing_stopped)
+}
+
+fn key_slot<'a>(slots: &'a mut Slots, id: &str) -> Result<(&'a mut Slot, String)> {
+    let slot = slots.connections.get_mut(id).ok_or_else(servers::dropped)?;
+    let address = match slot.outcome.borrow().as_ref() {
+        Some(Ok(details)) => details.address.clone(),
+        _ => return Err(servers::dropped()),
+    };
+    slot.last_used = Instant::now();
+    Ok((slot, address))
+}
+
+pub(crate) struct KeyAccess {
+    pub(crate) address: String,
+    cancelled: watch::Receiver<()>,
+    requests: Arc<AsyncMutex<Option<ReadClient>>>,
+}
+
+impl KeyAccess {
+    pub(crate) async fn run<T>(
+        mut self,
+        operation: impl AsyncFnOnce(&mut Option<ReadClient>) -> Result<T>,
+    ) -> Result<T> {
+        tokio::select! {
+            biased;
+            _ = self.cancelled.changed() => Err(servers::dropped()),
+            result = tokio::time::timeout(CONNECT_TIMEOUT * 2, async {
+                let mut saved = self.requests.lock().await;
+                // A cancelled or timed-out exchange drops the socket, even if it was
+                // interrupted while switching databases or between metadata commands.
+                let mut client = saved.take();
+                let result = operation(&mut client).await;
+                if !result.as_ref().is_err_and(|error| matches!(error.category, Category::Disconnected | Category::Timeout)) {
+                    *saved = client;
+                }
+                result
+            }) => result.unwrap_or_else(|_| Err(servers::timeout())),
+        }
     }
 }
 

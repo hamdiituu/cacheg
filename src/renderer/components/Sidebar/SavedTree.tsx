@@ -14,6 +14,7 @@ import { ActionDialog } from '../Common/ActionDialog.js';
 import { Chevron, Icon } from '../Common/Icon.js';
 import { ContextMenu, type ContextMenuItem } from '../Common/ContextMenu.js';
 import { SaveItemDialog } from '../Saved/SaveItemDialog.js';
+import { formatNumber } from '../../format-number.js';
 
 const SAVED_ITEM_MIME = 'application/x-cacheg-saved-item';
 const SAVED_FOLDER_MIME = 'application/x-cacheg-saved-folder';
@@ -332,7 +333,7 @@ export function SavedTree({
         <span style={chevronStyle}><Chevron open={rootExpanded} /></span>
         <SavedRootIcon />
         <span style={nameStyle}>{rootLabel}</span>
-        <span style={{ marginLeft: 'auto', color: theme.colors.textFaint, fontSize: 11 }}>{scopedItems.length}</span>
+        <span style={{ marginLeft: 'auto', color: theme.colors.textFaint, fontSize: 11 }}>{formatNumber(scopedItems.length)}</span>
       </div>
       {rootExpanded && (
         <div role="group" style={{ marginLeft: 14 }}>
@@ -351,7 +352,7 @@ export function SavedTree({
             ? `Create a folder inside ${folderAction.label}.`
             : folderAction.kind === 'rename'
               ? `Rename ${folderAction.folder.name}. Its contents will stay in place.`
-              : `Delete ${folderAction.folder.name} and all ${descendantCounts?.folders ?? 0} folder(s) and ${descendantCounts?.items ?? 0} saved item(s) inside it.`}
+              : `Delete ${folderAction.folder.name} and all ${formatNumber(descendantCounts?.folders ?? 0)} folder(s) and ${formatNumber(descendantCounts?.items ?? 0)} saved item(s) inside it.`}
           inputLabel={folderAction.kind === 'delete' ? `Type "${folderAction.folder.name}" to confirm` : 'Folder name'}
           initialValue={folderAction.kind === 'rename' ? folderAction.folder.name : ''}
           requiredValue={folderAction.kind === 'delete' ? folderAction.folder.name : undefined}

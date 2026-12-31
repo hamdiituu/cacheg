@@ -178,7 +178,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(SCHEMAS.len(), 31);
+        assert_eq!(SCHEMAS.len(), 36);
         SCHEMAS.values().for_each(visit);
     }
 
@@ -199,6 +199,16 @@ mod tests {
         );
         let folder = json!({ "name": "  ", "connectionId": null, "parentId": null });
         assert!(check("saved:folder:create", folder).is_err());
+        let key = json!({
+            "id": "profile", "scope": { "kind": "hazelcast", "map": " spaced map " },
+            "names": ["YTr//w=="], "includeSize": true,
+        });
+        assert_eq!(check("keys:inspect", key.clone()).unwrap(), key);
+        let invalid_scope = json!({
+            "id": "profile", "scope": { "kind": "memcached", "database": 1 },
+            "names": ["AA=="], "includeSize": true,
+        });
+        assert!(check("keys:inspect", invalid_scope).is_err());
         let mut settings = crate::settings::normalize_settings(&Value::Null);
         assert!(check("settings:save", json!({ "settings": settings })).is_ok());
         settings["editor"]["fontSize"] = 200.into();

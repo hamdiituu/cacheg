@@ -108,6 +108,51 @@ async fn open_redis(
     password: Option<&str>,
     details: &mut ServerDetails,
 ) -> Result<redis::aio::MultiplexedConnection> {
+    let mut connection = redis_connection(fields, password).await?;
+    let hello = redis::cmd("HELLO").query_async::<HashMap<String, redis::Value>>(&mut connection).await;
+    if let Ok(hello) = &hello {
+        let get = |key| hello.get(key).and_then(|value| redis::from_redis_value::<String>(value.clone()).ok());
+        details.server_type = match get("server").as_deref() {
+            Some("valkey") => ServerType::Valkey,
+            Some("redis") => ServerType::Redis,
+            _ => fields.server_type,
+        };
+        details.version = get("version").as_deref().and_then(|version| safe_version(version, password));
+        details.mode = mode(get("mode").as_deref());
+    }
+    // INFO can identify Valkey in Redis compatibility mode and older Redis versions.
+    let info = redis::cmd("INFO").arg("server").query_async::<String>(&mut connection).await;
+    if let Ok(info) = &info {
+        let get = |key| {
+            info.lines()
+                .filter_map(|line| line.split_once(':'))
+                .find_map(|(name, value)| (name == key).then_some(value))
+        };
+        if let Some(version) = get("valkey_version") {
+            details.server_type = ServerType::Valkey;
+            details.version = safe_version(version, password);
+        } else if let Some(version) = get("redis_version")
+            && details.server_type != ServerType::Valkey
+        {
+            details.server_type = ServerType::Redis;
+            details.version = safe_version(version, password);
+        }
+        details.mode = mode(get("redis_mode")).or(details.mode);
+    }
+    // ACLs can deny both metadata commands. A transport failure during either still fails the handshake.
+    for result in [hello.err(), info.err()].into_iter().flatten() {
+        if result.is_io_error() || result.is_timeout() {
+            return Err(redis_request_error(&result));
+        }
+    }
+    Ok(connection)
+}
+
+/// Open and authenticate a dedicated connection, without requesting server metadata.
+pub(crate) async fn redis_connection(
+    fields: &ConnectionFields,
+    password: Option<&str>,
+) -> Result<redis::aio::MultiplexedConnection> {
     let address = if fields.tls {
         // Another TLS client may have selected the process provider already.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -172,55 +217,21 @@ async fn open_redis(
         return Err(AppError::new(Category::Authentication, "A password is required for this Redis or Valkey user."));
     }
     if fields.database != 0 {
-        redis::cmd("SELECT").arg(fields.database).exec_async(&mut connection).await.map_err(|error| {
-            if error
-                .detail()
-                .is_some_and(|detail| detail.contains("DB index") || detail.contains("SELECT is not allowed"))
-            {
-                AppError::validation("The selected database number is unavailable on this server.")
-            } else {
-                redis_request_error(&error)
-            }
-        })?;
+        select_database(&mut connection, fields.database).await?;
     }
 
-    let hello = redis::cmd("HELLO").query_async::<HashMap<String, redis::Value>>(&mut connection).await;
-    if let Ok(hello) = &hello {
-        let get = |key| hello.get(key).and_then(|value| redis::from_redis_value::<String>(value.clone()).ok());
-        details.server_type = match get("server").as_deref() {
-            Some("valkey") => ServerType::Valkey,
-            Some("redis") => ServerType::Redis,
-            _ => fields.server_type,
-        };
-        details.version = get("version").as_deref().and_then(|version| safe_version(version, password));
-        details.mode = mode(get("mode").as_deref());
-    }
-    // INFO can identify Valkey in Redis compatibility mode and older Redis versions.
-    let info = redis::cmd("INFO").arg("server").query_async::<String>(&mut connection).await;
-    if let Ok(info) = &info {
-        let get = |key| {
-            info.lines()
-                .filter_map(|line| line.split_once(':'))
-                .find_map(|(name, value)| (name == key).then_some(value))
-        };
-        if let Some(version) = get("valkey_version") {
-            details.server_type = ServerType::Valkey;
-            details.version = safe_version(version, password);
-        } else if let Some(version) = get("redis_version")
-            && details.server_type != ServerType::Valkey
-        {
-            details.server_type = ServerType::Redis;
-            details.version = safe_version(version, password);
-        }
-        details.mode = mode(get("redis_mode")).or(details.mode);
-    }
-    // ACLs can deny both metadata commands. A transport failure during either still fails the handshake.
-    for result in [hello.err(), info.err()].into_iter().flatten() {
-        if result.is_io_error() || result.is_timeout() {
-            return Err(redis_request_error(&result));
-        }
-    }
     Ok(connection)
+}
+
+pub(crate) async fn select_database(connection: &mut redis::aio::MultiplexedConnection, database: i32) -> Result<()> {
+    redis::cmd("SELECT").arg(database).exec_async(connection).await.map_err(|error| {
+        if error.detail().is_some_and(|detail| detail.contains("DB index") || detail.contains("SELECT is not allowed"))
+        {
+            AppError::validation("The selected database number is unavailable on this server.")
+        } else {
+            redis_request_error(&error)
+        }
+    })
 }
 
 fn mode(mode: Option<&str>) -> Option<&'static str> {
@@ -267,9 +278,10 @@ fn redis_open_error(error: &redis::RedisError, tls: bool) -> AppError {
     }
 }
 
-fn redis_request_error(error: &redis::RedisError) -> AppError {
+pub(crate) fn redis_request_error(error: &redis::RedisError) -> AppError {
     match error.code() {
-        Some("NOAUTH" | "WRONGPASS" | "NOPERM") => auth_error(),
+        Some("NOAUTH" | "WRONGPASS") => auth_error(),
+        Some("NOPERM") => AppError::new(Category::PermissionDenied, "Redis or Valkey denied permission (NOPERM)."),
         _ if error.is_timeout() => timeout(),
         _ if error.is_connection_dropped() => dropped(),
         _ => wrong_kind(),

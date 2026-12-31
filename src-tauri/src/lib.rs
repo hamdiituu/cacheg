@@ -3,6 +3,7 @@ pub mod connections;
 pub mod error;
 pub mod hazelcast;
 pub mod ipc;
+mod keys;
 pub mod redaction;
 mod servers;
 pub mod settings;

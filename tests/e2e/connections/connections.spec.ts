@@ -32,7 +32,11 @@ test('profiles can be created, searched, edited, grouped and deleted independent
   await rename.getByRole('button', { name: 'Rename Group', exact: true }).click();
   await expect(view().getByRole('button', { name: 'Rename group Shared' })).toBeVisible();
   const profileRow = page.getByRole('treeitem', { name: 'Staging', exact: true });
-  await expect(profileRow.locator('.profile-dot')).toHaveCSS('background-color', 'rgb(41, 79, 168)');
+  for (const row of [profileRow, view().getByRole('button', { name: 'Staging', exact: true })]) {
+    await expect(row).toHaveAccessibleDescription('disconnected');
+    await expect(row.locator('.profile-dot')).toHaveCSS('border-top-color', 'rgb(41, 79, 168)');
+    await expect(row.locator('.profile-dot')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  }
   await page.getByRole('treeitem', { name: 'Shared', exact: true }).click();
   await expect(profileRow).toHaveCount(0);
   page = (await cacheg.relaunch()).page;

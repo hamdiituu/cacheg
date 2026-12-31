@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, SERVER_TYPES, TAB_KINDS } from '../domain/index.js';
+import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, KEY_VIEWS, SERVER_TYPES, TAB_KINDS } from '../domain/index.js';
 
 const empty = z.strictObject({});
 const id = z.string().min(1).max(120);
@@ -34,6 +34,12 @@ const profileSchema = <T extends Record<string, z.ZodType>>(extra: T) => z.union
   z.strictObject({ ...commonFields, ...extra, serverType: z.literal('hazelcast'), ...noAuth,
     clusterName: z.string().trim().min(1).max(255).meta({ 'x-trim': true }) }),
 ]);
+const keyScope = z.union([
+  z.strictObject({ kind: z.literal('redis'), database: redisFields.database }),
+  z.strictObject({ kind: z.literal('memcached') }),
+  z.strictObject({ kind: z.literal('hazelcast'), map: z.string().min(1).max(4_194_298) }),
+]);
+const listingFields = { id, requestId: id };
 const groupFields = { name, collapsed: z.boolean(), sortOrder: z.number().int().min(0).max(1_000_000) };
 const folderFields = { name, connectionId: id.nullable(), parentId: id.nullable() };
 const itemFields = {
@@ -69,7 +75,7 @@ const settings = z.strictObject({
 const workspace = z.strictObject({
   tabs: z.array(z.strictObject({
     id, kind: z.enum(TAB_KINDS), title: name, connectionId: id.nullable(),
-    pinned: z.boolean().optional(), editorContent: text.optional(),
+    pinned: z.boolean().optional(), keyView: z.enum(KEY_VIEWS).optional(), editorContent: text.optional(),
     savedItemId: id.optional(), dirty: z.boolean().optional(),
   })).max(500),
   groups: z.array(z.strictObject({
@@ -93,6 +99,16 @@ export const ipcSchemas = {
   'cacheg:conn:disconnect': byId,
   'cacheg:conn:test': profileSchema({ id: id.optional(), requestId: id }),
   'cacheg:conn:cancel-test': z.strictObject({ requestId: id }),
+  'cacheg:keys:start': z.strictObject({
+    ...listingFields, scope: keyScope, pattern: z.string().max(1024),
+    keyType: z.enum(['string', 'hash', 'list', 'set', 'zset', 'stream', 'vectorset']).nullable(),
+  }),
+  'cacheg:keys:next': z.strictObject(listingFields),
+  'cacheg:keys:stop': z.strictObject(listingFields),
+  'cacheg:keys:maps': byId,
+  'cacheg:keys:inspect': z.strictObject({
+    id, scope: keyScope, names: z.array(z.string().max(22_369_624)).min(1).max(64), includeSize: z.boolean(),
+  }),
   'cacheg:workspace:load': empty,
   'cacheg:workspace:save': z.strictObject({ state: workspace }),
   'cacheg:settings:load': empty,

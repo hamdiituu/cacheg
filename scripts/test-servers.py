@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run CacheG's real-server tests against installed, loopback-only fixtures."""
 
+import ctypes
 import os
 from pathlib import Path
 import shutil
@@ -33,11 +34,16 @@ def free_ports(count):
 
 def stop(process, grace=5):
     if process.poll() is None:
-        os.killpg(process.pid, signal.SIGTERM)
         try:
+            os.killpg(process.pid, signal.SIGTERM)
             process.wait(grace)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+        except ProcessLookupError:
             process.wait()
 
 
@@ -57,6 +63,7 @@ def listeners(process, lsof):
 
 class Server:
     def __init__(self, label, command, ports, work, lsof, env=None, ready=None):
+        self.label = label
         self.command = command
         self.ports = {f"127.0.0.1:{port}" for port in ports}
         self.output = work / f"{label}.log"
@@ -95,16 +102,18 @@ class Server:
         raise RuntimeError(f"{self.output.stem} failed to start on its expected loopback ports")
 
     def close(self):
-        if self.commands is not None:
-            self.commands.close()
-        if self.process is not None:
-            if self.process.stdin:
+        try:
+            if self.commands is not None:
+                self.commands.close()
+            if self.process is not None and self.process.stdin:
                 self.process.stdin.close()
                 try:
                     self.process.wait(8)
                 except subprocess.TimeoutExpired:
                     pass
-            stop(self.process)
+        finally:
+            if self.process is not None:
+                stop(self.process)
 
 
 def make_ca(work):
@@ -168,6 +177,7 @@ def hazelcast_fixtures(jar, work, env, add):
         env.update({
             f"HAZELCAST_{label.upper()}_COMMANDS": str(fifo),
             f"HAZELCAST_{label.upper()}_OUTPUT": str(server.output),
+            f"HAZELCAST_{label.upper()}_LARGE_MAP": f"{name}-large",
         })
         if label == "single":
             env.update(HAZELCAST_FIXTURE_MAP=name, HAZELCAST_FIXTURE_COMMANDS=str(fifo),
@@ -187,6 +197,60 @@ def relay_commands(servers):
                 server.process.stdin.flush()
 
 
+def resident_kib(pid):
+    if sys.platform == "darwin":
+        # rusage_info_v0 from sys/resource.h. ri_resident_size is in bytes.
+        class Rusage(ctypes.Structure):
+            _fields_ = [("uuid", ctypes.c_uint8 * 16), ("before_resident", ctypes.c_uint64 * 6),
+                        ("resident_size", ctypes.c_uint64), ("after_resident", ctypes.c_uint64 * 3)]
+
+        usage = Rusage()
+        libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+        if libproc.proc_pid_rusage(pid, 0, ctypes.byref(usage)) == 0:
+            return usage.resident_size // 1024
+    elif sys.platform.startswith("linux"):
+        try:
+            for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1])
+        except FileNotFoundError:
+            pass
+    return 0
+
+
+class BenchmarkMemory:
+    def __init__(self, marker):
+        self.marker = marker
+        self.active = None
+        self.client_peak = 0
+        self.server_peak = 0
+
+    def sample(self, servers):
+        try:
+            active = self.marker.read_text().split()
+        except FileNotFoundError:
+            active = []
+        if active != self.active:
+            self.finish()
+            self.active = active
+        if active:
+            label, pid = active
+            server = next(server for server in servers if server.label == label)
+            self.client_peak = max(self.client_peak, resident_kib(int(pid)))
+            self.server_peak = max(self.server_peak, resident_kib(server.process.pid))
+
+    def finish(self):
+        if self.active:
+            if self.client_peak and self.server_peak:
+                print(f"{self.active[0]} million-key sampled peak RSS: "
+                      f"CacheG IPC test {self.client_peak:,} KiB, server {self.server_peak:,} KiB", flush=True)
+            else:
+                print(f"{self.active[0]} million-key peak RSS unavailable on this host", flush=True)
+        self.active = None
+        self.client_peak = 0
+        self.server_peak = 0
+
+
 def main(work):
     lsof = shutil.which("lsof")
     if not lsof:
@@ -200,6 +264,9 @@ def main(work):
     cargo = None
     restart = None
     control = work / "redis-control"
+    marker = work / "benchmark"
+    env["CACHEG_TEST_BENCHMARK"] = str(marker)
+    memory = BenchmarkMemory(marker)
 
     def add(label, command, ports, **kwargs):
         server = Server(label, command, ports, work, lsof, **kwargs)
@@ -218,9 +285,13 @@ def main(work):
                 continue
             binary = str(Path(binary).resolve())
             if label == "memcached":
-                port, = free_ports(1)
-                add(label, [binary, "-l", "127.0.0.1", "-U", "0", "-p", str(port)], [port])
-                env["CACHEG_TEST_MEMCACHED"] = f"127.0.0.1:{port}"
+                port, refused = free_ports(2)
+                base = [binary, "-l", "127.0.0.1", "-U", "0", "-t", "2"]
+                add(label, base + ["-m", "256", "-o", "hashpower=20,lru_crawler_sleep=1000",
+                                  "-p", str(port)], [port])
+                add("memcached-no-dump", base + ["-X", "-p", str(refused)], [refused])
+                env.update(CACHEG_TEST_MEMCACHED=f"127.0.0.1:{port}",
+                           CACHEG_TEST_MEMCACHED_REFUSED=f"127.0.0.1:{refused}")
             else:
                 plain = redis_fixtures(binary, label, work, env, add)
                 if restart is None:
@@ -248,6 +319,7 @@ def main(work):
             signal.pthread_sigmask(signal.SIG_SETMASK, old)
         while cargo.poll() is None:
             relay_commands(servers)
+            memory.sample(servers)
             for command in ("stop", "start"):
                 request = control.with_suffix(f".{command}")
                 if restart and request.exists():
@@ -257,6 +329,7 @@ def main(work):
                         restart.start()
                     request.rename(control.with_suffix(f".{command}-done"))
             time.sleep(0.05)
+        memory.finish()
         for server in servers:
             if any(secret in server.output.read_text(errors="replace") for secret in (PASSWORD, ACL_PASSWORD)):
                 raise RuntimeError(f"fixture credentials appeared in {server.output.stem} logs")
@@ -272,9 +345,15 @@ def main(work):
             signal.signal(interrupt, signal.SIG_IGN)
         if cargo is not None:
             stop(cargo)
+        cleanup_errors = []
         for server in reversed(servers):
-            server.close()
+            try:
+                server.close()
+            except OSError as error:
+                cleanup_errors.append(f"{server.label}: {error}")
         print(f"Server summary: ran {', '.join(selected) or 'none'}; skipped {', '.join(skipped) or 'none'}", flush=True)
+        if cleanup_errors:
+            raise RuntimeError("Fixture cleanup failed: " + ", ".join(cleanup_errors))
 
 
 def interrupted(number, _frame):

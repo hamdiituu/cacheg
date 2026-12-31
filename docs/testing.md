@@ -47,3 +47,56 @@ The runner uses `openssl` to generate temporary TLS test certificates and Java
 17 or newer for the Hazelcast fixture. The previous ignored
 `hazelcast-trial/.server/hazelcast-5.7.0.jar` location is recognized while
 moving local setups. Chromium E2E starts a loopback Redis process when available.
+
+The Keys browser test uses a read-only profile, real Redis database and type
+filters, virtual rows, exact binary names, and a deliberately delayed page
+response after Stop. A Memcached browser test covers busy and refused messages
+and opening a typed binary name. The installed-server runner also covers the
+following.
+
+- Redis and Valkey filter and inspect binary names and distinguish NOPERM.
+- A loopback RESP fixture returns duplicate SCAN names, stalls pages, and drops
+  connections to verify deduplication and cancellation on the transport.
+- Memcached runs with 256 MiB for one million keys. The test checks zero
+  evictions, a refused dump, an active crawler, metadata latency during a dump,
+  and another dump after cancellation.
+- Hazelcast serves 12,002 keys from a map in each topology. The tests verify
+  complete paging and ownership across one and two members, with opaque names.
+
+The million-key tests run serially. They print seeding time, the time to exhaust
+the cursor while retaining a filtered subset, and time to reach the list cap.
+The runner samples peak resident memory for the Rust IPC test process and the
+server on macOS and Linux. This measurement excludes the renderer.
+
+The live Redis browser spec also fills the 100,000-key cap with 16,000,000 raw
+name bytes and expands the group. Chromium tracing reports the longest
+renderer main-thread task while loading, expanding, sorting and scrolling. The test samples
+JavaScript heap and backing storage at each load boundary. The server runner
+separately samples IPC test process and server RSS. A loopback TCP relay in
+the server tests verifies metadata socket reuse, database switching, failure
+on a dropped socket and recovery on the next request.
+
+The Memcached browser specs hold a dump open across pages to check pointer
+stability, grouping at the first pause, and scroll anchoring when a later
+load splits an expanded prefix. They also cover grouping on Stop, error and
+completion. The connection browser specs verify that profile dots and their
+accessible descriptions follow connection status across selection changes. The
+100,000-key snapshot test verifies that opening the full group stays
+virtualized and measures renderer tasks during expansion. TTL unit
+tests cover unit boundaries, fractional seconds, zero and expired keys.
+
+The browser table tests cover restart persistence, exact binary names,
+combining and clearing filters, loaded and pending counts, and empty results
+with more keys available. Tests count metadata requests and exercise
+cancellation on Stop, filter and sort clearing, view change, search,
+tab close or disconnect, and continuation after an IPC failure.
+
+The million-key Redis and Memcached fixtures use mixed type, expiry
+and size data and apply the detail predicates up to the listing cap.
+The runner prints the elapsed time, longest batch or snapshot page,
+concurrent command latency, and sampled resident memory. The real-server
+Chromium benchmarks print renderer task lengths and sampled heap with
+backing storage. They drive the existing Load more control as soon as a
+part pauses. Test-scoped teardown closes the fixtures on failure and
+timeout. Run the two million-key specs serially. Timings are measurements,
+and virtualization is checked by counting the rendered rows.

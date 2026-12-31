@@ -4,12 +4,13 @@ import { insertTab, moveTab, reconcile, remember, restoreGroups, type Destinatio
 
 export const TAB_TITLES: Record<TabKind, string> = {
   welcome: 'Welcome', note: 'Untitled', connections: 'Connections', settings: 'Settings',
-  activity: 'Activity Log', 'release-notes': 'Release Notes', updates: 'Updates',
+  activity: 'Activity Log', 'release-notes': 'Release Notes', updates: 'Updates', keys: 'Keys',
 };
 
 interface WorkspaceState extends PersistedWorkspace {
   recent: string[];
-  openView(kind: Exclude<TabKind, 'note'>): string;
+  openView(kind: Exclude<TabKind, 'note' | 'keys'>): string;
+  openKeys(connectionId: string): string;
   openNote(): string;
   openSavedItem(item: SavedItem): string;
   setActiveTab(id: string): void;
@@ -48,6 +49,14 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
         return existing.id;
       }
       return open({ id: kind, kind, title: TAB_TITLES[kind], connectionId: null });
+    },
+    openKeys: (connectionId) => {
+      const existing = get().tabs.find((tab) => tab.kind === 'keys' && tab.connectionId === connectionId);
+      if (existing) {
+        get().setActiveTab(existing.id);
+        return existing.id;
+      }
+      return open({ id: crypto.randomUUID(), kind: 'keys', title: TAB_TITLES.keys, connectionId });
     },
     openNote: () => open({ id: crypto.randomUUID(), kind: 'note', title: TAB_TITLES.note, editorContent: '', connectionId: null }),
     openSavedItem: (item) => {
@@ -105,10 +114,14 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       if (!snapshot) return;
       const ids = new Set<string>();
       const singleton = new Set<TabKind>();
+      const keyConnections = new Set<string>();
       const accepted = snapshot.tabs.filter((tab) => {
         if (ids.has(tab.id) || (tab.kind === 'updates' && !updatesConfigured) || singleton.has(tab.kind)) return false;
         ids.add(tab.id);
-        if (tab.kind !== 'note') singleton.add(tab.kind);
+        if (tab.kind === 'keys') {
+          if (!tab.connectionId || keyConnections.has(tab.connectionId)) return false;
+          keyConnections.add(tab.connectionId);
+        } else if (tab.kind !== 'note') singleton.add(tab.kind);
         return true;
       });
       const active = accepted.find((tab) => tab.id === snapshot.activeTabId)?.id ?? accepted[0]?.id ?? null;

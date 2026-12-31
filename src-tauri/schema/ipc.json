@@ -1732,6 +1732,250 @@
     ],
     "additionalProperties": false
   },
+  "cacheg:keys:start": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "requestId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "scope": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "redis"
+              },
+              "database": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              }
+            },
+            "required": [
+              "kind",
+              "database"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "memcached"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "hazelcast"
+              },
+              "map": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4194298
+              }
+            },
+            "required": [
+              "kind",
+              "map"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "pattern": {
+        "type": "string",
+        "maxLength": 1024
+      },
+      "keyType": {
+        "anyOf": [
+          {
+            "type": "string",
+            "enum": [
+              "string",
+              "hash",
+              "list",
+              "set",
+              "zset",
+              "stream",
+              "vectorset"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "id",
+      "requestId",
+      "scope",
+      "pattern",
+      "keyType"
+    ],
+    "additionalProperties": false
+  },
+  "cacheg:keys:next": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "requestId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "required": [
+      "id",
+      "requestId"
+    ],
+    "additionalProperties": false
+  },
+  "cacheg:keys:stop": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "requestId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "required": [
+      "id",
+      "requestId"
+    ],
+    "additionalProperties": false
+  },
+  "cacheg:keys:maps": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "additionalProperties": false
+  },
+  "cacheg:keys:inspect": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "scope": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "redis"
+              },
+              "database": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              }
+            },
+            "required": [
+              "kind",
+              "database"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "memcached"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "hazelcast"
+              },
+              "map": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4194298
+              }
+            },
+            "required": [
+              "kind",
+              "map"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "names": {
+        "minItems": 1,
+        "maxItems": 64,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "maxLength": 22369624
+        }
+      },
+      "includeSize": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "scope",
+      "names",
+      "includeSize"
+    ],
+    "additionalProperties": false
+  },
   "cacheg:workspace:load": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
@@ -1765,7 +2009,8 @@
                     "settings",
                     "activity",
                     "release-notes",
-                    "updates"
+                    "updates",
+                    "keys"
                   ]
                 },
                 "title": {
@@ -1788,6 +2033,13 @@
                 },
                 "pinned": {
                   "type": "boolean"
+                },
+                "keyView": {
+                  "type": "string",
+                  "enum": [
+                    "list",
+                    "table"
+                  ]
                 },
                 "editorContent": {
                   "type": "string",

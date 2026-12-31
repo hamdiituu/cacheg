@@ -19,3 +19,95 @@ timeout to zero disables idle closing. Tests use temporary clients with the same
 handshakes. The current Memcached driver requires an IPv4 endpoint. Redis and Valkey identify themselves through HELLO
 and INFO when allowed. CacheG can connect when an ACL denies metadata commands,
 with version or mode shown as unavailable when it cannot confirm them.
+
+## Keys workspace
+
+Connecting a profile opens its Keys tab. Each profile has one tab, which uses
+the normal workspace layout and tab retention. The workspace remembers each
+tab's List or Table preference. Switching views keeps the active listing,
+search and selection. Searches, selected keys and metadata live in memory.
+A restored tab prompts for a connection.
+
+The supervisor owns one cancellable listing per connected profile. Each listing
+owns a dedicated transport and returns pages on demand. Stop, tab close, a
+replacement search and disconnect drop that transport. The renderer also checks
+that a reply belongs to the current search before displaying it. Redis, Valkey
+and Hazelcast metadata reads reuse one profile-scoped transport. A dropped read reports the error and the following read opens a new
+transport. Redis and Valkey select the tab's active database on that transport
+before issuing metadata commands. Disconnect closes both transports.
+
+- Redis and Valkey use SCAN with MATCH and TYPE. The database number applies to
+  the tab's requests. The tree groups byte names at literal colons and combines
+  single-child paths. The viewport requests TYPE and PTTL for visible keys.
+  The table requests TYPE, PTTL and sampled MEMORY USAGE for visible keys.
+  Selection also requests a memory estimate where available.
+  SCAN covers the connected Redis or Valkey endpoint. In cluster mode this is
+  the connected node.
+- Memcached reads `lru_crawler metadump all` line by line and applies a
+  case-sensitive name substring filter locally. The dump is a snapshot that can
+  miss keys during activity. Rows append in arrival order during the first load.
+  At its first pause, stop, error or completion, the tab groups the loaded
+  names at literal colons and shows counts. Later loads merge new keys into
+  these groups while keeping expanded prefixes and the current scroll anchor.
+  A dedicated socket keeps other commands available. The tab can open a typed
+  text or Base64 name if the crawler is unavailable or busy. Opening
+  uses metadata-only metaget, with snapshot metadata as a fallback when
+  available. The running server's meta protocol may reject very long binary
+  names even when the dump can represent them.
+- Hazelcast lists distributed maps, then walks the selected map's partitions
+  through the existing gateway and cursor. The bytes of a serialized key,
+  including the HeapData header, are preserved. Entry-view metadata supplies
+  TTL and serialized size when the server provides an entry view. On-screen
+  table rows show the serialized key type. TTL and size require an entry view
+  that transfers the value, so they appear only in the selected key details.
+  Hazelcast keys stay ungrouped.
+
+Each load publishes keys progressively until about 2,000 new names are shown,
+the listing finishes, the cap is reached or the user presses Stop. The tab
+distinguishes an active search, a pause with more available and a complete
+listing. The renderer virtualizes rows, merges newly sorted Redis and Valkey
+batches into the existing order, and represents contiguous leaves as ranges.
+Groups show how many loaded keys they contain. A listing stops at 100,000
+unique keys or 16 MiB of raw names. Plain names display directly. Ambiguous
+names use a quoted form that distinguishes literal escapes from control bytes.
+The selected key's Base64 field exposes its exact name, including invalid UTF-8.
+The Keys IPC has read-only operations. The renderer displays metadata and never
+receives entry values.
+
+The viewport and key details use the same TTL formatting. Remaining time
+shows up to two nonzero units from days, hours, minutes and seconds. A
+positive fractional second rounds up. Zero and expired TTLs read `0 s`.
+
+The table uses resizable columns and virtualizes rows in the same listing as
+the List view. Memcached time and item size come from the dump snapshot.
+Clicking a header sorts the loaded keys. Each column can also filter them.
+Name contains matches the shown text, including escaped or hexadecimal
+names. Type, remaining time and size filters combine with the name filter
+using AND. Time comparisons use finite remaining time. No expiry selects
+persistent keys. The table shows matches out of the loaded count and
+offers to load more when a filtered page is empty. Switching views
+retains the current table filters and sort. Starting a new search resets
+both. Table filters leave server-side search unchanged.
+
+Redis and Valkey read missing metadata for the loaded keys while a detail
+sort or filter is active. The renderer sends one batch at a time on the
+existing profile connection, yields between calls and gives visible rows
+and key opens priority. Batches contain up to 32 names for type and expiry
+or 16 for size. Only a size sort or filter requests off-screen sizes.
+Stop details and errors retain the completed reads and show the number
+still pending, with a way to continue. Switching to List, clearing the
+detail sort and filters, starting a new search, closing the tab or
+disconnecting cancels queued work. A reply already in flight is ignored
+after cancellation.
+
+While detail reads arrive, the table updates cells and progress. It
+reapplies membership and order together when the sweep finishes, stops
+or fails, and keeps the first visible key in place if it still matches.
+Known values sort first in either direction. Missing or unavailable
+values sort last in arrival order and fail detail filters. A key reported
+missing reads Gone. A key whose recorded expiry has elapsed also fails
+detail filters. TTL reads store an expiry timestamp calculated when the
+reply arrives. Comparison uses the time when a filter is applied or reapplied, or when
+new keys are added to the table. The table does not reorder as the clock
+advances. Memcached
+uses snapshot metadata, and Hazelcast uses the serialized key type.

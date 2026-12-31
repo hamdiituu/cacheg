@@ -5,6 +5,7 @@ import type { ThemePreference } from '../../theme.js';
 import { confirmAction } from '../../confirm-action.js';
 import { errorMessage } from '../../../shared/errors/index.js';
 import { LATEST_RELEASE } from '../../release-notes.js';
+import { formatNumber } from '../../format-number.js';
 
 const previews: Record<ThemePreference, { app: string; panel: string; text: string; accent: string }> = {
   dark: { app: '#17191a', panel: '#25292a', text: '#e3e7e6', accent: '#b4a8ff' },
@@ -27,7 +28,7 @@ export function SettingsView({ updatesConfigured }: { updatesConfigured: boolean
     try {
       if (!await confirmAction('Permanently delete all activity log entries?')) return;
       const { deleted } = await window.cacheg.audit.clear({});
-      setAudit(`${deleted.toLocaleString()} activity log entries deleted.`);
+      setAudit(`${formatNumber(deleted)} activity log entries deleted.`);
     } catch (error) {
       setAudit(errorMessage(error));
     }

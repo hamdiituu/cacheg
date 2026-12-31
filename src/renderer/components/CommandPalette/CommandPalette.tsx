@@ -20,7 +20,7 @@ export function CommandPalette({ onProfile, updatesConfigured }: {
   const profiles = useConnectionStore((state) => state.profiles);
   const { items, folders, openItem } = useSavedLibraryStore();
   const { openView, openNote } = useWorkspaceStore();
-  const views: Array<[Exclude<TabKind, 'note'>, IconName]> = [
+  const views: Array<[Exclude<TabKind, 'note' | 'keys'>, IconName]> = [
     ['welcome', 'home'], ['connections', 'connection'], ['activity', 'history'],
     ['settings', 'settings'], ['release-notes', 'notes'],
   ];

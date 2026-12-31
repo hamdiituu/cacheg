@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { expect } from '@playwright/test';
 
 export async function openView(page: Page, name: 'Welcome' | 'Connections' | 'Settings' | 'Activity Log' | 'Release Notes') {
@@ -42,4 +42,31 @@ export async function createProfile(page: Page, name: string, password = '') {
   if (password) await view.getByLabel('Password', { exact: true }).fill(password);
   await view.getByRole('button', { name: 'Save Profile' }).click();
   await expect(view.getByRole('heading', { name: 'Edit Profile' })).toBeVisible();
+}
+
+/** Drive the real Load more button as soon as each part settles. */
+export async function loadKeysToCap(keys: Locator) {
+  return keys.locator('.keys-list-actions').evaluate((actions) => new Promise<number>((resolve, reject) => {
+    const status = actions.querySelector('[role="status"]')!;
+    const load = actions.querySelector<HTMLButtonElement>('button')!;
+    let parts = 0;
+    const finish = (error?: Error) => {
+      observer.disconnect();
+      window.clearTimeout(deadline);
+      if (error) reject(error);
+      else resolve(parts);
+    };
+    const next = () => {
+      const text = status.textContent ?? '';
+      if (text.includes('List limit reached')) finish();
+      else if (text.includes('more available') && !load.disabled) {
+        if (++parts > 52) finish(new Error(`Still loading after ${parts} parts: ${text}`));
+        else load.click();
+      } else if (text.includes('All keys loaded')) finish(new Error(text));
+    };
+    const observer = new MutationObserver(next);
+    const deadline = window.setTimeout(() => finish(new Error(`List never reached cap: ${status.textContent}`)), 25_000);
+    observer.observe(actions, { attributes: true, childList: true, characterData: true, subtree: true });
+    next();
+  }));
 }

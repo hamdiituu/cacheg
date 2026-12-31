@@ -16,3 +16,14 @@ The connection handlers validate the options for the selected server type.
 `cacheg:conn:disconnect` address saved profiles by ID. The
 `cacheg:event:connection-state` event carries public status and server metadata.
 Profile reads and status messages contain no passwords.
+
+`cacheg:keys:start` registers a search on a connected profile. Use its profile ID
+and request ID for `cacheg:keys:next` and `cacheg:keys:stop`.
+`cacheg:keys:maps` lists Hazelcast maps and `cacheg:keys:inspect` reads metadata
+for names sent as Base64. Redis and Valkey requests carry the selected database.
+Hazelcast requests carry the complete map name and serialized key. Results
+preserve the byte sequence and contain metadata without key values.
+
+Redis and Valkey metadata inspection accepts a batch of visible key names with
+`includeSize` enabled. This returns sampled memory estimates where available.
+The Keys tab's `keyView` preference is an optional field in workspace state.
