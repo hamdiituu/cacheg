@@ -907,3 +907,33 @@ input[type='radio'] { accent-color: var(--color-accent); }
 .keys-large-text { flex: 1; min-width: 0; min-height: 96px; border: 1px solid var(--color-border); }
 .keys-large-text .monaco-editor-background, .keys-large-text .monaco-editor .margin { background: var(--color-input); }
 .keys-large-text .monaco-editor .selected-text { background: var(--color-selected); }
+
+.console-view { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.console-header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--color-border); }
+.console-header > span:not(.console-spacer) { color: var(--color-text-muted); }
+.console-spacer { flex: 1; }
+.console-header > .console-read-only { padding: 1px 6px; border: 1px solid currentcolor; border-radius: 4px; }
+.console-output { flex: 1; min-height: 60px; padding: 10px 12px; overflow: auto; }
+.console-entry { padding: 6px 0; border-bottom: 1px solid var(--color-border); }
+.console-entry p { margin: 4px 0; }
+.console-command, .console-lines { font: 13px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.console-command { font-weight: 600; }
+.console-label { color: var(--color-text-muted); }
+.console-error { color: var(--color-danger); overflow-wrap: anywhere; }
+.console-input { position: relative; display: flex; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--color-border); }
+.console-input > textarea { flex: 1; min-width: 0; resize: vertical; font: 13px/1.5 var(--font-mono); }
+.console-buttons { display: flex; flex-direction: column; gap: 6px; }
+.console-suggestions { position: absolute; z-index: 6; bottom: 100%; left: 12px; width: min(560px, 90%); margin: 0; padding: 4px; list-style: none; background: var(--color-panel); border: 1px solid var(--color-border); box-shadow: var(--shadow-overlay); }
+.console-suggestions li { padding: 3px 8px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.console-suggestions li[aria-selected='true'] { background: var(--color-selected); }
+.console-suggestions span { color: var(--color-text-muted); }
+.server-summary { flex: 1; min-height: 0; overflow: auto; }
+.server-summary h3 { margin: 18px 12px 6px; font-size: 13px; }
+.server-summary section > :not(h3) { margin-inline: 12px; }
+.summary-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; margin: 12px; }
+.summary-grid > div { padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 6px; }
+.summary-grid dt { color: var(--color-text-muted); font-size: 12px; }
+.summary-grid dd { margin: 2px 0 0; font-size: 16px; overflow-wrap: anywhere; }
+.summary-table { border-collapse: collapse; min-width: 260px; }
+.summary-table :is(th, td) { padding: 4px 10px; border-bottom: 1px solid var(--color-border); text-align: left; font-weight: 400; overflow-wrap: anywhere; }
+.summary-table td { text-align: right; }

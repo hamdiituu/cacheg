@@ -39,8 +39,16 @@ const api: CacheGDesktopApi = {
     deleteProfile: (id) => call('cacheg:conn:delete-profile', { id }),
     connect: (id) => call('cacheg:conn:connect', { id }),
     disconnect: (id) => call('cacheg:conn:disconnect', { id }),
+    summary: (id) => call('cacheg:conn:summary', { id }),
     test: (input, requestId, id) => call('cacheg:conn:test', { ...input, requestId, ...(id ? { id } : {}) }),
     cancelTest: (requestId) => call('cacheg:conn:cancel-test', { requestId }),
+  },
+  console: {
+    open: (id, sessionId, database) => call('cacheg:console:open', { id, sessionId, database }),
+    run: (id, sessionId, sequence, line, confirmation) => call('cacheg:console:run', { id, sessionId, sequence, line, confirmation }),
+    stop: (id, sessionId, sequence) => call('cacheg:console:stop', { id, sessionId, sequence }),
+    close: (id, sessionId) => call('cacheg:console:close', { id, sessionId }),
+    catalog: (id) => call('cacheg:console:catalog', { id }),
   },
   keys: {
     start: (id, requestId, search) => call('cacheg:keys:start', { id, requestId, ...search }),

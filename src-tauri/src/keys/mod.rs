@@ -367,7 +367,7 @@ pub(crate) async fn databases(
     }
 }
 
-fn parse_keyspace(info: &str) -> Option<Vec<DatabaseInfo>> {
+pub(crate) fn parse_keyspace(info: &str) -> Option<Vec<DatabaseInfo>> {
     if !info.lines().any(|line| line == "# Keyspace") {
         return None;
     }

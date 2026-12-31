@@ -240,7 +240,7 @@ pub(crate) async fn select_database(connection: &mut redis::aio::MultiplexedConn
     })
 }
 
-fn mode(mode: Option<&str>) -> Option<&'static str> {
+pub(crate) fn mode(mode: Option<&str>) -> Option<&'static str> {
     match mode {
         Some("standalone") => Some("standalone"),
         Some("cluster") => Some("cluster"),
@@ -249,7 +249,7 @@ fn mode(mode: Option<&str>) -> Option<&'static str> {
     }
 }
 
-fn safe_version(value: &str, secret: Option<&str>) -> Option<String> {
+pub(crate) fn safe_version(value: &str, secret: Option<&str>) -> Option<String> {
     let value = value.trim();
     let valid = value.len() <= 48
         && value.as_bytes().first().is_some_and(u8::is_ascii_digit)

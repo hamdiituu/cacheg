@@ -1732,6 +1732,148 @@
     ],
     "additionalProperties": false
   },
+  "cacheg:conn:summary": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "additionalProperties": false
+  },
+  "cacheg:console:open": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "sessionId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "database": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 2147483647
+      }
+    },
+    "required": [
+      "id",
+      "sessionId",
+      "database"
+    ],
+    "additionalProperties": false
+  },
+  "cacheg:console:run": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "sessionId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "sequence": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 4294967295
+      },
+      "line": {
+        "type": "string",
+        "maxLength": 131072
+      },
+      "confirmation": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "required": [
+      "id",
+      "sessionId",
+      "sequence",
+      "line"
+    ],
+    "additionalProperties": false
+  },
+  "cacheg:console:stop": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "sessionId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "sequence": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 4294967295
+      }
+    },
+    "required": [
+      "id",
+      "sessionId",
+      "sequence"
+    ],
+    "additionalProperties": false
+  },
+  "cacheg:console:close": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "sessionId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "required": [
+      "id",
+      "sessionId"
+    ],
+    "additionalProperties": false
+  },
+  "cacheg:console:catalog": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "additionalProperties": false
+  },
   "cacheg:keys:start": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",

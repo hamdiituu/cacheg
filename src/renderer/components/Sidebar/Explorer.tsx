@@ -327,6 +327,7 @@ export function Explorer({ onProfile, updatesConfigured }: {
   function scopeMenu(profile: ConnectionProfile, scope: KeyScope, refresh: () => void): ContextMenuItem[] {
     return [
       { label: 'Open Keys', onSelect: () => openKeys(profile, scope) },
+      ...(scope.kind === 'hazelcast' ? [] : [{ label: 'Open Console', onSelect: () => useWorkspaceStore.getState().openConsole(profile.id, scope) }]),
       { label: 'Refresh', onSelect: refresh },
       ...(!profile.readOnly ? [{ label: 'New key', onSelect: () => openKeys(profile, scope, 'create') }] : []),
     ];
@@ -337,9 +338,10 @@ export function Explorer({ onProfile, updatesConfigured }: {
     const status = state?.status ?? 'disconnected';
     const active = status === 'connected' || status === 'connecting';
     const expanded = !!term || profileOpen(profile.id) || status === 'error' || status === 'connecting';
-    // An open Keys tab marks its own row, or its server while that row is folded away.
-    const keysTab = activeTab?.kind === 'keys' && activeTab.connectionId;
-    const selected = !selectedGroup && (keysTab ? keysTab === profile.id && !expanded : selectedProfileId === profile.id);
+    // A Keys or Console tab marks its own row, or its server while that row is folded away. A summary marks its server.
+    const summaryTab = activeTab?.kind === 'server-summary';
+    const serverTab = (summaryTab || activeTab?.kind === 'keys' || activeTab?.kind === 'console') && activeTab.connectionId;
+    const selected = !selectedGroup && (serverTab ? serverTab === profile.id && (summaryTab || !expanded) : selectedProfileId === profile.id);
     const id = `profile:${profile.id}`;
     const toggle = () => {
       if (term) return;
@@ -402,6 +404,7 @@ export function Explorer({ onProfile, updatesConfigured }: {
         onContextMenu: (event) => showMenu(event, [
           { label: actionLabel, disabled: connectDisabled, onSelect: connect },
           ...(status === 'connected' ? [
+            { label: 'Server Summary', onSelect: () => useWorkspaceStore.getState().openSummary(profile.id) },
             ...(toolbarScope ? scopeMenu(profile, toolbarScope, refresh) : [
               { label: 'Open Keys', onSelect: () => openKeys(profile) }, { label: 'Refresh', onSelect: refresh },
               ...(canCreate ? [{ label: 'New key', onSelect: newKey }] : []),
@@ -456,7 +459,7 @@ export function Explorer({ onProfile, updatesConfigured }: {
     const accessibleLabel = scope.kind === 'redis' ? `Database ${label}` : `Map ${label}`;
     const activeScope = activeTab?.keyTarget?.scope ?? activeTab?.inlineKey?.scope ?? activeTab?.keyScope
       ?? (profile.serverType === 'redis' || profile.serverType === 'valkey' ? { kind: 'redis' as const, database: profile.database } : undefined);
-    const selected = activeTab?.kind === 'keys' && activeTab.connectionId === profile.id && !!activeScope && scopeKey(activeScope) === scopeKey(scope)
+    const selected = (activeTab?.kind === 'keys' || activeTab?.kind === 'console') && activeTab.connectionId === profile.id && !!activeScope && scopeKey(activeScope) === scopeKey(scope)
       && !(selectedKey && expanded);
     return { id: key, label: accessibleLabel, expanded, selected, toggle, activate: () => openKeys(profile, scope),
       title: count == null ? label : `${label} · ${formatNumber(count)} ${count === 1 ? 'key' : 'keys'}`,

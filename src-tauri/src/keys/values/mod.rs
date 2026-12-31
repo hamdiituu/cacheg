@@ -2,7 +2,7 @@
 mod hazelcast_write;
 pub(crate) mod preview;
 mod redis;
-mod resp;
+pub(crate) mod resp;
 pub(crate) mod write;
 
 use std::future::Future;

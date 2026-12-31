@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, JSON_KEY_TYPE, KEY_VIEWS, KEY_WRITE_ITEMS, VALUE_VIEWS, SERVER_TYPES, TAB_KINDS } from '../domain/index.js';
+import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, JSON_KEY_TYPE, KEY_VIEWS, KEY_WRITE_ITEMS, VALUE_VIEWS, SERVER_TYPES, PERSISTED_TAB_KINDS } from '../domain/index.js';
 
 const empty = z.strictObject({});
 const id = z.string().min(1).max(120);
@@ -43,6 +43,8 @@ const writeValue = z.strictObject({
   format: z.enum(['text', 'json', 'hex']), text: z.string().max(6_291_456),
 });
 const listingFields = { id, requestId: id };
+const consoleFields = { id, sessionId: id };
+const sequence = z.number().int().min(1).max(4_294_967_295);
 const groupFields = { name, collapsed: z.boolean(), sortOrder: z.number().int().min(0).max(1_000_000) };
 const folderFields = { name, connectionId: id.nullable(), parentId: id.nullable() };
 const itemFields = {
@@ -77,7 +79,7 @@ const settings = z.strictObject({
 });
 const workspace = z.strictObject({
   tabs: z.array(z.strictObject({
-    id, kind: z.enum(TAB_KINDS), title: name, connectionId: id.nullable(),
+    id, kind: z.enum(PERSISTED_TAB_KINDS), title: name, connectionId: id.nullable(),
     pinned: z.boolean().optional(), keyView: z.enum(KEY_VIEWS).optional(), keyScope: keyScope.optional(), valueView: z.enum(VALUE_VIEWS).optional(), editorContent: text.optional(),
     savedItemId: id.optional(), dirty: z.boolean().optional(),
   })).max(500),
@@ -102,6 +104,12 @@ export const ipcSchemas = {
   'cacheg:conn:disconnect': byId,
   'cacheg:conn:test': profileSchema({ id: id.optional(), requestId: id }),
   'cacheg:conn:cancel-test': z.strictObject({ requestId: id }),
+  'cacheg:conn:summary': byId,
+  'cacheg:console:open': z.strictObject({ ...consoleFields, database: redisFields.database }),
+  'cacheg:console:run': z.strictObject({ ...consoleFields, sequence, line: z.string().max(131_072), confirmation: id.optional() }),
+  'cacheg:console:stop': z.strictObject({ ...consoleFields, sequence }),
+  'cacheg:console:close': z.strictObject(consoleFields),
+  'cacheg:console:catalog': byId,
   'cacheg:keys:start': z.strictObject({
     ...listingFields, scope: keyScope, pattern: z.string().max(1024),
     keyType: z.enum(['string', 'hash', 'list', 'set', 'zset', 'stream', 'vectorset', JSON_KEY_TYPE]).nullable(),

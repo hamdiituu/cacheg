@@ -459,6 +459,8 @@ function KeyListing({ retryError, tab, profile, connectedAt, search, visible, vi
         const frozen = active.current?.stop();
         if (frozen) setPaused(frozen);
       }}>Stop</button>
+      {search.scope.kind !== 'hazelcast' && <button className="btn" type="button" disabled={connectedAt === undefined}
+        onClick={() => useWorkspaceStore.getState().openConsole(id, search.scope)}>Open Console</button>}
     </div>
     {emptyScope && !profile.readOnly && !creating && <div className="keys-empty-action"><NewKeyButton onOpen={beginCreate} /></div>}
     {error && <p className="error-banner" role="alert">{error}</p>}

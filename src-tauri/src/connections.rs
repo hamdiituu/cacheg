@@ -10,6 +10,7 @@ use crate::storage::{ConnectionFields, ConnectionGroup, ConnectionProfile, Datab
 use crate::supervisor::{self, Supervisor};
 use crate::util::{new_id, now_ms};
 use crate::vault::SecretVault;
+use crate::{console, servers, summary};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
@@ -68,6 +69,7 @@ impl Connections {
         let reset_connection = existing.as_ref().is_some_and(|profile| {
             !profile.fields.same_endpoint(&fields) || (change_secret && (profile.has_secret || has_secret))
         });
+        let read_only_changed = existing.as_ref().is_some_and(|profile| profile.fields.read_only != fields.read_only);
         let profile = ConnectionProfile {
             id,
             fields,
@@ -78,6 +80,8 @@ impl Connections {
         self.db.save_profile(&profile, change)?;
         if reset_connection {
             self.supervisor.disconnect(&profile.id);
+        } else if read_only_changed {
+            self.supervisor.clear_consoles(&profile.id);
         }
         Ok(profile)
     }
@@ -97,6 +101,66 @@ impl Connections {
             self.supervisor.connect(id, profile.fields, read_password(self.vault.clone(), key))?
         };
         supervisor::wait(attempt).await
+    }
+
+    pub(crate) fn open_console(&self, id: &str, session_id: String, database: i32) -> Result<()> {
+        let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+        let fields = self.key_profile(id)?.fields;
+        self.supervisor.open_console(id, session_id, console::Session::new(fields.server_type, database)?)
+    }
+
+    pub(crate) async fn run_console(
+        &self,
+        id: &str,
+        session_id: &str,
+        input: console::Input,
+    ) -> Result<console::Output> {
+        let (job, key) = {
+            let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+            let profile = self.key_profile(id)?;
+            let key = profile.has_secret.then(|| format!("profile:{id}"));
+            match self.supervisor.prepare_console(id, session_id, input, profile.fields)? {
+                console::Prepared::Output(output) => return Ok(output),
+                console::Prepared::Job(job) => (job, key),
+            }
+        };
+        job.run(read_password(self.vault.clone(), key)).await
+    }
+
+    pub(crate) async fn console_catalog(&self, id: &str) -> Result<Vec<console::Suggestion>> {
+        let (profile, _, mut cancelled) = self.live_profile(id)?;
+        if profile.fields.server_type == ServerType::Hazelcast {
+            return Err(AppError::validation("Hazelcast has no command console."));
+        }
+        let key = profile.has_secret.then(|| format!("profile:{id}"));
+        tokio::select! {
+            biased;
+            _ = cancelled.changed() => Err(servers::cancelled()),
+            result = tokio::time::timeout(
+                servers::CONNECT_TIMEOUT * 2,
+                console::suggestions(profile.fields, read_password(self.vault.clone(), key)),
+            ) => result.map_err(|_| servers::timeout()),
+        }
+    }
+
+    pub(crate) async fn server_summary(&self, id: &str) -> Result<summary::Summary> {
+        let (profile, details, mut cancelled) = self.live_profile(id)?;
+        let key = profile.has_secret.then(|| format!("profile:{id}"));
+        tokio::select! {
+            biased;
+            _ = cancelled.changed() => Err(servers::cancelled()),
+            result = tokio::time::timeout(
+                servers::CONNECT_TIMEOUT * 3,
+                summary::read(profile.fields, details, read_password(self.vault.clone(), key)),
+            ) => result.unwrap_or_else(|_| Err(servers::timeout())),
+        }
+    }
+
+    fn live_profile(&self, id: &str) -> Result<(ConnectionProfile, ServerDetails, tokio::sync::watch::Receiver<()>)> {
+        let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+        let profile = self.key_profile(id)?;
+        let (details, cancelled) = self.supervisor.live_details(id)?;
+        Ok((profile, details, cancelled))
     }
 
     pub(crate) fn start_keys(&self, id: &str, request_id: String, search: Search) -> Result<()> {

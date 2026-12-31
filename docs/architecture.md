@@ -351,3 +351,56 @@ whole count of the server's time unit. The expiry preview and observed
 deadline use local time. Removing an expiry is a separate choice. Memcached interprets protocol expiry
 values over 30 days as absolute Unix time. CacheG converts long durations using
 the server clock and checks the 32-bit date range first.
+## Command console
+
+Redis, Valkey and Memcached have a console tab, opened from the menu of a
+server or database row and from the Keys tab. Hazelcast has none. Each tab owns
+one server connection, opened with the first command, so a slow or blocking
+command holds up nothing else. At most eight consoles can be open per
+connection.
+
+- **Running.** Enter runs the caret line, or each selected line in order until
+  one fails. Quoting follows redis-cli, including `\xNN`. An unclosed quote is
+  refused. Memcached values are written on the same line, as in
+  `set key flags expiry "value"`. Rust computes the length and refuses control
+  bytes in keys and arguments.
+- **Limits.** 128 KiB and 256 arguments per command, 256 KiB, 4,096 nodes and
+  16 levels per reply, and 30 seconds. A reply over a limit is reported as cut
+  and the connection is replaced. SELECT is kept for the new connection.
+- **Stop** closes the connection. A write that was stopped, cut or lost is
+  reported as unknown and is never sent again.
+- **History** holds 200 commands per tab in memory. Lines that can carry a
+  password are left out and shown by their first word. Console and summary tabs
+  are not restored after a restart.
+
+The rules run in Rust on the parsed command. Only listed commands are
+accepted.
+
+- **Read-only connections** ask the server with COMMAND INFO, subcommand
+  included, and send only what it marks `readonly`. If the answer is missing,
+  unclear or comes from a module, the command is refused. PING, INFO and SELECT
+  carry no such mark and are always allowed. Memcached uses a fixed list:
+  get, gets, mg, me, stats and version. The mg flags N, R and T and
+  `stats reset` count as writes.
+- **Confirmation.** FLUSHALL, FLUSHDB, SHUTDOWN, SWAPDB, REPLICAOF, FAILOVER,
+  saves, CONFIG SET, REWRITE and RESETSTAT, ACL changes, CLIENT KILL, UNBLOCK
+  and PAUSE, cluster changes, SCRIPT and FUNCTION FLUSH, KILL and DELETE,
+  SLOWLOG RESET, MEMORY PURGE, XGROUP DESTROY, DELCONSUMER and SETID, DEBUG,
+  flush_all and `stats reset`. A confirmation covers one exact command in one
+  console, once, for 60 seconds.
+- **Refused.** Commands that take over or change the connection, such as
+  MONITOR, SUBSCRIBE, HELLO, RESET and CLIENT REPLY. AUTH, because the profile
+  holds the login. MULTI and WATCH, because every command runs on its own.
+  Scripts and functions, because they can hide other commands. CONFIG GET
+  returns only five harmless settings.
+
+DEL, UNLINK, RENAME and expiry commands run without a confirmation. The rules
+cannot tell whether one of them removes something important.
+
+## Server summary
+
+The summary tab reads the server when it opens and on Refresh. Redis and Valkey
+values come from INFO, Memcached values from stats. Hazelcast shows its members
+and the sizes of the first 16 maps. A value that the server denies or does not
+give is shown as **Not available**.
+

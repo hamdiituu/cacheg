@@ -112,10 +112,20 @@ struct SocketState {
 
 /// Cancelling an async page shuts down the underlying blocking TLS/TCP exchange.
 #[derive(Default)]
-pub(super) struct CancelSocket(Arc<Mutex<SocketState>>);
+pub(crate) struct CancelSocket(Arc<Mutex<SocketState>>);
 
 impl Drop for CancelSocket {
     fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl CancelSocket {
+    pub(crate) fn is_closed(&self) -> bool {
+        self.0.lock().unwrap().closed
+    }
+
+    pub(crate) fn close(&self) {
         let mut state = self.0.lock().unwrap();
         state.closed = true;
         if let Some(socket) = state.socket.take().and_then(|socket| socket.upgrade()) {
@@ -124,30 +134,66 @@ impl Drop for CancelSocket {
     }
 }
 
-pub(super) struct TransportFactory {
+pub(crate) struct TransportFactory {
     state: Arc<Mutex<SocketState>>,
 }
 
 impl CancelSocket {
-    pub(super) fn factory(&self) -> TransportFactory {
+    pub(crate) fn factory(&self) -> TransportFactory {
         TransportFactory { state: self.0.clone() }
     }
 }
 
-pub(super) struct Connection(io::BufReader<TransportAdapter>);
+pub(crate) struct Connection(io::BufReader<TransportAdapter>);
 
 impl TransportFactory {
-    pub(super) fn connect(
+    pub(crate) fn connect(
         &self,
         fields: &ConnectionFields,
         password: Option<&str>,
     ) -> crate::error::Result<Connection> {
+        let mut connection =
+            self.open(&fields.address(), fields.tls, fields.tls_insecure, fields.ca_file.as_deref())?;
+        match connection.query(&redis::cmd("PING"), MAX_HEADER) {
+            Ok(Reply::Bytes(reply)) if reply == b"PONG" => {}
+            Err(Failure::Server(ServerCode::NoAuth | ServerCode::Permission)) => {}
+            Err(error) => return Err(error.into()),
+            _ => return Err(invalid()),
+        }
+        if let Some(password) = password {
+            let mut command = redis::cmd("AUTH");
+            if !fields.username.is_empty() {
+                command.arg(&fields.username);
+            }
+            match connection.query(command.arg(password), MAX_HEADER) {
+                Ok(Reply::Bytes(reply)) if reply == b"OK" => {}
+                Err(error @ Failure::Io(_)) => return Err(error.into()),
+                _ => return Err(AppError::new(Category::Authentication, "Authentication failed.")),
+            }
+        }
+        if fields.database != 0 {
+            connection.query(redis::cmd("SELECT").arg(fields.database), MAX_HEADER)?;
+        }
+        // Older servers or restricted ACLs may refuse this per-connection option.
+        match connection.query(redis::cmd("CLIENT").arg("NO-TOUCH").arg("ON"), MAX_HEADER) {
+            Ok(_) | Err(Failure::Server(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+        Ok(connection)
+    }
+    pub(crate) fn open(
+        &self,
+        address: &str,
+        tls_enabled: bool,
+        insecure: bool,
+        ca_file: Option<&str>,
+    ) -> crate::error::Result<Connection> {
         let deadline = NextTimeout { after: servers::CONNECT_TIMEOUT.into(), ..NextTimeout::default() };
-        let uri = format!("{}://{}", if fields.tls { "https" } else { "http" }, fields.address())
+        let uri = format!("{}://{}", if tls_enabled { "https" } else { "http" }, address)
             .parse()
             .map_err(|_| AppError::validation("Invalid Redis or Valkey address."))?;
-        let tls = TlsConfig::builder().disable_verification(fields.tls_insecure);
-        let tls = if let Some(path) = &fields.ca_file {
+        let tls = TlsConfig::builder().disable_verification(insecure);
+        let tls = if let Some(path) = ca_file {
             let bytes = std::fs::File::open(path).map_err(|_| ca_error())?;
             let mut pem = Vec::new();
             bytes.take(1024 * 1024 + 1).read_to_end(&mut pem).map_err(|_| ca_error())?;
@@ -194,34 +240,7 @@ impl TransportFactory {
         };
         let connector = Connector::<()>::chain(TcpConnector::default(), RustlsConnector::default());
         let transport = connector.connect(&details, None).map_err(connection_error)?.ok_or_else(servers::dropped)?;
-        let mut connection =
-            Connection(io::BufReader::new(TransportAdapter::new(transport.boxed(), details.current_time)));
-        match connection.query(&redis::cmd("PING"), MAX_HEADER) {
-            Ok(Reply::Bytes(reply)) if reply == b"PONG" => {}
-            Err(Failure::Server(ServerCode::NoAuth | ServerCode::Permission)) => {}
-            Err(error) => return Err(error.into()),
-            _ => return Err(invalid()),
-        }
-        if let Some(password) = password {
-            let mut command = redis::cmd("AUTH");
-            if !fields.username.is_empty() {
-                command.arg(&fields.username);
-            }
-            match connection.query(command.arg(password), MAX_HEADER) {
-                Ok(Reply::Bytes(reply)) if reply == b"OK" => {}
-                Err(error @ Failure::Io(_)) => return Err(error.into()),
-                _ => return Err(AppError::new(Category::Authentication, "Authentication failed for this value read.")),
-            }
-        }
-        if fields.database != 0 {
-            connection.query(redis::cmd("SELECT").arg(fields.database), MAX_HEADER)?;
-        }
-        // Older servers or restricted ACLs may refuse this per-connection option.
-        match connection.query(redis::cmd("CLIENT").arg("NO-TOUCH").arg("ON"), MAX_HEADER) {
-            Ok(_) | Err(Failure::Server(_)) => {}
-            Err(error) => return Err(error.into()),
-        }
-        Ok(connection)
+        Ok(Connection(io::BufReader::new(TransportAdapter::new(transport.boxed(), details.current_time))))
     }
 }
 
@@ -233,13 +252,25 @@ fn connection_error(error: ureq::Error) -> AppError {
     match error {
         ureq::Error::Timeout(_) => servers::timeout(),
         ureq::Error::Tls(_) | ureq::Error::Rustls(_) | ureq::Error::Pem(_) => {
-            AppError::new(Category::Tls, "TLS verification failed for this value read.")
+            AppError::new(Category::Tls, "TLS verification failed.")
         }
         _ => servers::dropped(),
     }
 }
 
 impl Connection {
+    pub(crate) fn exchange<T>(
+        &mut self,
+        request: &[u8],
+        deadline: std::time::Duration,
+        read: impl FnOnce(&mut dyn BufRead) -> T,
+    ) -> io::Result<T> {
+        self.0.get_mut().set_timeout(NextTimeout { after: deadline.into(), ..NextTimeout::default() });
+        self.0.get_mut().write_all(request)?;
+        self.0.get_mut().flush()?;
+        Ok(read(&mut self.0))
+    }
+
     pub(super) fn query(&mut self, command: &redis::Cmd, bulk_limit: usize) -> Result<Reply> {
         self.request(command, bulk_limit, REPLY_LIMIT, MAX_DISCARDED, MAX_NODES)
     }

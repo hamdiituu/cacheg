@@ -65,6 +65,8 @@ const kindIcon: Record<WorkspaceTab['kind'], IconName> = {
   'release-notes': 'notes',
   updates: 'update',
   keys: 'key',
+  console: 'connection',
+  'server-summary': 'database',
 };
 
 interface ScrollMetrics {

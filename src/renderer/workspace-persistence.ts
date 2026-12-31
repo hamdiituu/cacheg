@@ -3,7 +3,7 @@ import type { LiveTab } from './stores/workspace.js';
 import type { PersistedWorkspace } from '../shared/domain/index.js';
 
 export function workspaceSnapshot({ tabs, activeTabId, groups, sidebarWidth }: Omit<PersistedWorkspace, 'tabs'> & { tabs: LiveTab[] }): PersistedWorkspace {
-  const saved = tabs.filter((tab) => !tab.keyTarget);
+  const saved = tabs.filter((tab) => !tab.keyTarget && tab.kind !== 'console' && tab.kind !== 'server-summary');
   const ids = new Set(saved.map((tab) => tab.id));
   const keptGroups = groups.map((group) => {
     const remaining = group.ids.filter((id) => ids.has(id));
