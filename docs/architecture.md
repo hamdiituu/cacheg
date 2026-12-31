@@ -24,7 +24,7 @@ with version or mode shown as unavailable when it cannot confirm them.
 
 Connecting a profile opens its Keys tab. Each profile has one tab, which uses
 the normal workspace layout and tab retention. The workspace remembers each
-tab's List or Table preference. Switching views keeps the active listing,
+tab's List or Table preference and its Plain or Table preference for values. Switching views keeps the active listing,
 search and selection. Searches, selected keys and metadata live in memory.
 A restored tab prompts for a connection.
 
@@ -71,8 +71,8 @@ Groups show how many loaded keys they contain. A listing stops at 100,000
 unique keys or 16 MiB of raw names. Plain names display directly. Ambiguous
 names use a quoted form that distinguishes literal escapes from control bytes.
 The selected key's Base64 field exposes its exact name, including invalid UTF-8.
-The Keys IPC has read-only operations. The renderer displays metadata and never
-receives entry values.
+The Keys IPC has read-only operations. It transfers values as Base64 across IPC
+and keeps them in memory.
 
 The viewport and key details use the same TTL formatting. Remaining time
 shows up to two nonzero units from days, hours, minutes and seconds. A
@@ -111,3 +111,50 @@ reply arrives. Comparison uses the time when a filter is applied or reapplied, o
 new keys are added to the table. The table does not reorder as the clock
 advances. Memcached
 uses snapshot metadata, and Hazelcast uses the serialized key type.
+
+
+## Key values
+
+Selecting a key in the list or table opens a resizable details pane with its
+name, type, TTL, size and value. Reload compares the last observed type and
+reports a missing or changed key. A later reload can open the new type. These
+are live reads. Same-type replacements and changes between collection pages
+can affect the result.
+
+Redis and Valkey use bounded GETRANGE after STRLEN. Hashes, sets and sorted sets
+use HSCAN, SSCAN and ZSCAN with deduplication. Lists use LRANGE slices and
+streams use XRANGE with an exclusive continuation ID. A page requests about 64
+items. SCAN can return a larger batch. Each Load more requests up to eight
+pages and pauses after at least 256 new rows, completion or a read limit.
+Collection counts are server estimates taken while paging. The shared virtual
+table projects filters and sorting over loaded rows and opens the complete
+retained item on selection. JSON objects use one row per field, including
+duplicates. Arrays of objects use columns in first-seen order, with a separate
+column for repeated names.
+
+Automatic single-value reads are limited to 64 KiB. Redis and Valkey show a
+prefix for larger strings. Memcached checks metaget size and flags before
+requesting the body and checks the response length again. Hazelcast checks the
+announced frame size before allocating a value. A deliberate full read is
+available through 2 MiB. Hazelcast's Hex view includes the complete HeapData
+header. Non-zero Memcached flags are shown without interpreting the client
+encoding.
+
+Collections retain up to 10,000 rows or 8 MiB of encoded value data and scan
+identities, with a 256 KiB raw display limit per row. The Redis-family decoder
+also bounds each reply to 8 MiB of retained protocol bytes and 32,768 nodes.
+It can discard up to 512 MiB of oversized bulk bodies per reply in bounded
+chunks within the request deadline. Such cells report the omitted size.
+Replies beyond those limits end the read and leave completed rows available.
+JSON tables also cap columns at 100. Formatting uses JSON source tokens so
+numbers, escapes, member order and duplicate names survive. Formatting has a
+4,194,304 UTF-16 code-unit output limit, 64 levels and
+50,000 nodes. Valid JSON that exceeds those formatting bounds can be shown
+as original text. The text view requires valid UTF-8 unless the server's
+serializer provided a decoded scalar.
+
+The supervisor owns one value session per profile with a dedicated transport.
+Stop, a replacement key, reload, detail or tab close, and disconnect destroy
+the current session. The renderer also checks that a reply belongs to the
+current read before displaying it. Value sessions share neither the listing
+socket nor the metadata socket.

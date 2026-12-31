@@ -171,6 +171,7 @@ fn open_window(app: &AppHandle, db: Arc<Database>) -> SetupResult<()> {
     }
     let window = builder.build()?;
     let theme = &normalize_settings(&db.app_settings())["theme"];
+    let _ = window.set_theme(window_theme(theme));
     let _ = window.set_background_color(Some(background(theme, window.theme().ok())));
     let hidden = window.clone();
     async_runtime::spawn(async move {
@@ -197,6 +198,14 @@ fn open_window(app: &AppHandle, db: Arc<Database>) -> SetupResult<()> {
     });
     save_window_state(window, db);
     Ok(())
+}
+
+fn window_theme(theme: &Value) -> Option<Theme> {
+    match theme.as_str() {
+        Some("light") => Some(Theme::Light),
+        Some("dark") => Some(Theme::Dark),
+        _ => None,
+    }
 }
 
 /// `--color-app` of the interface, which shows until the page has painted.
@@ -275,7 +284,14 @@ async fn ipc(
     payload: Value,
 ) -> Result<Value, String> {
     assert_own_page(&window)?;
-    Ok(ipc.call(&channel, payload).await)
+    let appearance = (channel == "cacheg:settings:save").then(|| window_theme(&payload["settings"]["theme"]));
+    let reply = ipc.call(&channel, payload).await;
+    if reply["ok"] == true
+        && let Some(theme) = appearance
+    {
+        let _ = window.set_theme(theme);
+    }
+    Ok(reply)
 }
 
 #[tauri::command]

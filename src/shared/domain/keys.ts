@@ -37,3 +37,45 @@ export interface KeyPage {
   keyLimit: number;
   byteLimit: number;
 }
+
+export const VALUE_VIEWS = ['plain', 'table'] as const;
+export type ValueView = typeof VALUE_VIEWS[number];
+
+export const VALUE_PREVIEW = 64 * 1024;
+export const VALUE_MAX_BYTES = 2 * 1024 * 1024;
+export const VALUE_MAX_ROWS = 10_000;
+export const VALUE_COLLECTION_BYTES = 8 * 1024 * 1024;
+export const VALUE_ROW_BYTES = 256 * 1024;
+
+export type ValueCell =
+  | { kind: 'bytes'; value: string }
+  | { kind: 'text'; value: string }
+  | { kind: 'fields'; value: [string, string][] }
+  | { kind: 'omitted'; value: number };
+
+export interface SingleValue {
+  bytes: string;
+  decoded?: string;
+  rawOnly: boolean;
+  typeId?: number;
+  truncated: boolean;
+  flags?: string;
+}
+
+export interface ValueRequest {
+  scope: KeyScope;
+  name: string;
+  full: boolean;
+  expectedType?: string;
+}
+
+export interface ValuePage {
+  status: 'ready' | 'changed' | 'missing' | 'unsupported' | 'large';
+  metadata: KeyMetadata | null;
+  single: SingleValue | null;
+  rows: ValueCell[][];
+  total: number | null;
+  hasMore: boolean;
+  capped: boolean;
+  omitted: number;
+}

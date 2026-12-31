@@ -13,7 +13,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 use crate::audit::{AuditContext, AuditService};
 use crate::error::{AppError, Category, Result};
 use crate::ipc::Emit;
-use crate::keys::{self, ListingHandle, Page, ReadClient, Search};
+use crate::keys::{Listing, ListingHandle, Page, ReadClient, Search, paged, values};
 use crate::servers::{self, CONNECT_TIMEOUT, PROBE_TIMEOUT, ServerDetails};
 use crate::storage::ConnectionFields;
 use crate::util::now_ms;
@@ -46,6 +46,8 @@ struct Slot {
     generation: u64,
     cancel: Cancel,
     listing: Option<ListingHandle>,
+    value: Option<values::Handle>,
+    value_transport: Arc<AsyncMutex<()>>,
     listing_transport: Arc<AsyncMutex<()>>,
     key_requests: Arc<AsyncMutex<Option<ReadClient>>>,
     outcome: watch::Sender<Outcome>,
@@ -118,6 +120,8 @@ impl Supervisor {
                 outcome,
                 last_used: Instant::now(),
                 listing: None,
+                value: None,
+                value_transport: Arc::default(),
                 listing_transport: Arc::default(),
                 key_requests: Arc::default(),
             },
@@ -205,6 +209,7 @@ impl Supervisor {
             slot.last_used = Instant::now();
         } else {
             slot.listing = None;
+            slot.value = None;
             slot.key_requests = Arc::default();
         }
         self.emit(id, state);
@@ -330,8 +335,13 @@ impl Supervisor {
         if slot.listing.as_ref().is_some_and(|listing| listing.id == request_id) {
             return Err(AppError::validation("This key listing is already registered."));
         }
-        slot.listing =
-            Some(ListingHandle::spawn(request_id, fields, address, search, password, slot.listing_transport.clone()));
+        slot.listing = Some(ListingHandle::spawn(
+            request_id,
+            slot.listing_transport.clone(),
+            Listing::open(fields, address, search, password),
+            |listing| Box::pin(listing.page()),
+            |page| page.has_more,
+        ));
         Ok(())
     }
 
@@ -348,7 +358,7 @@ impl Supervisor {
             return Err(servers::dropped());
         }
         active_listing(slot, request_id)?;
-        page.map_err(|_| keys::listing_stopped())?
+        page.map_err(|_| paged::stopped())?
     }
 
     pub(crate) async fn stop_keys(&self, id: &str, request_id: &str) {
@@ -361,6 +371,62 @@ impl Supervisor {
         };
         if let Some(listing) = listing {
             listing.stop().await;
+        }
+    }
+
+    pub(crate) fn start_value(
+        &self,
+        id: &str,
+        request_id: String,
+        fields: ConnectionFields,
+        input: values::Input,
+        password: impl Future<Output = Result<Option<String>>> + Send + 'static,
+    ) -> Result<()> {
+        let input = input.validate(&fields)?;
+        let mut slots = self.slots.lock().unwrap();
+        let (slot, address) = key_slot(&mut slots, id)?;
+        if slot.value.as_ref().is_some_and(|read| read.id == request_id) {
+            return Err(AppError::validation("This value read is already registered."));
+        }
+        slot.value = Some(values::Handle::spawn(
+            request_id,
+            slot.value_transport.clone(),
+            values::Reader::open(fields, address, input, password),
+            |reader| Box::pin(reader.page()),
+            |page| page.has_more,
+        ));
+        Ok(())
+    }
+
+    pub(crate) async fn next_value(&self, id: &str, request_id: &str) -> Result<values::Page> {
+        let (reply, generation) = {
+            let mut slots = self.slots.lock().unwrap();
+            let (slot, _) = key_slot(&mut slots, id)?;
+            let read = slot.value.as_ref().filter(|read| read.id == request_id).ok_or_else(paged::stopped)?;
+            (read.next()?, slot.generation)
+        };
+        let page = reply.await;
+        let mut slots = self.slots.lock().unwrap();
+        let (slot, _) = key_slot(&mut slots, id)?;
+        if slot.generation != generation {
+            return Err(servers::dropped());
+        }
+        if !slot.value.as_ref().is_some_and(|read| read.id == request_id) {
+            return Err(paged::stopped());
+        }
+        page.map_err(|_| paged::stopped())?
+    }
+
+    pub(crate) async fn stop_value(&self, id: &str, request_id: &str) {
+        let read = {
+            let mut slots = self.slots.lock().unwrap();
+            slots.connections.get_mut(id).and_then(|slot| {
+                slot.value.as_ref().filter(|read| read.id == request_id)?;
+                slot.value.take()
+            })
+        };
+        if let Some(read) = read {
+            read.stop().await;
         }
     }
 
@@ -382,7 +448,7 @@ impl Supervisor {
 }
 
 fn active_listing<'a>(slot: &'a Slot, request_id: &str) -> Result<&'a ListingHandle> {
-    slot.listing.as_ref().filter(|listing| listing.id == request_id).ok_or_else(keys::listing_stopped)
+    slot.listing.as_ref().filter(|listing| listing.id == request_id).ok_or_else(paged::stopped)
 }
 
 fn key_slot<'a>(slots: &'a mut Slots, id: &str) -> Result<(&'a mut Slot, String)> {

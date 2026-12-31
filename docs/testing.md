@@ -100,3 +100,16 @@ backing storage. They drive the existing Load more control as soon as a
 part pauses. Test-scoped teardown closes the fixtures on failure and
 timeout. Run the two million-key specs serially. Timings are measurements,
 and virtualization is checked by counting the rendered rows.
+
+
+The value-pane browser suite checks Text, JSON and Hex, per-tab view persistence,
+both key entry points, filtering, sorting, keyboard selection, resizing, paging,
+Stop, vanished keys, type changes and delayed wrong-key replies. The server
+runner checks all six Redis and Valkey value types, binary payloads, a 9 MiB
+item inside a list, ACL refusal, TLS and loss of a value socket. It checks
+Memcached flags and Hazelcast serialized values against the real fixtures,
+including the size gates for full reads. The Redis and Valkey benchmarks each
+seed a one-million-member set and a 100 MiB string, then report paged read and
+Stop latency, prefix read latency and sampled RSS. Throughput and RSS are
+measurements. The runner applies an overall 15-minute timeout and tears down
+fixtures on timeout as well as on normal exit and failure.

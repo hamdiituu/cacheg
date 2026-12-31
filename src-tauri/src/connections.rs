@@ -106,6 +106,13 @@ impl Connections {
         self.supervisor.start_keys(id, request_id, profile.fields, search, read_password(self.vault.clone(), key))
     }
 
+    pub(crate) fn start_value(&self, id: &str, request_id: String, input: keys::values::Input) -> Result<()> {
+        let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+        let profile = self.key_profile(id)?;
+        let key = profile.has_secret.then(|| format!("profile:{id}"));
+        self.supervisor.start_value(id, request_id, profile.fields, input, read_password(self.vault.clone(), key))
+    }
+
     pub(crate) async fn key_maps(&self, id: &str) -> Result<Vec<String>> {
         let (fields, access) = {
             let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());

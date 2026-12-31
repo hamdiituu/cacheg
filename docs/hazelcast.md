@@ -7,6 +7,14 @@ The Rust backend includes a Tokio Hazelcast client. CacheG exposes connection st
 - **Values and TTL.** Encode keys with `Value::encode`, or reuse the exact `Data` returned by a key page. `get` returns `Option<Data>`, and `Data::decode` exposes the six supported serializers or the type ID and full original bytes. `set` accepts typed values. `set_ttl` and `delete` send the supplied key bytes directly, including opaque keys. Zero TTL means unlimited. Read the estimated remaining TTL with `entry_view`; it uses the local wall clock and the member's entry metadata.
 - **Bounds.** Up to 4 MiB per wire frame, 8 MiB and 16,384 frames per message, and four outstanding fragment assemblies. An invocation has a five-second exchange timeout by default. The client serializes requests, leaves backup acknowledgements disabled, and limits support to plain TCP and default serialization. Raw bytes are available for opaque types, including Compact values whose schemas live on the member.
 
+The value pane uses a separate client connection and the entry-view operation
+for the value, serialized size and estimated TTL. It checks the entry's frame
+length before buffering the body. Values above 64 KiB require a deliberate
+read, with a 2 MiB maximum. The pane recognizes primitive numeric serializers,
+Java BigInteger and BigDecimal with encoded magnitudes up to 4,096 bytes,
+strings, characters, booleans and JSON. Decimal scale is retained as a base-10
+exponent. Other payloads appear as exact HeapData bytes with their type ID.
+
 ## Verify
 
 Use [the local server runner](testing.md) to start the one- and two-member Java

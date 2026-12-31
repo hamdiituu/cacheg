@@ -26,4 +26,12 @@ preserve the byte sequence and contain metadata without key values.
 
 Redis and Valkey metadata inspection accepts a batch of visible key names with
 `includeSize` enabled. This returns sampled memory estimates where available.
-The Keys tab's `keyView` preference is an optional field in workspace state.
+The Keys tab's `keyView` and `valueView` preferences are optional fields in workspace state.
+
+`cacheg:keys:value-start` registers a separate read session scoped to one
+profile, database or map, and Base64 key name. `cacheg:keys:value-next` requests
+one page in that session and `cacheg:keys:value-stop` drops it. An open or reload
+can supply the previous type and choose a deliberate full read. Pages carry a
+single byte payload or collection rows, metadata, and a read or limit status.
+Each session ID is unique to one open. The renderer discards replies after
+replacement or cancellation.

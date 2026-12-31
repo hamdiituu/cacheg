@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import type { ConnectionProfile, KeyMetadata, KeyPage, KeyScope, KeySearch, KeyView, WorkspaceTab } from '../../../shared/domain/index.js';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { ConnectionProfile, KeyMetadata, KeyPage, KeyScope, KeySearch, KeyView, ValueView, WorkspaceTab } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
 import { useWorkspaceStore } from '../../stores/workspace.js';
 import { useConnectionStore } from '../../stores/connections.js';
@@ -7,6 +7,7 @@ import { Chevron, Icon } from '../Common/Icon.js';
 import { startListing } from './key-listing.js';
 import { compareEntries, displayName, keyBytes, keyRows, mergeEntries, toggleKeyGroup, type KeyEntry, type KeyGroupRow } from './key-names.js';
 import { KeysTable } from './KeysTable.js';
+import { KeyValueDetails } from './KeyValueDetails.js';
 import { formatKeyTtl } from './key-ttl.js';
 import { formatByteSize, formatNumber } from '../../format-number.js';
 
@@ -48,7 +49,7 @@ export function KeysView({ tab, visible }: { tab: WorkspaceTab; visible: boolean
       </div>
     </header>
     {live?.status === 'connected'
-      ? <KeyBrowser key={live.connectedAt} profile={profile} visible={visible} view={view} />
+      ? <KeyBrowser key={live.connectedAt} profile={profile} visible={visible} view={view} tab={tab} />
       : live?.status === 'error' || error
         ? <p className="error-banner" role="alert">{live?.status === 'error' ? live.error.message : error}</p>
         : <p className="keys-message" role="status">{live?.status === 'connecting' ? 'Connecting…' : 'Connect to browse keys.'}</p>}
@@ -57,7 +58,7 @@ export function KeysView({ tab, visible }: { tab: WorkspaceTab; visible: boolean
 
 type Query = { revision: number; search: KeySearch };
 
-function KeyBrowser({ profile, visible, view }: { profile: ConnectionProfile; visible: boolean; view: KeyView }) {
+function KeyBrowser({ profile, visible, view, tab }: { profile: ConnectionProfile; visible: boolean; view: KeyView; tab: WorkspaceTab }) {
   const hazelcast = profile.serverType === 'hazelcast';
   const memcached = profile.serverType === 'memcached';
   const [pattern, setPattern] = useState('');
@@ -139,12 +140,15 @@ function KeyBrowser({ profile, visible, view }: { profile: ConnectionProfile; vi
     {!memcached && controls}
     {maps.error && <p className="error-banner" role="alert">{maps.error}</p>}
     {query && <KeyListing key={query.revision} id={profile.id} search={query.search} visible={visible} view={view}
+      detailView={tab.valueView ?? 'plain'}
+      onDetailView={(valueView) => useWorkspaceStore.getState().updateTab(tab.id, { valueView })}
       searchControls={memcached ? controls : undefined} />}
   </>;
 }
 
-function KeyListing({ id, search, visible, view, searchControls }: {
+function KeyListing({ id, search, visible, view, detailView, onDetailView, searchControls }: {
   id: string; search: KeySearch; visible: boolean; view: KeyView; searchControls?: ReactNode;
+  detailView: ValueView; onDetailView(view: ValueView): void;
 }) {
   const active = useRef<ReturnType<typeof startListing> | null>(null);
   const foreground = useRef(0);
@@ -157,6 +161,10 @@ function KeyListing({ id, search, visible, view, searchControls }: {
   const [stopped, setStopped] = useState(false);
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [detailSize, setDetailSize] = useState(63);
+  const results = useRef<HTMLDivElement>(null);
+  const resizeStart = useRef({ y: 0, size: 0, height: 0 });
+  const resizeDetails = (size: number) => setDetailSize(Math.max(26, Math.min(84, Math.round(size))));
   const [selected, setSelected] = useState<KeyEntry | null>(null);
   const [manual, setManual] = useState('');
   const [manualFormat, setManualFormat] = useState('text');
@@ -266,7 +274,7 @@ function KeyListing({ id, search, visible, view, searchControls }: {
     </div>
     {error && <p className="error-banner" role="alert">{error}</p>}
     {manualError && <p className="error-banner" role="alert">{manualError}</p>}
-    <div className="keys-results">
+    <div className="keys-results" ref={results}>
       {view === 'list' && <KeyRows id={id} scope={search.scope} rows={rows} visible={visible} selected={selected?.binary}
         anchorEntries={groupOnPause && grouped ? orderedEntries : undefined}
         expanded={expanded} onOpen={setSelected} onToggle={(row) => setExpanded((previous) => toggleKeyGroup(previous, row))} />}
@@ -274,7 +282,32 @@ function KeyListing({ id, search, visible, view, searchControls }: {
         binaryNameOrder={groupOnArrival ? result.prefixOrder ?? undefined : undefined} active={view === 'table'} visible={visible}
         selected={selected?.binary} onOpen={setSelected} foreground={foreground}
         hasMore={!!page?.hasMore && !loading && !stopped && !error} onLoadMore={() => void active.current?.next()} />
-      {selected && <KeyDetails key={selected.binary} id={id} scope={search.scope} entry={selected} foreground={foreground} />}
+      {selected && <>
+        <div role="separator" tabIndex={0} className="keys-details-resize" aria-label="Resize key details"
+          aria-orientation="horizontal" aria-valuemin={26} aria-valuemax={84} aria-valuenow={detailSize}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            const height = results.current?.clientHeight ?? 0;
+            if (!height) return;
+            resizeStart.current = { y: event.clientY, size: detailSize, height };
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }}
+          onPointerMove={(event) => {
+            if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+            const { y, size, height } = resizeStart.current;
+            resizeDetails(size + (y - event.clientY) * 100 / height);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+            event.preventDefault();
+            resizeDetails(detailSize + (event.key === 'ArrowUp' ? 5 : -5));
+          }} />
+        <div className="keys-details-pane" style={{ height: `${detailSize}%` }}>
+          <KeyValueDetails key={selected.binary} id={id} scope={search.scope} entry={selected} foreground={foreground}
+            view={detailView} onView={onDetailView} onClose={() => setSelected(null)} />
+        </div>
+      </>}
     </div>
   </div>;
 }
@@ -406,41 +439,4 @@ function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, 
       </div>
     </div>
   </div>;
-}
-
-function KeyDetails({ id, scope, entry, foreground }: { id: string; scope: KeyScope; entry: KeyEntry; foreground: RefObject<number> }) {
-  const [state, setState] = useState<{ metadata?: KeyMetadata; error?: string }>();
-  const bytes = btoa(entry.binary);
-  useEffect(() => {
-    let current = true;
-    foreground.current++;
-    void window.cacheg.keys.inspect(id, scope, [bytes], true).then(([metadata]) => {
-      if (current) setState({ metadata });
-    }, (error: unknown) => {
-      if (current) setState({ error: errorMessage(error) });
-    }).finally(() => { foreground.current--; });
-    return () => { current = false; };
-  }, [id, scope, bytes, foreground]);
-  const snapshot = state?.metadata === undefined ? entry.snapshot : undefined;
-  const metadata = state?.metadata ?? snapshot;
-  const large = entry.binary.length > 4096;
-  return <section className="keys-details" aria-label="Key details">
-    <dl>
-      <dt>Name</dt><dd><code>{displayName(entry, 0, large)}</code></dd>
-      {entry.keyType && <><dt>Key type</dt><dd>{entry.keyType}</dd></>}
-      {metadata?.exists && <>
-        <dt>Type</dt><dd>{metadata.kind}</dd>
-        <dt>TTL</dt><dd>{formatKeyTtl(metadata.ttl)}</dd>
-        {metadata.size !== null && <><dt>Size</dt><dd>{formatByteSize(metadata.size, true)} · {metadata.sizeKind}</dd></>}
-      </>}
-    </dl>
-    {!state && <p role="status">Loading metadata…</p>}
-    {state?.error && <p className="error-banner" role="alert">{state.error}</p>}
-    {snapshot && <p className="keys-message">Metadata from the snapshot.</p>}
-    {metadata && !metadata.exists && <p role="status">This key is no longer present.</p>}
-    <details open={large || undefined}>
-      <summary>Exact bytes (Base64)</summary>
-      <textarea className="form-input" aria-label="Exact bytes (Base64)" readOnly value={bytes} rows={large ? 3 : 1} />
-    </details>
-  </section>;
 }

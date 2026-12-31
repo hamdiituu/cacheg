@@ -113,7 +113,7 @@ fn number<T: std::str::FromStr>(bytes: &[u8]) -> Option<T> {
     std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
-pub(super) async fn inspect(address: &str, key: &[u8], encoded: &str) -> Result<KeyMetadata> {
+fn metaget(key: &[u8], encoded: &str, options: &[u8]) -> Result<Vec<u8>> {
     if !(1..=250).contains(&key.len()) {
         return Err(AppError::validation("A Memcached key must contain between 1 and 250 bytes."));
     }
@@ -128,20 +128,15 @@ pub(super) async fn inspect(address: &str, key: &[u8], encoded: &str) -> Result<
     } else {
         command.extend_from_slice(key);
     }
-    command.extend_from_slice(b" s t u\r\n");
-    let mut socket = connect(address).await?;
-    socket.write_all(&command).await.map_err(|_| servers::dropped())?;
-    let mut reader = BufReader::new(socket);
-    let mut buffer = Vec::new();
-    let line = read_line(&mut reader, &mut buffer).await?;
-    if line == b"EN" {
-        return Ok(KeyMetadata::missing());
-    }
-    let Some(tokens) = line.strip_prefix(b"HD") else {
-        return Err(AppError::new(Category::ListingRefused, "Memcached did not allow the key metadata request."));
-    };
+    command.extend_from_slice(options);
+    command.extend_from_slice(b" u\r\n");
+    Ok(command)
+}
+
+fn metadata(tokens: &[u8]) -> (KeyMetadata, u64) {
     let mut info =
         KeyMetadata { kind: "item".into(), ttl: Ttl::Unavailable, size: None, size_kind: "value", exists: true };
+    let mut flags = 0;
     for part in tokens.split(|&byte| byte == b' ') {
         match part {
             [b's', size @ ..] => info.size = number(size),
@@ -150,10 +145,73 @@ pub(super) async fn inspect(address: &str, key: &[u8], encoded: &str) -> Result<
                     info.ttl = Ttl::seconds(ttl);
                 }
             }
+            [b'f', value @ ..] => flags = number(value).unwrap_or(0),
             _ => {}
         }
     }
-    Ok(info)
+    (info, flags)
+}
+
+pub(super) async fn inspect(address: &str, key: &[u8], encoded: &str) -> Result<KeyMetadata> {
+    let mut reader = BufReader::new(connect(address).await?);
+    reader.get_mut().write_all(&metaget(key, encoded, b" s t")?).await.map_err(|_| servers::dropped())?;
+    let mut buffer = Vec::new();
+    let line = read_line(&mut reader, &mut buffer).await?;
+    if line == b"EN" {
+        return Ok(KeyMetadata::missing());
+    }
+    let tokens = line.strip_prefix(b"HD").ok_or_else(value_refused)?;
+    Ok(metadata(tokens).0)
+}
+
+pub(super) struct Item {
+    pub(super) metadata: KeyMetadata,
+    pub(super) flags: u64,
+    pub(super) bytes: Option<Vec<u8>>,
+}
+
+pub(super) async fn read_value(address: &str, key: &[u8], limit: usize) -> Result<Option<Item>> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let encoded = STANDARD.encode(key);
+    let mut reader = BufReader::new(connect(address).await?);
+    let mut buffer = Vec::new();
+    reader.get_mut().write_all(&metaget(key, &encoded, b" s t f")?).await.map_err(|_| servers::dropped())?;
+    let line = read_line(&mut reader, &mut buffer).await?;
+    if line == b"EN" {
+        return Ok(None);
+    }
+    let (mut info, mut flags) = metadata(line.strip_prefix(b"HD").ok_or_else(value_refused)?);
+    if info.size.ok_or_else(value_refused)? > limit as u64 {
+        return Ok(Some(Item { metadata: info, flags, bytes: None }));
+    }
+
+    reader.get_mut().write_all(&metaget(key, &encoded, b" v t f")?).await.map_err(|_| servers::dropped())?;
+    let line = read_line(&mut reader, &mut buffer).await?;
+    if line == b"EN" {
+        return Ok(None);
+    }
+    let tokens = line.strip_prefix(b"VA ").ok_or_else(value_refused)?;
+    let space = tokens.iter().position(|byte| *byte == b' ').unwrap_or(tokens.len());
+    let size: usize = number(&tokens[..space]).ok_or_else(value_refused)?;
+    (info, flags) = metadata(&tokens[space..]);
+    info.size = Some(size as u64);
+    let bytes = if size <= limit {
+        let mut bytes = vec![0; size];
+        reader.read_exact(&mut bytes).await.map_err(|_| servers::dropped())?;
+        let mut end = [0; 2];
+        reader.read_exact(&mut end).await.map_err(|_| servers::dropped())?;
+        if end != *b"\r\n" {
+            return Err(value_refused());
+        }
+        Some(bytes)
+    } else {
+        None
+    };
+    Ok(Some(Item { metadata: info, flags, bytes }))
+}
+
+fn value_refused() -> AppError {
+    AppError::new(Category::ListingRefused, "Memcached did not allow the item read or returned an invalid reply.")
 }
 
 #[cfg(test)]

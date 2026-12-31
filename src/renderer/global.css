@@ -542,7 +542,32 @@ input[type='radio'] { accent-color: var(--color-accent); }
   white-space: pre;
 }
 .keys-row small { color: var(--color-text-muted); }
-.keys-details { padding: 8px 12px; border-top: 1px solid var(--color-border); max-height: 45%; overflow: auto; }
+.keys-details-pane { flex: none; min-height: 0; overflow: auto; }
+.keys-details-resize { height: 7px; flex: none; cursor: ns-resize; touch-action: none; border-top: 1px solid var(--color-border); }
+.keys-details-resize:hover, .keys-details-resize:focus-visible { background: var(--color-accent); }
+.keys-details { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px; min-height: 100%; }
+.keys-details > p { margin: 0; }
+.keys-value-limits p { margin: 4px 0 0; color: var(--color-text-muted); }
+.keys-value-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.keys-value-header dl { flex: 1; min-width: 0; }
+.keys-value-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.keys-details > .keys-view-switch, .keys-details > .btn { align-self: flex-start; }
+.keys-details > .keys-table-panel { min-height: 180px; height: clamp(190px, 30vh, 420px); flex: none; }
+.keys-value-plain { height: clamp(140px, 24vh, 320px); flex: none; }
+.keys-value-plain .keys-row { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.keys-value-plain .keys-row[aria-pressed='true'] { background: var(--color-selected); }
+.keys-value-content, .keys-value-item pre {
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-input);
+  font-family: ui-monospace, monospace;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.keys-value-content { min-height: 110px; max-height: 45vh; flex: 1; }
+.keys-value-item pre { max-height: 32vh; }
 .keys-details dl { margin: 0 0 8px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; }
 .keys-details dt, .keys-details summary { color: var(--color-text-muted); }
 .keys-details dd { margin: 0; overflow-wrap: anywhere; }

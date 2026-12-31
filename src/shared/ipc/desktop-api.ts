@@ -1,7 +1,7 @@
 import type {
   ApplicationSettings, AuditBucket, AuditChangedEvent, AuditFilter, AuditListPage, AuditSummary,
   ConnectionEvent, ConnectionGroup, ServerDetails, ConnectionProfile, CreateSavedFolderInput, CreateSavedItemInput, DeleteSavedFolderResult,
-  KeyMetadata, KeyPage, KeyScope, KeySearch, PersistedWorkspace, ProfileInput, SavedFolder, SavedItem, SavedLibrarySnapshot, UpdateSavedFolderInput, UpdateSavedItemInput,
+  KeyMetadata, KeyPage, KeyScope, KeySearch, ValuePage, ValueRequest, PersistedWorkspace, ProfileInput, SavedFolder, SavedItem, SavedLibrarySnapshot, UpdateSavedFolderInput, UpdateSavedItemInput,
 } from '../domain/index.js';
 import type { UpdateCheckResult, UpdateStatusPayload } from './index.js';
 
@@ -33,6 +33,9 @@ export interface CacheGDesktopApi {
     start(id: string, requestId: string, search: KeySearch): Promise<void>;
     next(id: string, requestId: string): Promise<KeyPage>;
     stop(id: string, requestId: string): Promise<void>;
+    startValue(id: string, requestId: string, request: ValueRequest): Promise<void>;
+    nextValue(id: string, requestId: string): Promise<ValuePage>;
+    stopValue(id: string, requestId: string): Promise<void>;
     maps(id: string): Promise<string[]>;
     inspect(id: string, scope: KeyScope, names: string[], includeSize: boolean): Promise<KeyMetadata[]>;
   };

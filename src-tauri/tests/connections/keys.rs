@@ -406,7 +406,7 @@ const BATCH: usize = 4000;
 #[tokio::test]
 async fn million_redis_keys_full_cursor_and_cap() {
     let Some(address) = server("CACHEG_TEST_REDIS") else { return };
-    let Some(measure) = Measure::start("redis") else { return };
+    let Some(measure) = Measure::start("redis", "million-key") else { return };
     let mut client = redis_client(&address).await;
     redis::cmd("SELECT").arg(2).exec_async(&mut client).await.unwrap();
     let seed = Instant::now();
@@ -499,7 +499,7 @@ async fn million_memcached_keys_stream_stop_busy_exact_names_and_cap() {
     use std::io::Write as _;
 
     let Some(address) = server("CACHEG_TEST_MEMCACHED") else { return };
-    let Some(measure) = Measure::start("memcached") else { return };
+    let Some(measure) = Measure::start("memcached", "million-key") else { return };
     let mut socket = mem_send(&address, b"version\r\n").await;
     assert!(mem_line(&mut socket).await.starts_with("VERSION "));
     let seed = Instant::now();
@@ -602,12 +602,12 @@ fn large_key(index: usize) -> String {
 }
 
 /// Mark the interval in which the runner samples the test process and server.
-struct Measure(std::path::PathBuf);
+pub(super) struct Measure(std::path::PathBuf);
 
 impl Measure {
-    fn start(server_kind: &str) -> Option<Self> {
+    pub(super) fn start(server_kind: &str, workload: &str) -> Option<Self> {
         let path = std::path::PathBuf::from(server("CACHEG_TEST_BENCHMARK")?);
-        fs::write(path.with_extension("pending"), format!("{server_kind} {}", std::process::id())).unwrap();
+        fs::write(path.with_extension("pending"), format!("{server_kind} {} {workload}", std::process::id())).unwrap();
         fs::rename(path.with_extension("pending"), &path).unwrap();
         Some(Self(path))
     }
@@ -715,4 +715,58 @@ async fn metadata_reuses_one_socket_switches_database_and_recovers_on_the_next_r
         }
         task.abort();
     }
+}
+
+#[tokio::test]
+async fn stop_closes_an_in_flight_value_transport() {
+    let fixture = Fixture::new();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (opened, mut requests) = mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        let mut sockets = JoinSet::new();
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let opened = opened.clone();
+            sockets.spawn(async move {
+                let mut socket = BufReader::new(socket);
+                while let Ok(Some(args)) = command(&mut socket).await {
+                    let response: &[u8] = match args[0].as_slice() {
+                        b"PING" => b"+PONG\r\n",
+                        b"HELLO" | b"INFO" => b"-NOPERM fixture\r\n",
+                        b"CLIENT" => b"+OK\r\n",
+                        b"TYPE" => b"+string\r\n",
+                        b"PTTL" => b":-1\r\n",
+                        b"STRLEN" => b":20\r\n",
+                        b"GETRANGE" => {
+                            let (closed, receiver) = oneshot::channel();
+                            opened.send(receiver).unwrap();
+                            assert!(socket.fill_buf().await.is_ok_and(|bytes| bytes.is_empty()));
+                            let _ = closed.send(());
+                            break;
+                        }
+                        _ => panic!("Unexpected fixture command"),
+                    };
+                    if socket.get_mut().write_all(response).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let id = connected(&fixture, "redis", &address).await;
+    let input = request(json!({ "id": id, "scope": redis_db(0), "name": STANDARD.encode(b"value"), "full": false }));
+    let session = json!({ "id": id, "requestId": input["requestId"] });
+    fixture.ok("cacheg:keys:value-start", input).await;
+    let reading = tokio::spawn({
+        let ipc = fixture.ipc.clone();
+        let session = session.clone();
+        async move { ipc.call("cacheg:keys:value-next", session).await }
+    });
+    let closed = tokio::time::timeout(Duration::from_secs(5), requests.recv()).await.unwrap().unwrap();
+    fixture.ok("cacheg:keys:value-stop", session).await;
+    tokio::time::timeout(Duration::from_secs(5), closed).await.unwrap().unwrap();
+    expect_error(&reading.await.unwrap(), "Cancelled");
+    server.abort();
+    let _ = server.await;
 }

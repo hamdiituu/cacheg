@@ -138,7 +138,8 @@ def redis_fixtures(binary, label, work, env, add):
     acl = work / f"{label}.acl"
     acl.write_text(
         f"user default on >{PASSWORD} ~* +@all\n"
-        f"user operator on >{ACL_PASSWORD} ~* +ping +hello +select -info\n",
+        f"user operator on >{ACL_PASSWORD} ~* +ping +hello +select -info\n"
+        f"user value-reader on >{ACL_PASSWORD} ~* +ping +hello +select +type +pttl +strlen -getrange\n",
     )
     base = [binary, "--bind", "127.0.0.1", "--protected-mode", "yes", "--save", "", "--appendonly", "no",
             "--dir", str(work), "--daemonize", "no"]
@@ -227,25 +228,27 @@ class BenchmarkMemory:
 
     def sample(self, servers):
         try:
-            active = self.marker.read_text().split()
+            active = self.marker.read_text().strip().split(maxsplit=2)
         except FileNotFoundError:
             active = []
         if active != self.active:
             self.finish()
             self.active = active
         if active:
-            label, pid = active
+            label, pid, *_ = active
             server = next(server for server in servers if server.label == label)
             self.client_peak = max(self.client_peak, resident_kib(int(pid)))
             self.server_peak = max(self.server_peak, resident_kib(server.process.pid))
 
     def finish(self):
         if self.active:
+            label, _, *scenario = self.active
+            workload = scenario[0] if scenario else "million-key"
             if self.client_peak and self.server_peak:
-                print(f"{self.active[0]} million-key sampled peak RSS: "
+                print(f"{label} {workload} sampled peak RSS: "
                       f"CacheG IPC test {self.client_peak:,} KiB, server {self.server_peak:,} KiB", flush=True)
             else:
-                print(f"{self.active[0]} million-key peak RSS unavailable on this host", flush=True)
+                print(f"{label} {workload} peak RSS unavailable on this host", flush=True)
         self.active = None
         self.client_peak = 0
         self.server_peak = 0
@@ -317,7 +320,10 @@ def main(work):
             )
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, old)
+        deadline = time.monotonic() + 900
         while cargo.poll() is None:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Real-server tests exceeded 15 minutes")
             relay_commands(servers)
             memory.sample(servers)
             for command in ("stop", "start"):

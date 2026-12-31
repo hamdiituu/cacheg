@@ -58,12 +58,15 @@ function dumpLine(key: string, size = 3): string {
 test('explains a busy or refused Memcached snapshot and opens a typed binary name', async ({ cacheg }) => {
   const key = Buffer.from([0x61, 0x3a, 0x00, 0xff]).toString('base64');
   let refusal = 'BUSY currently processing crawler request';
-  let metadataCommand = '';
+  const metaCommands: string[] = [];
+  const value = 'value'.repeat(725) + 'end';
   const fixture = await memcachedFixture(
     (socket) => { socket.write(refusal + '\r\n'); },
     (line) => {
-      metadataCommand = line;
-      return line === `mg ${key} b s t u` ? 'HD s3628 t1783' : 'EN';
+      metaCommands.push(line);
+      if (line === `mg ${key} b s t f u`) return 'HD s3628 t1783 f9007199254740993';
+      if (line === `mg ${key} b v t f u`) return `VA 3628 t1783 f9007199254740993\r\n${value}`;
+      return 'EN';
     },
   );
   cacheg.onCleanup(fixture.close);
@@ -87,7 +90,10 @@ test('explains a busy or refused Memcached snapshot and opens a typed binary nam
   await expect(details).toContainText('3.5 KiB (3,628 bytes) · value');
   await expect(details.getByText('"a:\\x00\\xff"', { exact: true })).toBeVisible();
   await expect(details.getByText('29 min 43 s', { exact: true })).toBeVisible();
-  expect(metadataCommand).toBe(`mg ${key} b s t u`);
+  await expect(details.getByLabel('TEXT value')).toHaveText(value);
+  await expect(details.getByText('9007199254740993', { exact: true })).toBeVisible();
+  await expect(details.getByText(/flags may indicate compression or serialization/)).toBeVisible();
+  expect(metaCommands).toEqual([`mg ${key} b s t f u`, `mg ${key} b v t f u`]);
 });
 
 test('groups Memcached at the first pause and anchors the viewport during a later load', async ({ cacheg }) => {

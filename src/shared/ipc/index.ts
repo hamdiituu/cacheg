@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, KEY_VIEWS, SERVER_TYPES, TAB_KINDS } from '../domain/index.js';
+import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, KEY_VIEWS, VALUE_VIEWS, SERVER_TYPES, TAB_KINDS } from '../domain/index.js';
 
 const empty = z.strictObject({});
 const id = z.string().min(1).max(120);
@@ -75,7 +75,7 @@ const settings = z.strictObject({
 const workspace = z.strictObject({
   tabs: z.array(z.strictObject({
     id, kind: z.enum(TAB_KINDS), title: name, connectionId: id.nullable(),
-    pinned: z.boolean().optional(), keyView: z.enum(KEY_VIEWS).optional(), editorContent: text.optional(),
+    pinned: z.boolean().optional(), keyView: z.enum(KEY_VIEWS).optional(), valueView: z.enum(VALUE_VIEWS).optional(), editorContent: text.optional(),
     savedItemId: id.optional(), dirty: z.boolean().optional(),
   })).max(500),
   groups: z.array(z.strictObject({
@@ -105,6 +105,12 @@ export const ipcSchemas = {
   }),
   'cacheg:keys:next': z.strictObject(listingFields),
   'cacheg:keys:stop': z.strictObject(listingFields),
+  'cacheg:keys:value-start': z.strictObject({
+    ...listingFields, scope: keyScope, name: z.string().max(22_369_624),
+    full: z.boolean(), expectedType: z.string().min(1).max(64).optional(),
+  }),
+  'cacheg:keys:value-next': z.strictObject(listingFields),
+  'cacheg:keys:value-stop': z.strictObject(listingFields),
   'cacheg:keys:maps': byId,
   'cacheg:keys:inspect': z.strictObject({
     id, scope: keyScope, names: z.array(z.string().max(22_369_624)).min(1).max(64), includeSize: z.boolean(),

@@ -52,6 +52,7 @@ pub enum Error {
     Timeout(&'static str),
     Protocol(&'static str),
     Limit(&'static str),
+    EntryTooLarge { size: usize, type_id: i32, remaining_ttl: Option<Duration> },
     InvalidInput(&'static str),
     Authentication(String),
     WrongClusterName,
@@ -74,6 +75,7 @@ impl fmt::Display for Error {
             Self::Connect(err) => write!(out, "Hazelcast connect: {err}"),
             Self::Timeout(stage) => write!(out, "Hazelcast {stage} timed out"),
             Self::Protocol(reason) => write!(out, "Hazelcast protocol: {reason}"),
+            Self::EntryTooLarge { .. } => out.write_str("Hazelcast entry exceeds the value limit"),
             Self::Limit(what) => write!(out, "Hazelcast limit exceeded: {what}"),
             Self::InvalidInput(reason) => write!(out, "Invalid input: {reason}"),
             Self::Authentication(reason) => {
@@ -138,6 +140,7 @@ pub struct Client {
     view_listener: i64,
     deadline: Duration,
     retry_reads: bool,
+    entry_limit: Option<usize>,
     partition_count: i32,
     cluster: [u8; 17],
     member: MemberId,
@@ -151,6 +154,13 @@ pub struct EntryView {
     /// Estimated from the server's entry view and the local wall clock.
     /// None represents an unlimited TTL. A missing key has no EntryView.
     pub remaining_ttl: Option<Duration>,
+}
+
+pub(crate) struct LimitedEntry {
+    pub(crate) value: Option<Data>,
+    pub(crate) remaining_ttl: Option<Duration>,
+    pub(crate) size: usize,
+    pub(crate) kind: String,
 }
 
 /// In-memory position for one map. Retain it between pages.
@@ -199,6 +209,7 @@ impl Client {
             view_listener: 0,
             deadline,
             retry_reads: true,
+            entry_limit: None,
             partition_count: 0,
             cluster: [0; 17],
             member: [0; 16],
@@ -393,30 +404,35 @@ impl Client {
         }
         response.marker(BEGIN)?;
         let fixed = response.value()?;
-        let expiration = long(&fixed, 16)?;
-        let ttl = long(&fixed, 64)?;
-        // Older SimpleEntryView codecs supply max-idle in the response's initial frame.
-        let idle = long(&fixed, 72).or_else(|_| long(&response.initial.bytes, RESPONSE_HEADER))?;
-        let remaining_ttl = if ttl <= 0 || ttl == i64::MAX {
-            None
-        } else {
-            let expires = if idle <= 0 || idle == i64::MAX {
-                expiration
-            } else {
-                let last_update = long(&fixed, 48)?;
-                let ttl_base = if last_update > 0 { last_update } else { long(&fixed, 8)? };
-                ttl_base.saturating_add(ttl)
-            };
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| Error::InvalidInput("system clock before Unix epoch"))?;
-            Some(Duration::from_millis((expires.max(0) as u64).saturating_sub(now.as_millis() as u64)))
-        };
+        let remaining_ttl = entry_ttl(&fixed, &response.initial.bytes)?;
         let _raw_key = Data::from_bytes(response.value()?)?;
         let value = Data::from_bytes(response.value()?)?;
         response.skip_to_end()?;
         response.finish()?;
         Ok(Some(EntryView { value, remaining_ttl }))
+    }
+
+    pub(crate) async fn entry_view_with_limit(
+        &mut self,
+        map: &str,
+        key: &Data,
+        limit: usize,
+    ) -> Result<Option<LimitedEntry>> {
+        self.entry_limit = Some(limit);
+        let result = self.entry_view(map, key).await;
+        self.entry_limit = None;
+        match result {
+            Ok(entry) => Ok(entry.map(|entry| LimitedEntry {
+                size: entry.value.as_bytes().len(),
+                kind: entry.value.data_type(),
+                remaining_ttl: entry.remaining_ttl,
+                value: Some(entry.value),
+            })),
+            Err(Error::EntryTooLarge { size, type_id, remaining_ttl }) => {
+                Ok(Some(LimitedEntry { value: None, size, kind: Data::type_name(type_id), remaining_ttl }))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn key_cursor(&self, map: impl Into<String>) -> KeyCursor {
@@ -492,7 +508,12 @@ impl Client {
         let mut delays = [25, 50, 100].into_iter();
         loop {
             let result = self.exchange(kind, &request, fields).await;
-            if self.retry_reads && !write && !retried_read && self.transport.is_none() {
+            if self.retry_reads
+                && !write
+                && !retried_read
+                && self.transport.is_none()
+                && !matches!(result, Err(Error::EntryTooLarge { .. }))
+            {
                 let cluster = self.cluster;
                 self.reconnect().await?;
                 if partition >= 0 && cluster != self.cluster {
@@ -536,6 +557,10 @@ impl Client {
 
     async fn receive(&mut self, expected: i32, transport: &mut Transport) -> Result<Message> {
         loop {
+            transport.reader.entry_limit = self
+                .entry_limit
+                .filter(|_| expected == MAP_ENTRY_VIEW)
+                .map(|limit| (expected + 1, self.correlation, limit));
             let message = transport.reader.message(&mut transport.socket).await?;
             let fixed = &message.initial.bytes;
             let kind = int(fixed, 0)?;
@@ -698,6 +723,29 @@ fn boolean(byte: u8) -> Result<bool> {
         1 => Ok(true),
         _ => Err(Error::Protocol("invalid boolean field")),
     }
+}
+
+fn entry_ttl(fixed: &[u8], initial: &[u8]) -> Result<Option<Duration>> {
+    let expiration = long(fixed, 16)?;
+    let ttl = long(fixed, 64)?;
+    // Older SimpleEntryView codecs supply max-idle in the response's initial frame.
+    let idle = long(fixed, 72).or_else(|_| long(initial, RESPONSE_HEADER))?;
+    let remaining_ttl = if ttl <= 0 || ttl == i64::MAX {
+        None
+    } else {
+        let expires = if idle <= 0 || idle == i64::MAX {
+            expiration
+        } else {
+            let last_update = long(fixed, 48)?;
+            let ttl_base = if last_update > 0 { last_update } else { long(fixed, 8)? };
+            ttl_base.saturating_add(ttl)
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::InvalidInput("system clock before Unix epoch"))?;
+        Some(Duration::from_millis((expires.max(0) as u64).saturating_sub(now.as_millis() as u64)))
+    };
+    Ok(remaining_ttl)
 }
 
 fn server_error(mut message: Message) -> Result<Error> {

@@ -403,3 +403,6 @@ async fn per_type_validation_clears_old_password_and_read_only_gates_writes() {
 
 #[path = "connections/keys.rs"]
 mod keys;
+
+#[path = "connections/values.rs"]
+mod values;

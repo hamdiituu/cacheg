@@ -25,7 +25,17 @@ Redaction masks known credentials in other errors and audit detail. The app reje
 saved notes with detected credentials and omits that text from workspace autosave.
 
 The Keys tab uses the same window-restricted, schema-validated IPC. Requests
-address live profiles and use their saved credentials inside Rust. The listing
-and metadata commands work on read-only profiles. Key names and metadata remain
-in memory, and errors use fixed messages instead of server replies. The
-renderer treats key names as text and encodes byte identity as Base64 across IPC.
+address live profiles and use their saved credentials inside Rust. Listing,
+metadata and value reads work on read-only profiles. Names, values and metadata
+remain in memory and are presented as text. Exact bytes cross IPC as Base64.
+Values are excluded from persistence, activity records, application logs and
+error messages. Server errors are mapped to fixed messages.
+
+Redis-family value connections request `CLIENT NO-TOUCH ON`. When the server
+version or ACL refuses it, reads can update LRU or LFU access metadata. They can
+also affect hit/miss counters and trigger ordinary expiry checks. Memcached
+uses the metaget `u` flag on both size and value requests to suppress LRU
+updates. Its request counters still reflect those reads. Hazelcast uses the
+entry-view operation, which looks up the record without recording a normal get
+or refreshing idle time in the tested member implementation. Hazelcast may
+serialize the entry on the member to create the reply.

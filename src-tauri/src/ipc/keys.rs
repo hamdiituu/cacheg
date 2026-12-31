@@ -29,6 +29,15 @@ impl Ipc {
                 connections.supervisor.stop_keys(id, request_id).await;
                 Ok(Value::Null)
             }
+            "value-start" => {
+                connections.start_value(id, request_id.into(), payload.parse()?)?;
+                Ok(Value::Null)
+            }
+            "value-next" => connections.supervisor.next_value(id, request_id).await.map(|page| json!(page)),
+            "value-stop" => {
+                connections.supervisor.stop_value(id, request_id).await;
+                Ok(Value::Null)
+            }
             "maps" => connections.key_maps(id).await.map(|maps| json!(maps)),
             "inspect" => {
                 let encoded_len: usize =

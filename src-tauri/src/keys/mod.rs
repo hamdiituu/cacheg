@@ -1,19 +1,19 @@
 //! Read-only, demand-driven key listings. Each listing owns its transport.
 mod memcached;
+pub(crate) mod paged;
+pub(crate) mod values;
 
 use std::collections::HashSet;
 use std::future::Future;
-use std::sync::Arc;
-use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, mpsc, oneshot};
-use tokio::time::timeout;
 
 use crate::error::{AppError, Category, Result};
 use crate::hazelcast;
-use crate::servers::{self, CONNECT_TIMEOUT};
+use crate::servers;
+
+use self::paged::PagedRead;
 use crate::storage::{ConnectionFields, ServerType};
 
 const MAX_KEYS: usize = 100_000;
@@ -22,9 +22,8 @@ const MAX_KEY_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_ENCODED_NAMES: usize = MAX_KEY_BYTES.div_ceil(3) * 4 + 64 * 4;
 const PAGE_SIZE: usize = 256;
 const DUMP_LINES_PER_PAGE: usize = 4096;
-const PAGE_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum Scope {
     Redis { database: i32 },
@@ -65,7 +64,7 @@ impl Scope {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Page {
     keys: Vec<KeyName>,
-    has_more: bool,
+    pub(crate) has_more: bool,
     capped: bool,
     key_limit: usize,
     byte_limit: usize,
@@ -177,14 +176,14 @@ enum Source {
     Hazelcast(hazelcast::Client, hazelcast::KeyCursor),
 }
 
-struct Listing {
+pub(crate) struct Listing {
     source: Source,
     seen: Seen,
     search: Search,
 }
 
 impl Listing {
-    async fn open(
+    pub(crate) async fn open(
         mut fields: ConnectionFields,
         address: String,
         search: Search,
@@ -207,7 +206,7 @@ impl Listing {
         Ok(Self { source, seen: Seen::default(), search })
     }
 
-    async fn page(&mut self) -> Result<Page> {
+    pub(crate) async fn page(&mut self) -> Result<Page> {
         let mut keys = Vec::new();
         let pattern = self.search.pattern.as_bytes();
         let has_more = match &mut self.source {
@@ -283,79 +282,7 @@ fn add(seen: &mut Seen, keys: &mut Vec<KeyName>, key: Candidate) {
     }
 }
 
-type PageReply = oneshot::Sender<Result<Page>>;
-
-pub(crate) struct ListingHandle {
-    pub(crate) id: String,
-    requests: mpsc::Sender<PageReply>,
-    cancel: oneshot::Sender<()>,
-    finished: oneshot::Receiver<()>,
-}
-
-impl ListingHandle {
-    pub(crate) fn spawn(
-        id: String,
-        fields: ConnectionFields,
-        address: String,
-        search: Search,
-        password: impl Future<Output = Result<Option<String>>> + Send + 'static,
-        transport: Arc<Mutex<()>>,
-    ) -> Self {
-        let (requests, mut pages) = mpsc::channel::<PageReply>(1);
-        let (cancel, mut stopped) = oneshot::channel();
-        let (done, finished) = oneshot::channel();
-        tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                _ = &mut stopped => {},
-                _ = async {
-                    let _transport = transport.lock().await;
-                    let Some(mut reply) = pages.recv().await else { return };
-                    let opened = timeout(CONNECT_TIMEOUT, Listing::open(fields, address, search, password)).await;
-                    let mut listing = match opened.unwrap_or_else(|_| Err(servers::timeout())) {
-                        Ok(listing) => listing,
-                        Err(error) => { let _ = reply.send(Err(error)); return; }
-                    };
-                    loop {
-                        let page = timeout(PAGE_TIMEOUT, listing.page()).await.unwrap_or_else(|_| Err(servers::timeout()));
-                        let finished = !page.as_ref().is_ok_and(|page| page.has_more);
-                        if finished {
-                            // Release the socket before confirming completion or the cap.
-                            drop(listing);
-                            let _ = reply.send(page);
-                            break;
-                        }
-                        if reply.send(page).is_err() {
-                            break;
-                        }
-                        let Some(next) = pages.recv().await else { break };
-                        reply = next;
-                    }
-                } => {},
-            }
-            drop(done);
-        });
-        Self { id, requests, cancel, finished }
-    }
-
-    pub(crate) fn next(&self) -> Result<oneshot::Receiver<Result<Page>>> {
-        let (reply, received) = oneshot::channel();
-        self.requests.try_send(reply).map_err(|error| match error {
-            mpsc::error::TrySendError::Full(_) => AppError::validation("A key page is already queued."),
-            mpsc::error::TrySendError::Closed(_) => listing_stopped(),
-        })?;
-        Ok(received)
-    }
-
-    pub(crate) async fn stop(self) {
-        drop(self.cancel);
-        let _ = self.finished.await;
-    }
-}
-
-pub(crate) fn listing_stopped() -> AppError {
-    AppError::new(Category::Cancelled, "Key listing stopped.")
-}
+pub(crate) type ListingHandle = PagedRead<Page>;
 
 pub(crate) enum ReadClient {
     Redis(redis::aio::MultiplexedConnection, i32),
