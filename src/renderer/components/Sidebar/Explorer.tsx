@@ -337,7 +337,9 @@ export function Explorer({ onProfile, updatesConfigured }: {
     const status = state?.status ?? 'disconnected';
     const active = status === 'connected' || status === 'connecting';
     const expanded = !!term || profileOpen(profile.id) || status === 'error' || status === 'connecting';
-    const selected = !selectedGroup && selectedProfileId === profile.id;
+    // An open Keys tab marks its own row, or its server while that row is folded away.
+    const keysTab = activeTab?.kind === 'keys' && activeTab.connectionId;
+    const selected = !selectedGroup && (keysTab ? keysTab === profile.id && !expanded : selectedProfileId === profile.id);
     const id = `profile:${profile.id}`;
     const toggle = () => {
       if (term) return;
