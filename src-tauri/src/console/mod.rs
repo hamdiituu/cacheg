@@ -1,7 +1,7 @@
 pub(crate) mod memcached;
 mod parse;
 pub(crate) mod reply;
-mod rules;
+pub(crate) mod rules;
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -109,7 +109,14 @@ impl Session {
         state.socket = None;
     }
 
-    pub(crate) fn prepare(&self, input: Input, mut fields: ConnectionFields, address: String) -> Prepared {
+    /// `asks` holds the commands that need a confirmation, in canonical spelling.
+    pub(crate) fn prepare(
+        &self,
+        input: Input,
+        mut fields: ConnectionFields,
+        address: String,
+        asks: &[String],
+    ) -> Prepared {
         let mut state = self.0.lock().unwrap();
         let database = state.database;
         let failure =
@@ -138,23 +145,21 @@ impl Session {
             Ok(command) => command,
             Err(error) => return failure(&error.message, remember),
         };
-        let (label, confirm, blocked) = match &command {
-            Command::Redis(rule) => (&rule.label, rule.confirm, fields.read_only && rule.confirm),
-            Command::Memcached(request) => (&request.label, request.confirm, fields.read_only && !request.read),
+        let (label, may_write) = match &command {
+            Command::Redis(rule) => (&rule.label, rule.may_write),
+            Command::Memcached(request) => (&request.label, !request.read),
         };
-        if blocked {
+        if fields.read_only && may_write {
             return failure("This command is disabled on a read-only connection.", remember);
         }
         if input.confirmation.is_some() {
-            if !confirm
-                || !confirmation.is_some_and(|proof| proof.matches(input.confirmation.as_deref(), &args, database))
-            {
+            if !confirmation.is_some_and(|proof| proof.matches(input.confirmation.as_deref(), &args, database)) {
                 return failure(
                     "The confirmation expired or does not match this exact command and connection.",
                     remember,
                 );
             }
-        } else if confirm {
+        } else if asks.contains(label) {
             let token = new_id();
             let command = label.clone();
             state.confirmation =
@@ -403,7 +408,12 @@ mod tests {
         let session = Session::new(ServerType::Redis, 0).unwrap();
         let other = Session::new(ServerType::Redis, 0).unwrap();
         let prepare = |session: &Session, sequence, line: &str, confirmation| {
-            session.prepare(Input { sequence, line: line.into(), confirmation }, fields(), "127.0.0.1:6379".into())
+            session.prepare(
+                Input { sequence, line: line.into(), confirmation },
+                fields(),
+                "127.0.0.1:6379".into(),
+                &["FLUSHDB".into()],
+            )
         };
         let challenge = |sequence| match prepare(&session, sequence, "FLUSHDB", None) {
             Prepared::Output(Output::Confirmation { token, command, connection }) => {
@@ -430,9 +440,48 @@ mod tests {
         for sequence in [1, 2] {
             let input = Input { sequence, line: "SET key abc".into(), confirmation: None };
             assert!(matches!(
-                session.prepare(input, fields(), String::new()),
+                session.prepare(input, fields(), String::new(), &[]),
                 Prepared::Output(Output::Failure { remember: false, .. })
             ));
+        }
+    }
+
+    #[test]
+    fn the_list_decides_what_asks_and_never_what_may_run() {
+        let run = |line: &str, read_only, memcached, asks: &[&str]| {
+            let mut fields = fields();
+            fields.read_only = read_only;
+            if memcached {
+                fields.server_type = ServerType::Memcached;
+            }
+            let session = Session::new(fields.server_type, 0).unwrap();
+            let asks: Vec<_> = asks.iter().map(|name| name.to_string()).collect();
+            match session.prepare(
+                Input { sequence: 1, line: line.into(), confirmation: None },
+                fields,
+                String::new(),
+                &asks,
+            ) {
+                Prepared::Job(_) => "runs",
+                Prepared::Output(Output::Confirmation { .. }) => "asks",
+                Prepared::Output(_) => "refused",
+            }
+        };
+        assert_eq!(run("del key", false, false, &["DEL"]), "asks");
+        assert_eq!(run("del key", false, false, &[]), "runs");
+        assert_eq!(run("FLUSHALL", false, false, &[]), "runs");
+        assert_eq!(run("config set maxmemory 0", false, false, &["CONFIG SET"]), "asks");
+        assert_eq!(run("CONFIG RESETSTAT", false, false, &["CONFIG SET"]), "runs");
+        assert_eq!(run("GET key", true, false, &["GET"]), "asks");
+        assert_eq!(run("MONITOR", false, false, &[]), "refused");
+        assert_eq!(run("delete key", false, true, &["delete"]), "asks");
+        assert_eq!(run("stats reset", false, true, &["stats"]), "runs");
+        for (line, memcached) in
+            [("FLUSHALL", false), ("DEL key", false), ("XGROUP CREATE a b 0", false), ("flush_all", true)]
+        {
+            for asks in [&[][..], &["FLUSHALL", "DEL", "XGROUP CREATE", "flush_all"]] {
+                assert_eq!(run(line, true, memcached, asks), "refused", "{line}");
+            }
         }
     }
 }

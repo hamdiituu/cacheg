@@ -43,6 +43,8 @@ export interface ApplicationSettings {
   connections: { idleSeconds: number };
   audit: { retentionDays: number; maxEntries: number };
   toolbar: { note: boolean; search: boolean };
+  /** Console commands that ask first. Null means the built-in defaults, which Rust holds. */
+  confirmations: { redis: string[] | null; memcached: string[] | null };
 }
 
 export const DEFAULT_SETTINGS: ApplicationSettings = {
@@ -51,6 +53,7 @@ export const DEFAULT_SETTINGS: ApplicationSettings = {
   connections: { idleSeconds: 300 },
   audit: { retentionDays: 90, maxEntries: 50_000 },
   toolbar: { note: true, search: true },
+  confirmations: { redis: null, memcached: null },
 };
 
 export function normalizeApplicationSettings(input: unknown): ApplicationSettings {
@@ -61,7 +64,8 @@ export function normalizeApplicationSettings(input: unknown): ApplicationSetting
     typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? value : fallback
   );
   const flag = (value: unknown, fallback: boolean) => typeof value === 'boolean' ? value : fallback;
-  const { theme, editor, audit, toolbar, connections } = object(input);
+  const { theme, editor, audit, toolbar, connections, confirmations } = object(input);
+  const names = (value: unknown) => Array.isArray(value) && value.every((name) => typeof name === 'string') ? value as string[] : null;
   const e = object(editor);
   const a = object(audit);
   return {
@@ -79,5 +83,6 @@ export function normalizeApplicationSettings(input: unknown): ApplicationSetting
       retentionDays: integer(a.retentionDays, 1, 36_500, DEFAULT_SETTINGS.audit.retentionDays),
       maxEntries: integer(a.maxEntries, 100, 1_000_000, DEFAULT_SETTINGS.audit.maxEntries),
     },
+    confirmations: { redis: names(object(confirmations).redis), memcached: names(object(confirmations).memcached) },
   };
 }

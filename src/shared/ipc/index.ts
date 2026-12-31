@@ -61,7 +61,9 @@ const filter = z.strictObject({
   fromTs: z.number().int().min(0).optional(),
   toTs: z.number().int().min(0).optional(),
 });
+const confirmationList = z.array(z.string().max(64)).max(512).nullable();
 const settings = z.strictObject({
+  confirmations: z.strictObject({ redis: confirmationList, memcached: confirmationList }),
   theme: z.enum(['dark', 'light', 'system']),
   editor: z.strictObject({
     fontSize: z.number().int().min(8).max(72),
@@ -110,6 +112,7 @@ export const ipcSchemas = {
   'cacheg:console:stop': z.strictObject({ ...consoleFields, sequence }),
   'cacheg:console:close': z.strictObject(consoleFields),
   'cacheg:console:catalog': byId,
+  'cacheg:console:commands': empty,
   'cacheg:keys:start': z.strictObject({
     ...listingFields, scope: keyScope, pattern: z.string().max(1024),
     keyType: z.enum(['string', 'hash', 'list', 'set', 'zset', 'stream', 'vectorset', JSON_KEY_TYPE]).nullable(),

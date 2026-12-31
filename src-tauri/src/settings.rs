@@ -1,6 +1,9 @@
 //! Mirrors the application settings in the shared TypeScript domain.
 use serde_json::{Value, json};
 
+use crate::console::rules::{confirmation_list, default_confirmations};
+use crate::error::{AppError, Result};
+
 pub fn as_integer(value: &Value) -> Option<i64> {
     value
         .as_i64()
@@ -32,7 +35,29 @@ pub fn normalize_settings(source: &Value) -> Value {
             "retentionDays": integer(&audit["retentionDays"], 1, 36_500, 90),
             "maxEntries": integer(&audit["maxEntries"], 100, 1_000_000, 50_000),
         },
+        // Null stands for the defaults, so a list that cannot be read never turns confirmations off.
+        "confirmations": {
+            "redis": confirmation_list(&source["confirmations"]["redis"], false),
+            "memcached": confirmation_list(&source["confirmations"]["memcached"], true),
+        },
     })
+}
+
+/// The console commands that ask first, from the stored settings.
+pub fn confirmations(settings: &Value, memcached: bool) -> Vec<String> {
+    let name = if memcached { "memcached" } else { "redis" };
+    confirmation_list(&settings["confirmations"][name], memcached).unwrap_or_else(|| default_confirmations(memcached))
+}
+
+/// Reports an entry the console cannot run, instead of storing the defaults in its place.
+pub fn check_confirmations(settings: &Value) -> Result<()> {
+    for (name, memcached) in [("redis", false), ("memcached", true)] {
+        let list = &settings["confirmations"][name];
+        if !list.is_null() && confirmation_list(list, memcached).is_none() {
+            return Err(AppError::validation("The confirmation list holds a command that the console cannot run."));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -50,5 +75,22 @@ mod tests {
         assert_eq!(out["editor"]["tabSize"], 4);
         assert_eq!(out["audit"]["retentionDays"], 12);
         assert_eq!(out["audit"]["maxEntries"], 50_000);
+    }
+
+    #[test]
+    fn confirmation_lists_fall_back_to_the_defaults_and_keep_an_empty_choice() {
+        let asks = |value: Value| confirmations(&json!({ "confirmations": { "redis": value } }), false);
+        let defaults = default_confirmations(false);
+        assert_eq!(confirmations(&Value::Null, false), defaults);
+        assert_eq!(confirmations(&json!({ "confirmations": "x" }), true), default_confirmations(true));
+        for bad in [json!(null), json!("DEL"), json!([1]), json!(["SET", "NOPE"])] {
+            assert_eq!(asks(bad), defaults);
+        }
+        assert_eq!(asks(json!([])), Vec::<String>::new());
+        assert_eq!(asks(json!(["set"])), ["SET"]);
+        let out = normalize_settings(&json!({ "confirmations": { "redis": ["get", "DEL"], "memcached": ["bad"] } }));
+        assert_eq!(out["confirmations"], json!({ "redis": ["DEL", "GET"], "memcached": null }));
+        assert!(check_confirmations(&out).is_ok());
+        assert!(check_confirmations(&json!({ "confirmations": { "redis": ["MONITOR"] } })).is_err());
     }
 }

@@ -190,4 +190,7 @@ Console tests run on real Redis, Valkey and Memcached servers. They check exact
 bytes both ways, a cut 3 MiB reply, a stopped BLPOP while another console works,
 FLUSHDB with and without confirmation, denied commands and a lost write. A
 loopback relay proves that a read-only console sends no write. Summaries are
-read from all four servers, and from Redis and Valkey accounts without INFO.
+read from all four servers, and from Redis and Valkey accounts without INFO. They
+also check that the saved confirmation list applies to open consoles, that a
+damaged list falls back to the defaults, and that an empty list sends no write
+from a read-only console.

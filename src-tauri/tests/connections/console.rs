@@ -53,6 +53,12 @@ impl<'a> Console<'a> {
     }
 }
 
+async fn confirmations(fixture: &Fixture, redis: Value, memcached: Value) {
+    let mut settings = fixture.ok("cacheg:settings:load", json!({})).await;
+    settings["confirmations"] = json!({ "redis": redis, "memcached": memcached });
+    fixture.ok("cacheg:settings:save", json!({ "settings": settings })).await;
+}
+
 async fn client(address: &str) -> redis::aio::MultiplexedConnection {
     redis::Client::open(format!("redis://{address}")).unwrap().get_multiplexed_async_connection().await.unwrap()
 }
@@ -214,7 +220,9 @@ async fn read_only_console_sends_no_write_and_a_lost_write_is_unknown() {
         assert_eq!(relay.count.load(Ordering::Relaxed), 1);
         assert_ne!(Console::reply(console.run(read).await)["kind"], "error");
         let cleanup = if kind == "memcached" { "delete lost" } else { "DEL lost" };
-        assert_eq!(console.run(cleanup).await["status"], "reply");
+        let question = console.run(cleanup).await;
+        assert_eq!(question["status"], "confirmation", "{question}");
+        assert_eq!(console.send(cleanup, question["token"].as_str()).await["status"], "reply");
     }
 }
 
@@ -231,6 +239,9 @@ async fn real_memcached_and_hazelcast_console_rules_and_summaries() {
         console.failure(r#"get "con\x0d\x0aflush_all""#, "Invalid Memcached").await;
         assert_eq!(console.run("flush_all").await["status"], "confirmation");
         assert_eq!(console.run("add con 0 0 again").await["failed"], true);
+        assert_eq!(console.run("delete con").await["status"], "confirmation");
+        confirmations(&fixture, json!(null), json!(["add"])).await;
+        assert_eq!(console.run("add con 0 0 again").await["status"], "confirmation");
         Console::reply(console.run("delete con").await);
         let summary = fixture.ok("cacheg:conn:summary", id.clone()).await;
         assert!(summary["version"].is_string() && summary["memoryLimitBytes"].as_u64().unwrap() > 0, "{summary}");
@@ -266,5 +277,55 @@ async fn console_shows_denied_commands_and_summary_values() {
         for name in ["memoryBytes", "clients", "databases", "uptimeSeconds", "hitRate"] {
             assert!(summary[name].is_null(), "{name}: {summary}");
         }
+    }
+}
+
+#[tokio::test]
+async fn the_saved_list_decides_what_asks_on_real_servers() {
+    for (kind, setting) in [("redis", "CACHEG_TEST_REDIS"), ("valkey", "CACHEG_TEST_VALKEY")] {
+        let Some(address) = server(setting) else { continue };
+        let fixture = Fixture::new();
+        let id = fixture.create(draft(kind, &address)).await;
+        fixture.ok(CONNECT, id.clone()).await;
+        let console = Console::open(&fixture, &id, 5).await;
+        let exists = async || Console::reply(console.run("EXISTS asked").await)["value"] == "1";
+        Console::reply(console.run("SET asked 1").await);
+        for line in ["del asked", "UNLINK asked"] {
+            assert_eq!(console.run(line).await["status"], "confirmation");
+            assert!(exists().await);
+        }
+        // The change applies to a console that is already open.
+        confirmations(&fixture, json!(["set", "config set"]), json!(null)).await;
+        assert_eq!(console.run("SET asked 2").await["status"], "confirmation");
+        assert_eq!(console.run("CONFIG SET timeout 0").await["status"], "confirmation");
+        Console::reply(console.run("DEL asked").await);
+        assert!(!exists().await);
+        assert_eq!(console.run("MONITOR").await["status"], "failure");
+
+        let mut settings = fixture.ok("cacheg:settings:load", json!({})).await;
+        assert_eq!(settings["confirmations"]["redis"], json!(["CONFIG SET", "SET"]));
+        settings["confirmations"]["redis"] = json!(["MONITOR"]);
+        expect_error(&fixture.ipc.call("cacheg:settings:save", json!({ "settings": settings })).await, "Validation");
+        for stored in ["not json", r#"{"theme":"light"}"#, r#"{"confirmations":{"redis":["NOPE"]}}"#] {
+            fixture.db.set_setting("app", stored).unwrap();
+            assert_eq!(console.run("DEL asked").await["status"], "confirmation", "{stored}");
+        }
+
+        // With an empty list nothing asks, and a read-only connection still sends no write.
+        confirmations(&fixture, json!([]), json!([])).await;
+        let mut profile = draft(kind, &address);
+        profile["readOnly"] = true.into();
+        let id = fixture.create(profile).await;
+        fixture.ok(CONNECT, id.clone()).await;
+        let read_only = Console::open(&fixture, &id, 5).await;
+        Console::reply(console.run("SET asked 3").await);
+        for line in ["DEL asked", "FLUSHDB"] {
+            read_only.failure(line, "read-only connection").await;
+        }
+        for line in ["GET asked", "TOUCH asked", "PFCOUNT none", "BITFIELD_RO asked GET u4 0"] {
+            Console::reply(read_only.run(line).await);
+        }
+        assert!(exists().await);
+        Console::reply(console.run("DEL asked").await);
     }
 }

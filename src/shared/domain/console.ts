@@ -12,6 +12,9 @@ export type ConsoleOutput =
   | { status: 'failure'; database: number | null; message: string; remember: boolean }
   | { status: 'confirmation'; token: string; command: string; connection: string };
 
+export type ConfirmationKind = 'redis' | 'memcached';
+export type ConsoleCommands = Record<ConfirmationKind, { commands: string[]; defaults: string[] }>;
+
 export interface ConsoleSuggestion { name: string; description: string }
 
 export interface ServerSummary {

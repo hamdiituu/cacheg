@@ -6,6 +6,7 @@ import { confirmAction } from '../../confirm-action.js';
 import { errorMessage } from '../../../shared/errors/index.js';
 import { LATEST_RELEASE } from '../../release-notes.js';
 import { formatNumber } from '../../format-number.js';
+import { ConfirmationSettings } from './ConfirmationSettings.js';
 
 const previews: Record<ThemePreference, { app: string; panel: string; text: string; accent: string }> = {
   dark: { app: '#17191a', panel: '#25292a', text: '#e3e7e6', accent: '#b4a8ff' },
@@ -84,6 +85,8 @@ export function SettingsView({ updatesConfigured }: { updatesConfigured: boolean
           <NumberSetting label="Close idle connections after (seconds)" value={settings.connections.idleSeconds}
             min={0} max={86_400} save={store.setIdleSeconds} />
         </SettingsSection>
+
+        <ConfirmationSettings />
 
         <SettingsSection title="Activity log" description="Choose how much local activity history to keep.">
           <div className="form-grid">

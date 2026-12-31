@@ -4,10 +4,11 @@ import { errorMessage } from '../../../shared/errors/index.js';
 import { formatNumber } from '../../format-number.js';
 import { useConnectionStore } from '../../stores/connections.js';
 import { consoleTitle, useWorkspaceStore, type LiveTab } from '../../stores/workspace.js';
+import { openConfirmationSettings } from '../Settings/ConfirmationSettings.js';
 import { ConfirmKeyWrite } from '../Keys/ValueEditor.js';
 import { addHistory, commandsAt, commandWord, linesText, replyLines, shownCommand } from './console-text.js';
 
-type Entry = { key: number; command: string; database: number | null; reply?: ConsoleReply; problem?: string; note?: string; pending?: boolean };
+type Entry = { key: number; command: string; database: number | null; reply?: ConsoleReply; problem?: string; note?: string; pending?: boolean; asking?: boolean };
 type Question = { command: string; connection: string; answer(confirmed: boolean): void };
 type Live = { sessionId: string; sequence: number; stopped: boolean };
 
@@ -164,8 +165,10 @@ function Console({ profile, tab }: { profile: ConnectionProfile; tab: LiveTab })
       let result = await send(current, line);
       if (result.status === 'confirmation' && !current.stopped) {
         const { token, command, connection } = result;
+        update(key, { asking: true });
         const confirmed = await new Promise<boolean>((resolve) => setQuestion({ command, connection, answer: resolve }));
         setQuestion(undefined);
+        update(key, { asking: false });
         if (confirmed && !current.stopped) result = await send(current, line, token);
       }
       done++;
@@ -257,7 +260,7 @@ function Console({ profile, tab }: { profile: ConnectionProfile; tab: LiveTab })
       </div>}
       {entries.map((entry) => <article key={entry.key} className="console-entry" aria-busy={entry.pending}>
         <div className="console-command"><span className="console-label">{entry.database === null ? '›' : `${entry.database}›`}</span> {entry.command}</div>
-        {entry.pending && <p className="keys-write-note" role="status">Running…</p>}
+        {entry.pending && <p className="keys-write-note" role="status">{entry.asking ? 'Waiting for your confirmation. Nothing has been sent.' : 'Running…'}</p>}
         {entry.reply && <ReplyView reply={entry.reply} />}
         {entry.problem && <p className="console-error" role="alert">{entry.problem}</p>}
         {entry.note && <p className="keys-write-note">{entry.note}</p>}
@@ -287,7 +290,10 @@ function Console({ profile, tab }: { profile: ConnectionProfile; tab: LiveTab })
       </div>
     </form>
     {question && <ConfirmKeyWrite title={`Run ${question.command}?`} confirm={`Run ${question.command}`}
-      message={`${question.command} can remove a lot of data or change the server. It runs once on ${question.connection}.`}
-      onCancel={() => question.answer(false)} onConfirm={() => question.answer(true)} />}
+      message={`${question.command} is on your list of commands that ask first. It runs once on ${question.connection}${memcached ? '' : `, DB ${database}`}.`}
+      onCancel={() => question.answer(false)} onConfirm={() => question.answer(true)}>
+      <button className="link-button" type="button" onClick={() => { question.answer(false); openConfirmationSettings(); }}>
+        Choose which commands ask first</button>
+    </ConfirmKeyWrite>}
   </div>;
 }

@@ -351,11 +351,12 @@ impl Supervisor {
         session_id: &str,
         input: console::Input,
         fields: ConnectionFields,
+        asks: &[String],
     ) -> Result<console::Prepared> {
         let mut slots = self.slots.lock().unwrap();
         let (slot, address) = key_slot(&mut slots, id)?;
         let session = slot.consoles.get(session_id).ok_or_else(servers::cancelled)?;
-        Ok(session.prepare(input, fields, address))
+        Ok(session.prepare(input, fields, address, asks))
     }
 
     pub(crate) fn stop_console(&self, id: &str, session_id: &str, sequence: u32) {
