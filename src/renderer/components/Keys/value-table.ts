@@ -211,10 +211,13 @@ export function isNumericFilter(mode: ValueFilter['mode']) {
 }
 
 function matchesFilter(row: ValueRow, column: string, filter: ValueFilter): boolean {
-  const value = row.columnValue(column);
+  return matchesValue(row.columnValue(column), row.cellKind?.(column) === 'number', filter);
+}
+
+export function matchesValue(value: string | undefined, numeric: boolean, filter: ValueFilter): boolean {
   if (value === undefined) return false;
   if (isNumericFilter(filter.mode)) {
-    if (row.cellKind?.(column) !== 'number') return false;
+    if (!numeric) return false;
     const lower = compareValueNumbers(value, filter.text);
     if (lower === undefined) return false;
     if (filter.mode === 'less') return lower < 0;

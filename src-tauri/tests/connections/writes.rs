@@ -489,3 +489,164 @@ async fn real_redis_and_valkey_refuse_acl_restricted_writes_and_memcached_keeps_
         assert_eq!(original["metadata"]["ttl"], updated["metadata"]["ttl"]);
     }
 }
+
+#[tokio::test]
+async fn ascii_only_memcached_checks_cas_and_preserves_the_item_on_refusal() {
+    let Some(address) = server("CACHEG_TEST_MEMCACHED_ASCII") else { return };
+    let fixture = Fixture::new();
+    let id = fixture.create(draft("memcached", &address)).await;
+    fixture.ok(CONNECT, id.clone()).await;
+    let scope = json!({"kind":"memcached"});
+    let key = b"ascii-write";
+    let create = json!({"kind":"item","ttl":"2592001","value":text("first")});
+    ok(create_key(&fixture, &id, &scope, key, create.clone()).await);
+    expect_error(&create_key(&fixture, &id, &scope, key, create.clone()).await, "Conflict");
+    expect_error(&create_key(&fixture, &id, &scope, b"binary\0", create).await, "Validation");
+
+    mem_set(&address, "ascii-write", "original").await;
+    let (session, original) = read(&fixture, &id, &scope, key).await;
+    ok(write(&fixture, &session, json!({"kind":"item","action":"save","value":hex("00 ff")})).await);
+    let (session, replaced) = read(&fixture, &id, &scope, key).await;
+    assert_eq!(replaced["metadata"]["ttl"], original["metadata"]["ttl"]);
+    assert_eq!(replaced["single"]["flags"], original["single"]["flags"]);
+    assert_eq!(from_base64(&replaced["single"]["bytes"]), [0, 255]);
+    expect_error(
+        &write(&fixture, &session, json!({"kind":"item","action":"save","value":text(&"x".repeat(1_100_000))})).await,
+        "ValueTooLarge",
+    );
+    let (session, after) = read(&fixture, &id, &scope, key).await;
+    assert_eq!(after["single"], replaced["single"]);
+    assert_eq!(after["metadata"]["ttl"], original["metadata"]["ttl"]);
+    mem_set(&address, "ascii-write", "external edit").await;
+    expect_error(&write(&fixture, &session, json!({"kind":"item","action":"delete"})).await, "Conflict");
+    let (session, _) = read(&fixture, &id, &scope, key).await;
+    ok(write(&fixture, &session, json!({"kind":"item","action":"ttl","ttl":"persist"})).await);
+    let (session, current) = read(&fixture, &id, &scope, key).await;
+    assert_eq!(current["metadata"]["ttl"]["state"], "persistent");
+    ok(write(&fixture, &session, json!({"kind":"item","action":"delete"})).await);
+    assert_eq!(read(&fixture, &id, &scope, key).await.1["status"], "missing");
+}
+
+#[tokio::test]
+async fn redis_62_acl_check_stand_in_applies_all_changes_or_leaves_the_key_intact() {
+    let Some(address) = server("CACHEG_TEST_REDIS_AUTH") else { return };
+    let password = env::var("CACHEG_TEST_PASSWORD").unwrap();
+    let mut admin = redis::Client::open(format!("redis://default:{password}@{address}"))
+        .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    let password = env::var("CACHEG_TEST_ACL_PASSWORD").unwrap();
+    let writer = redis::Client::open(format!("redis://legacy-writer:{password}@{address}")).unwrap();
+    let script = include_str!("../../src/keys/values/write.lua");
+    let no_acl_check = script.replacen("local acl_check = redis.acl_check_cmd", "local acl_check = nil", 1);
+    assert_ne!(script, no_acl_check);
+    for (key, action, kind, member, body, score, ttl, old, expected, marker, denied, setup, check, before, after) in [
+        (
+            "legacy-create",
+            "create",
+            "hash",
+            "field",
+            "value",
+            "",
+            "120000",
+            "",
+            "",
+            "",
+            "pexpire",
+            vec!["DEL", "legacy-create"],
+            vec!["HGETALL", "legacy-create"],
+            vec![],
+            vec!["field", "value"],
+        ),
+        (
+            "legacy-list",
+            "remove",
+            "list",
+            "",
+            "",
+            "",
+            "0",
+            "0",
+            "first",
+            "absent",
+            "lrem",
+            vec!["RPUSH", "legacy-list", "first", "second"],
+            vec!["LRANGE", "legacy-list", "0", "-1"],
+            vec!["first", "second"],
+            vec!["second"],
+        ),
+        (
+            "legacy-set",
+            "edit",
+            "set",
+            "after",
+            "",
+            "",
+            "0",
+            "before",
+            "",
+            "",
+            "srem",
+            vec!["SADD", "legacy-set", "before"],
+            vec!["SMEMBERS", "legacy-set"],
+            vec!["before"],
+            vec!["after"],
+        ),
+        (
+            "legacy-zset",
+            "edit",
+            "zset",
+            "after",
+            "",
+            "9",
+            "0",
+            "before",
+            "1",
+            "",
+            "zrem",
+            vec!["ZADD", "legacy-zset", "1", "before"],
+            vec!["ZRANGE", "legacy-zset", "0", "-1", "WITHSCORES"],
+            vec!["before", "1"],
+            vec!["after", "9"],
+        ),
+    ] {
+        redis::cmd("DEL").arg(key).exec_async(&mut admin).await.unwrap();
+        redis::cmd(setup[0]).arg(&setup[1..]).exec_async(&mut admin).await.unwrap();
+        redis::cmd("ACL")
+            .arg("SETUSER")
+            .arg("legacy-writer")
+            .arg("reset")
+            .arg("on")
+            .arg(format!(">{password}"))
+            .arg("~legacy-*")
+            .arg("+@all")
+            .arg(format!("-{denied}"))
+            .exec_async(&mut admin)
+            .await
+            .unwrap();
+        let mut connection = writer.get_multiplexed_async_connection().await.unwrap();
+        let mut command = redis::cmd("EVAL");
+        command
+            .arg(&no_acl_check)
+            .arg(1)
+            .arg(key)
+            .arg(&[action, kind, member, body, score, ttl, old, expected, marker][..]);
+        let refusal = command.query_async::<i64>(&mut connection).await.unwrap_err();
+        assert!(refusal.to_string().contains("ACL"));
+        assert_eq!(redis::cmd(check[0]).arg(&check[1..]).query_async::<Vec<String>>(&mut admin).await.unwrap(), before);
+
+        redis::cmd("ACL")
+            .arg("SETUSER")
+            .arg("legacy-writer")
+            .arg(format!("+{denied}"))
+            .exec_async(&mut admin)
+            .await
+            .unwrap();
+        assert_eq!(command.query_async::<i64>(&mut connection).await.unwrap(), 1);
+        assert_eq!(redis::cmd(check[0]).arg(&check[1..]).query_async::<Vec<String>>(&mut admin).await.unwrap(), after);
+        if action == "create" {
+            assert!(redis::cmd("PTTL").arg(key).query_async::<i64>(&mut admin).await.unwrap() > 0);
+        }
+    }
+}

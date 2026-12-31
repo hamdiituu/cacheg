@@ -1,22 +1,33 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import type { EditableKind, EncodedValue, KeyScope, KeyWrite, ValueCell, ValueFormat } from '../../../shared/domain/index.js';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { EditableKind, EncodedValue, KeyScope, KeyTtl, KeyWrite, ValueCell, ValueFormat } from '../../../shared/domain/index.js';
 import { VALUE_MAX_BYTES, VALUE_ROW_BYTES } from '../../../shared/domain/index.js';
 import { keyBytes } from './key-names.js';
-import { checkValue, hazelcastKinds, initialValue, kindNames, redisKinds, ttlNote, validHazelcastValue, validScore, validTtl } from './value-edit.js';
+import { checkValue, formatDraft, hazelcastKinds, initialExpiry, initialValue, kindNames, redisKinds, savedDraft, ttlDuration, ttlNote, ttlUnits, validHazelcastValue, validScore, type ExpiryUnit } from './value-edit.js';
+import { parseValueJson } from './value-json.js';
+import { localExpiry } from './key-ttl.js';
+import { registerValueDraft } from './value-drafts.js';
 
 export type EditMode = 'create' | 'save' | 'addItem' | 'saveItem' | 'ttl';
 const empty: EncodedValue = { format: 'text', text: '' };
 
-export function ValueEditor({ scope, mode, kind: currentKind, cells, single, busy, disabled, overwrite, onSave, onCancel }: {
-  scope: KeyScope; mode: EditMode; kind: EditableKind; cells?: ValueCell[]; single?: EncodedValue;
-  busy: boolean; disabled?: boolean; overwrite?: boolean; onSave(input: KeyWrite): void; onCancel(): void;
+export function ValueEditor({ id, scope, mode, kind: currentKind, cells, single, currentTtl, busy, disabled, overwrite, onSave, onCancel, onDiscard }: {
+  id: string; scope: KeyScope; mode: EditMode; kind: EditableKind; cells?: ValueCell[]; single?: EncodedValue; currentTtl?: KeyTtl;
+  busy: boolean; disabled?: boolean; overwrite?: boolean; onSave(input: KeyWrite): void; onCancel(): void; onDiscard(): void;
 }) {
   const [kind, setKind] = useState(currentKind);
   const [name, setName] = useState('');
-  const [ttl, setTtl] = useState(mode === 'ttl' ? '' : 'persist');
-  const [value, setValue] = useState(single ?? initialValue(cells?.[1]));
-  const [member, setMember] = useState(initialValue(cells?.[0]));
-  const [score, setScore] = useState(cells?.[1]?.kind === 'text' ? cells[1].value : '0');
+  const [opened] = useState(() => {
+    const value = single ?? (mode === 'saveItem' && (currentKind === 'list' || currentKind === 'hash') ? initialValue(cells?.[1]) : empty);
+    const member = mode === 'saveItem' ? initialValue(cells?.[0]) : empty;
+    return { value, member, valueDraft: formatDraft(value), memberDraft: formatDraft(member),
+      score: currentKind === 'zset' && cells?.[1]?.kind === 'text' ? cells[1].value : '0',
+      expiry: initialExpiry(scope.kind, mode === 'ttl' ? currentTtl : undefined) };
+  });
+  const [expiry, setExpiry] = useState(opened.expiry);
+  const [value, setValue] = useState(opened.valueDraft);
+  const [member, setMember] = useState(opened.memberDraft);
+  const [score, setScore] = useState(opened.score);
+  const [now, setNow] = useState(Date.now);
   const [error, setError] = useState('');
   const create = mode === 'create';
   const hazelcast = scope.kind === 'hazelcast';
@@ -24,23 +35,38 @@ export function ValueEditor({ scope, mode, kind: currentKind, cells, single, bus
   const showMember = mode !== 'ttl' && ((kind === 'hash' && !existing) || kind === 'set' || kind === 'zset');
   const showValue = mode !== 'ttl' && kind !== 'set' && kind !== 'zset';
   const showTtl = create || mode === 'ttl';
-  const memberHex = existing && initialValue(cells?.[0]).format === 'hex';
-  const valueHex = !hazelcast && (single?.format === 'hex' || (existing && initialValue(cells?.[1]).format === 'hex'));
+  const memberHex = existing && opened.member.format === 'hex';
+  const valueHex = !hazelcast && opened.value.format === 'hex';
   const collection = kind === 'hash' || kind === 'list' || kind === 'set' || kind === 'zset';
+
+  const ttl = expiry.persist ? 'persist' : ttlDuration(expiry.amount, expiry.unit, scope.kind);
+  const date = ttl && ttl !== 'persist' ? now + Number(ttl) * (scope.kind === 'memcached' ? 1000 : 1) : undefined;
+  const draftValue = savedDraft(opened.value, opened.valueDraft, value);
+  const draftMember = savedDraft(opened.member, opened.memberDraft, member);
+  const dirty = kind !== currentKind || name !== '' || (showValue && draftValue !== opened.value)
+    || (showMember && draftMember !== opened.member) || (kind === 'zset' && score !== opened.score)
+    || (showTtl && (expiry.persist !== opened.expiry.persist || (!expiry.persist
+      && (expiry.unit !== opened.expiry.unit || expiry.amount !== opened.expiry.amount))));
+  useLayoutEffect(() => registerValueDraft(id, busy, dirty, onDiscard), [id, busy, dirty, onDiscard]);
+  useEffect(() => {
+    if (!showTtl || expiry.persist) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [showTtl, expiry.persist]);
 
   function save() {
     const limit = collection ? VALUE_ROW_BYTES : VALUE_MAX_BYTES;
-    const body = hazelcast && kind === 'json' ? { ...value, format: 'json' as const } : value;
+    const body = hazelcast && kind === 'json' ? { ...draftValue, format: 'json' as const } : draftValue;
     const problem = (create && !name ? 'Enter a key name.' : '')
-      || (showTtl && !validTtl(ttl, scope.kind) ? 'Enter a positive whole duration within range, or choose Remove expiry.' : '')
-      || (showMember ? checkValue(member, limit) : '')
+      || (showTtl && !ttl ? 'Enter a positive duration within range using the server’s time resolution, or choose Remove expiry.' : '')
+      || (showMember ? checkValue(draftMember, limit) : '')
       || (showValue ? checkValue(body, limit) : '')
       || (showValue && hazelcast && !validHazelcastValue(kind, body.text) ? `Enter a valid ${kindNames[kind]} value.` : '')
       || (kind === 'zset' && mode !== 'ttl' && !validScore(score) ? 'Enter a valid sorted set score.' : '');
     setError(problem);
     if (problem) return;
     onSave({
-      action: mode, kind, value: showValue ? body : undefined, member: showMember ? member : undefined,
+      action: mode, kind, value: showValue ? body : undefined, member: showMember ? draftMember : undefined,
       score: kind === 'zset' && mode !== 'ttl' ? score : undefined, ttl: showTtl ? ttl : undefined,
       scope: create ? scope : undefined, name: create ? keyBytes(name) : undefined,
     });
@@ -61,25 +87,38 @@ export function ValueEditor({ scope, mode, kind: currentKind, cells, single, bus
             .map((option) => <option key={option} value={option}>{kindNames[option]}</option>)}
         </select></label>
       </div>}
-      {showMember && <ValueInput label={kind === 'hash' ? 'Field' : 'Member'} value={member} onChange={setMember} binary={memberHex} />}
+      {showMember && <ValueInput label={kind === 'hash' ? 'Field' : 'Member'} value={member} onChange={setMember} binary={memberHex} wasJson={opened.member.format === 'json'} />}
       {showValue && <ValueInput label={kind === 'list' ? 'List item' : 'Value'} value={value} onChange={setValue}
-        binary={valueHex} type={hazelcast ? kind : undefined} />}
+        binary={valueHex} wasJson={opened.value.format === 'json'} type={hazelcast ? kind : undefined} />}
       {kind === 'zset' && mode !== 'ttl' && <label className="form-field">Score
         <input className="form-input" value={score} onChange={(event) => setScore(event.target.value)} maxLength={128} />
       </label>}
       {showTtl && <>
         <div className="keys-value-actions">
           <label className="form-field">Expiry
-            <select className="form-input" value={ttl === 'persist' ? 'persist' : 'after'}
-              onChange={(event) => setTtl(event.target.value === 'persist' ? 'persist' : '')}>
+            <select className="form-input" value={expiry.persist ? 'persist' : 'after'}
+              onChange={(event) => {
+                setNow(Date.now());
+                setExpiry({ ...expiry, persist: event.target.value === 'persist' });
+              }}>
               <option value="after">Expire after</option>
               <option value="persist">{create ? 'No expiry' : 'Remove expiry'}</option>
             </select>
           </label>
-          {ttl !== 'persist' && <label className="form-field">TTL ({scope.kind === 'memcached' ? 'seconds' : 'milliseconds'})
-            <input className="form-input" value={ttl} maxLength={32} inputMode="numeric" onChange={(event) => setTtl(event.target.value)} />
-          </label>}
+          {!expiry.persist && <>
+            <label className="form-field">TTL amount
+              <input className="form-input" value={expiry.amount} maxLength={26} inputMode="decimal"
+                onChange={(event) => { setNow(Date.now()); setExpiry({ ...expiry, amount: event.target.value }); }} />
+            </label>
+            <label className="form-field">TTL unit
+              <select className="form-input" value={expiry.unit}
+                onChange={(event) => { setNow(Date.now()); setExpiry({ ...expiry, unit: event.target.value as ExpiryUnit }); }}>
+                {ttlUnits(scope.kind).map((unit) => <option key={unit} value={unit}>{unit}</option>)}
+              </select>
+            </label>
+          </>}
         </div>
+        {date !== undefined && <p className="keys-write-note">Estimated expiry · <time>{localExpiry(date)}</time></p>}
         <p className="keys-write-note">{ttlNote(scope.kind)}</p>
       </>}
       {scope.kind === 'memcached' && (mode === 'save' || mode === 'ttl') &&
@@ -95,22 +134,32 @@ export function ValueEditor({ scope, mode, kind: currentKind, cells, single, bus
   </form>;
 }
 
-function ValueInput({ label, value, onChange, binary, type }: {
-  label: string; value: EncodedValue; onChange(value: EncodedValue): void; binary?: boolean; type?: EditableKind;
+function ValueInput({ label, value, onChange, binary, wasJson, type }: {
+  label: string; value: EncodedValue; onChange(value: EncodedValue): void; binary?: boolean; wasJson?: boolean; type?: EditableKind;
 }) {
+  const [formatError, setFormatError] = useState(false);
+  const json = value.format === 'json' || type === 'json';
   return <>
-    {(!type || binary) && <label className="form-field">{label} format
-      <select className="form-input" value={value.format} disabled={binary}
-        onChange={(event) => onChange({ ...value, format: event.target.value as ValueFormat })}>
-        {!binary && <><option value="text">Text</option><option value="json">JSON</option></>}
-        <option value="hex">Hex</option>
-      </select>
-    </label>}
-    <label className="form-field">{label}
+    <div className="keys-value-actions">
+      {(!type || type === 'string' || binary) && <label className="form-field">{label} format
+        <select className="form-input" value={value.format} disabled={binary}
+          onChange={(event) => onChange({ ...value, format: event.target.value as ValueFormat })}>
+          {!binary && <><option value="text">Text</option><option value="json">JSON</option></>}
+          {!type && !wasJson && <option value="hex">Hex</option>}
+        </select>
+      </label>}
+      {json && <button className="btn" type="button" onClick={() => {
+        const formatted = formatDraft({ ...value, format: 'json' });
+        setFormatError(formatted.text === value.text && !parseValueJson(value.text));
+        onChange(formatted);
+      }}>Format</button>}
+    </div>
+    {formatError && <p className="error-banner" role="alert">Enter valid JSON before formatting.</p>}
+    <label className={`form-field${type === 'boolean' ? '' : ' keys-editor-text'}`}>{label}
       {type === 'boolean' ? <select className="form-input" value={value.text} onChange={(event) => onChange({ format: 'text', text: event.target.value })}>
         <option value="" disabled>Choose a boolean</option><option value="true">true</option><option value="false">false</option>
       </select> : <textarea className="form-input" rows={4} maxLength={6_291_456} value={value.text}
-        spellCheck={false} onChange={(event) => onChange({ ...value, text: event.target.value })} />}
+        spellCheck={false} onChange={(event) => { setFormatError(false); onChange({ ...value, text: event.target.value }); }} />}
     </label>
   </>;
 }

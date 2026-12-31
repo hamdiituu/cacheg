@@ -38,7 +38,7 @@ export function ValueTable({ active, table, selected, onOpen }: {
     </div>} />;
 }
 
-function ValueFilterEditor({ id, title, numeric, value, onChange, onClose }: {
+export function ValueFilterEditor({ id, title, numeric, value, onChange, onClose }: {
   id: string; title: string; numeric: boolean; value?: ValueFilter; onChange(value?: ValueFilter): void; onClose(): void;
 }) {
   const [mode, setMode] = useState<ValueFilter['mode']>(value?.mode ?? 'contains');

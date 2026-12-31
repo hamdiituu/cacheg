@@ -122,6 +122,9 @@ export const ipcSchemas = {
     score: z.string().max(128).optional(), ttl: z.string().max(32).optional(),
     scope: keyScope.optional(), name: z.string().max(22_369_624).optional(),
   }),
+  'cacheg:keys:preview': z.strictObject({
+    id, scope: keyScope, names: z.array(z.string().max(22_369_624)).min(1).max(32),
+  }),
   'cacheg:keys:maps': byId,
   'cacheg:keys:inspect': z.strictObject({
     id, scope: keyScope, names: z.array(z.string().max(22_369_624)).min(1).max(64), includeSize: z.boolean(),

@@ -52,6 +52,7 @@ struct Slot {
     value_transport: Arc<AsyncMutex<()>>,
     listing_transport: Arc<AsyncMutex<()>>,
     key_requests: Arc<AsyncMutex<Option<ReadClient>>>,
+    preview_requests: Arc<AsyncMutex<Option<ReadClient>>>,
     outcome: watch::Sender<Outcome>,
     last_used: Instant,
 }
@@ -128,6 +129,7 @@ impl Supervisor {
                 value_transport: Arc::default(),
                 listing_transport: Arc::default(),
                 key_requests: Arc::default(),
+                preview_requests: Arc::default(),
             },
         );
         self.emit(id, State::Connecting);
@@ -457,10 +459,14 @@ impl Supervisor {
         Ok(WriteAccess { address, guard, _transport: transport })
     }
 
-    pub(crate) fn key_access(&self, id: &str) -> Result<KeyAccess> {
+    pub(crate) fn key_access(&self, id: &str, preview: bool) -> Result<KeyAccess> {
         let mut slots = self.slots.lock().unwrap();
         let (slot, address) = key_slot(&mut slots, id)?;
-        Ok(KeyAccess { address, cancelled: slot.cancel.subscribe(), requests: slot.key_requests.clone() })
+        Ok(KeyAccess {
+            address,
+            cancelled: slot.cancel.subscribe(),
+            requests: if preview { slot.preview_requests.clone() } else { slot.key_requests.clone() },
+        })
     }
 
     pub fn cancel_test(&self, id: &str) {

@@ -6,11 +6,11 @@ import {
 import { errorMessage } from '../../../shared/errors/index.js';
 import { formatByteSize, formatNumber } from '../../format-number.js';
 import { displayName, type KeyEntry } from './key-names.js';
-import { formatKeyTtl } from './key-ttl.js';
+import { formatKeyTtl, localExpiry } from './key-ttl.js';
 import { ValueTable } from './ValueTable.js';
 import { parseValueJson, valueJsonText, type JsonNode } from './value-json.js';
 import { canLeaveValues, registerValueDraft } from './value-drafts.js';
-import { editableKind, initialValue } from './value-edit.js';
+import { editableKind, initialValue, textValue } from './value-edit.js';
 import { ConfirmKeyWrite, ValueEditor, type EditMode } from './ValueEditor.js';
 import { startValueRead } from './value-read.js';
 import {
@@ -43,7 +43,7 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
   const [chosenFormat, chooseFormat] = useState<Format>();
   const [deleteTarget, setDeleteTarget] = useState<{ title: string; label: string; row?: string }>();
   const refreshRow = useRef(false);
-  useLayoutEffect(() => draft || saving ? registerValueDraft(id, saving, () => setDraft(undefined)) : undefined, [draft, id, saving]);
+  useLayoutEffect(() => saving && !draft ? registerValueDraft(id, true, false, () => {}) : undefined, [draft, id, saving]);
   const [request, setRequest] = useState<{ revision: number; full: boolean; expectedType?: string }>({ revision: 0, full: false });
   const read = useRef<ReturnType<typeof startValueRead>>(null);
   const bytes = btoa(entry.binary);
@@ -102,6 +102,8 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
       setWriteError(undefined);
     }
     if (connectedAt === undefined) return;
+    onWritten(entry);
+    refreshRow.current = true;
     read.current?.stop();
     setState({ rows: [], omitted: 0 });
     setLoading(true);
@@ -121,7 +123,7 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
   const name = displayName(entry, 0, largeName);
   const ttl = metadata?.ttl;
   const when = ttl && 'millis' in ttl && typeof ttl.millis === 'number' ? new Date(ttl.millis) : undefined;
-  const deadline = when && Number.isFinite(when.valueOf()) ? when.toISOString().replace('T', ' ').replace('Z', ' UTC') : undefined;
+  const deadline = ttl && 'millis' in ttl ? localExpiry(ttl.millis) : undefined;
   const lockedReason = page?.hasMore ? 'Load all items to enable editing.'
     : page?.capped || state.omitted ? 'The read limit prevents editing this collection.'
     : stopped ? 'Reload the value to enable editing.'
@@ -133,7 +135,7 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
     setWriteError(undefined);
     setReview(false);
     const initial = single && (scope.kind === 'hazelcast' && text !== undefined
-      ? { format: 'text' as const, text } : initialValue({ kind: 'bytes', value: single.bytes }));
+      ? textValue(text, editable === 'string' || editable === 'json') : initialValue({ kind: 'bytes', value: single.bytes }));
     if (editable) setDraft({ mode, kind: editable, target: cells, single: initial || undefined });
   }
 
@@ -146,8 +148,6 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
       await window.cacheg.keys.write(id, token, input);
       setDraft(undefined);
       setReview(false);
-      onWritten(entry);
-      refreshRow.current = true;
       reload(request.full);
     } catch (cause) {
       const category = cause && typeof cause === 'object' && 'category' in cause ? String(cause.category) : undefined;
@@ -176,21 +176,22 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
       </div>
       <div className="keys-value-heading keys-value-meta">
         <div className="keys-value-actions">
+          {readOnly && <span>Read-only connection</span>}
           {entry.keyType && <span title="Key type">{entry.keyType}</span>}
           {metadata?.exists && <>
             <span title="Value type">{metadata.kind}</span>
-            <span>{ttl && formatKeyTtl(ttl)}{deadline && <> · {ttl?.state === 'estimatedAt' && 'about '}<time dateTime={when?.toISOString()}>{deadline}</time></>}</span>
+            <span>{ttl && formatKeyTtl(ttl)}{deadline && <> · {ttl?.state === 'estimatedAt' && 'about '}<time dateTime={when && Number.isFinite(when.getTime()) ? when.toISOString() : undefined}>{deadline}</time></>}</span>
             <span>{metadata.size === null ? '—' : `${formatByteSize(metadata.size, true)} · ${metadata.sizeKind}`}</span>
           </>}
           {single?.typeId !== undefined && !kind?.startsWith('Raw bytes') && <span>Type ID {single.typeId}</span>}
           {page?.single?.flags !== undefined && <span>Client flags <span>{page.single.flags}</span></span>}
         </div>
         <div className="keys-value-actions">
-          {table && <div role="group" aria-label="Value view" className="keys-view-switch">
+          {!draft && table && <div role="group" aria-label="Value view" className="keys-view-switch">
             {VALUE_VIEWS.map((option) => <button key={option} className="btn" type="button" aria-pressed={view === option}
               onClick={() => onView(option)}>{option === 'plain' ? 'Plain' : 'Table'}</button>)}
           </div>}
-          {(!table || view === 'plain') && single && <FormatSwitch format={format} choose={chooseFormat} text={text} json={json} />}
+          {!draft && (!table || view === 'plain') && single && <FormatSwitch format={format} choose={chooseFormat} text={text} json={json} />}
           <details className="keys-value-disclosure">
             <summary>Exact bytes (Base64)</summary>
             <div><textarea className="form-input" aria-label="Exact bytes (Base64)" readOnly value={bytes} rows={3} /></div>
@@ -204,9 +205,10 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
         </div>
       </div>
     </header>
-    {draft && <ValueEditor scope={scope} mode={draft.mode} kind={draft.kind} cells={draft.target} single={draft.single}
+    {draft && <ValueEditor id={id} scope={scope} currentTtl={ttl} mode={draft.mode} kind={draft.kind} cells={draft.target} single={draft.single}
       busy={saving} disabled={!canWrite || editable !== draft.kind || targetMissing || !!writeError} overwrite={review}
       onSave={(input) => void write({ ...input, target: targetIndex === undefined ? undefined : String(targetIndex) })}
+      onDiscard={() => { setDraft(undefined); setReview(false); }}
       onCancel={() => void discard(() => { setDraft(undefined); setReview(false); })} />}
     {writeError && <div className="keys-value-actions">
       <p className="error-banner" role="alert">{writeError.message}</p>
@@ -263,10 +265,11 @@ export function KeyValueDetails({ id, connection, readOnly, connectedAt, scope, 
       {' '}{formatByteSize(VALUE_COLLECTION_BYTES)} per collection or server reply.</p>}
     {state.omitted > 0 && <p role="status">{formatNumber(state.omitted)} rows contain omitted data.
       The per-row display limit is {formatByteSize(VALUE_ROW_BYTES)}.</p>}
-    {table && <ValueTable key={request.revision} active={view === 'table'} table={table} selected={selected?.id} onOpen={setSelected} />}
-    {(!table || view === 'plain') && single && <SingleViewer value={single} text={text} json={json} format={format} />}
-    {collection && view === 'plain' && <PlainRows rows={collection.rows} selected={selected?.id} onOpen={setSelected} />}
-    {selected && <section className="keys-value-item" aria-label="Selected item">
+    {!draft && table && <ValueTable key={request.revision} active={view === 'table'} table={table} selected={selected?.id} onOpen={setSelected} />}
+    {!draft && (!table || view === 'plain') && single && <SingleViewer value={single} text={text} json={json} format={format} />}
+    {draft && review && single && <pre className="keys-review-item" aria-label="Current server value">{text ?? hexValue(decodeValueBytes(single.bytes).bytes)}</pre>}
+    {!draft && collection && view === 'plain' && <PlainRows rows={collection.rows} selected={selected?.id} onOpen={setSelected} />}
+    {!draft && selected && <section className="keys-value-item" aria-label="Selected item">
       <div className="keys-value-actions">
         <strong>Selected item</strong>
         {canWrite && !writeError && selectedCells && !draft && <>

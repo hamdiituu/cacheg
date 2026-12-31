@@ -100,3 +100,9 @@ export type KeyWrite = {
   scope?: KeyScope;
   name?: string;
 };
+
+export const KEY_PREVIEW_BATCH = 32;
+export type KeyPreview =
+  | { status: 'single'; value: SingleValue }
+  | { status: 'collection'; kind: string; rows: ValueCell[][] }
+  | { status: 'gone' | 'large' | 'unavailable' };

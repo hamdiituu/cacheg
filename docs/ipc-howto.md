@@ -28,6 +28,11 @@ Redis and Valkey metadata inspection accepts a batch of visible key names with
 `includeSize` enabled. This returns sampled memory estimates where available.
 The Keys tab's `keyView` and `valueView` preferences are optional fields in workspace state.
 
+`cacheg:keys:preview` reads a batch of up to 32 Base64 names in one scope and
+returns one bounded value or status per name in request order. The renderer
+passes only loaded names and ignores cancelled or invalidated results. Column
+choices and discovered field labels never enter workspace IPC.
+
 `cacheg:keys:value-start` registers a separate read session scoped to one
 profile, database or map, and Base64 key name. `cacheg:keys:value-next` requests
 one page in that session and `cacheg:keys:value-stop` drops it. An open or reload

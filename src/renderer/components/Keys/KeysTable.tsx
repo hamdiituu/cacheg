@@ -7,10 +7,20 @@ import { KeyFilterEditor } from './KeyFilterEditor.js';
 import { useKeyDetails } from './use-key-details.js';
 import { formatKeyTtl } from './key-ttl.js';
 import { formatByteSize, formatNumber } from '../../format-number.js';
-import { DataTable } from './DataTable.js';
+import { DataTable, type TableSort } from './DataTable.js';
+import { fieldLimit, fieldSelectionLimit, previewBudget, previewColumn, previewLabel, projectPreviews, type FieldColumn } from './key-previews.js';
+import { useKeyPreviews } from './use-key-previews.js';
+import { ValueFilterEditor } from './ValueTable.js';
+import type { ValueFilter } from './value-table.js';
 
-export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible, selected, onOpen, foreground, hasMore, onLoadMore, refreshed }: {
+const valueColumn = { id: previewColumn, title: 'Value preview' };
+function isKeyColumn(column: string): column is KeySort['column'] {
+  return Object.hasOwn(keyColumns, column);
+}
+
+export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible, selected, onOpen, foreground, hasMore, onLoadMore, refreshed, columns: chosen, onColumns }: {
   id: string; scope: KeyScope; entries: KeyEntry[]; binaryNameOrder?: KeyEntry[]; active: boolean; visible: boolean;
+  columns: FieldColumn[]; onColumns(columns: FieldColumn[]): void;
   selected?: string; onOpen(entry: KeyEntry): void; foreground: RefObject<number>; hasMore: boolean; onLoadMore(): void; refreshed?: { entry: KeyEntry };
 }) {
   const [error, setError] = useState('');
@@ -20,12 +30,16 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
   }, []);
   const [sort, setSort] = useState<KeySort>();
   const [filters, setFilters] = useState<KeyFilters>({});
+  const [valueFilters, setValueFilters] = useState(new Map<string, ValueFilter>());
+  const [valueSort, setValueSort] = useState<TableSort<string>>();
+  const [discover, setDiscover] = useState(false);
+  const [previewRows, setPreviewRows] = useState<KeyEntry[]>([]);
   const [projection, setProjection] = useState<{ order: KeyEntry[]; through: number }>();
-  const columns = tableColumns(scope.kind).map((id) => ({
+  const columns = [...tableColumns(scope.kind).map((id) => ({
     id, ...keyColumns[id],
     title: id === 'type' && scope.kind === 'hazelcast' ? 'Key type' : keyColumns[id].title,
     hint: id === 'size' ? scope.kind === 'redis' ? 'Estimated memory usage' : 'Snapshot item size' : undefined,
-  }));
+  })), ...chosen.map((column) => ({ ...column, width: 210, hint: column.id === previewColumn ? 'Bounded value preview' : 'JSON object field' }))];
   const filtered = Object.keys(filters).length > 0;
   const requirement = detailRequirement(scope.kind, filters, sort);
   const { cache, sizes, revision, acceptVisible, running, pending, error: sweepError, stop, resume } =
@@ -35,7 +49,24 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
     const added = filterKeys(entries.slice(projection.through), scope.kind, filters, cache, sizes, Date.now());
     return { order: added.length ? projection.order.concat(added) : projection.order, through: entries.length };
   }, [entries, projection, scope.kind, filters, cache, sizes]);
-  const ordered = withNewKeys?.order ?? entries;
+  const baseOrder = withNewKeys?.order ?? entries;
+  const valueSweep = valueFilters.size > 0 || !!valueSort;
+  const preview = useKeyPreviews({ id, scope, entries, visible: previewRows,
+    active: active && visible && (chosen.length > 0 || discover), sweep: discover || valueSweep, foreground, selected: chosen, refreshed });
+  const ordered = useMemo(() => {
+    if (preview.settled === 0 && !valueSweep) return baseOrder;
+    return projectPreviews(baseOrder, preview.cache, valueFilters, valueSort);
+  }, [baseOrder, preview.cache, preview.settled, valueFilters, valueSort, valueSweep]);
+  useLayoutEffect(() => {
+    const next = ready ? ordered.slice(first, last) : [];
+    setPreviewRows((previous) => previous.length === next.length && previous.every((row, index) => row === next[index]) ? previous : next);
+  }, [first, last, ordered, ready]);
+  const checked = preview.cache.records.size;
+  const previewsRequested = chosen.length > 0 || discover || checked > 0;
+  useEffect(() => {
+    if (discover && checked === entries.length && !preview.running) setDiscover(false);
+  }, [checked, discover, entries.length, preview.running]);
+  const anyFilter = filtered || valueFilters.size > 0;
   useLayoutEffect(() => {
     if (withNewKeys !== projection) setProjection(withNewKeys);
   }, [withNewKeys, projection]);
@@ -132,6 +163,44 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
     project(filters, next);
   }
 
+  function applyColumn(column: FieldColumn, enabled: boolean) {
+    if (enabled) {
+      onColumns([...chosen, column]);
+      preview.resume();
+    } else {
+      onColumns(chosen.filter(({ id }) => id !== column.id));
+      setValueFilters((current) => {
+        const next = new Map(current);
+        next.delete(column.id);
+        return next;
+      });
+      if (valueSort?.column === column.id) setValueSort(undefined);
+    }
+  }
+
+  function applyTableSort(next?: TableSort<string>) {
+    if (next && !isKeyColumn(next.column)) {
+      applySort(undefined);
+      setValueSort(next);
+      preview.resume();
+    } else {
+      setValueSort(undefined);
+      applySort(next && isKeyColumn(next.column) ? { ...next, column: next.column } : undefined);
+    }
+  }
+
+  const availableFields = new Map(chosen.filter(({ id }) => id !== previewColumn).map((field) => [field.id, field]));
+  for (const [id, field] of preview.cache.fields) availableFields.set(id, field);
+  const showColumn = (column: FieldColumn) => {
+    const enabled = chosen.some(({ id }) => id === column.id);
+    return <label key={column.id} className="keys-column-option">
+      <input type="checkbox" checked={enabled} disabled={!enabled && column.id !== previewColumn
+        && chosen.filter(({ id }) => id !== previewColumn).length >= fieldSelectionLimit}
+        onChange={(event) => applyColumn(column, event.target.checked)} />
+      <span>{column.title}</span>
+    </label>;
+  };
+
   return <DataTable label="Key table" active={active} columns={columns} rows={ordered}
     rowId={(entry) => entry.binary} selected={selected} onOpen={onOpen} onViewport={onViewport}
     metadataRevision={revision}
@@ -141,24 +210,59 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
       if (scope.kind !== 'hazelcast') {
         cells.push(metadata?.exists ? formatKeyTtl(metadata.ttl) : '—', metadata?.size != null ? formatByteSize(metadata.size) : '—');
       }
+      for (const column of chosen) cells.push(previewLabel(preview.cache.records.get(entry.binary), column.id));
       return cells;
     }}
     hint={`Filters and sort apply to loaded keys only.${requirement > 0 ? ' Results update together when detail reading pauses or finishes.' : ''}`}
-    sort={sort} onSort={applySort} isFiltered={(column) => !!filters[column]} onClearFilters={() => applyFilters({})}
-    filter={(column, title, editorId, close) => <KeyFilterEditor key={column} id={editorId} column={column}
-      title={title} filters={filters} types={column === 'type' ? availableTypes() : []} redis={scope.kind === 'redis'}
-      onChange={applyFilters} onClose={close} />}
+    sort={valueSort ?? sort} onSort={applyTableSort}
+    isFiltered={(column) => isKeyColumn(column) ? !!filters[column] : valueFilters.has(column)}
+    onClearFilters={() => { applyFilters({}); setValueFilters(new Map()); }}
+    filter={(column, title, editorId, close) => isKeyColumn(column)
+      ? <KeyFilterEditor key={column} id={editorId} column={column}
+        title={title} filters={filters} types={column === 'type' ? availableTypes() : []} redis={scope.kind === 'redis'}
+        onChange={applyFilters} onClose={close} />
+      : <ValueFilterEditor key={column} id={editorId} title={title} numeric value={valueFilters.get(column)}
+        onClose={close} onChange={(filter) => {
+          const next = new Map(valueFilters);
+          if (filter) { next.set(column, filter); preview.resume(); }
+          else next.delete(column);
+          setValueFilters(next);
+          close();
+        }} />}
     options={<>
-      {(filtered || pending > 0 || running) && <div className="keys-table-options" aria-label="Table results">
-        <span role="status">{filtered ? `${formatNumber(ordered.length)} of ${formatNumber(entries.length)} loaded` : ''}
-          {pending > 0 && `${filtered ? ' · ' : ''}${formatNumber(pending)} pending`}
+      {previewsRequested && <div className="keys-table-options" aria-label="Value preview progress">
+        <span role="status">{formatNumber(checked)} of {formatNumber(entries.length)} loaded keys checked
+          {preview.running && ' · Reading values…'}
+          {preview.paused && ' · Preview reading paused'}
+          {preview.cache.counts.large > 0 && ` · ${formatNumber(preview.cache.counts.large)} skipped for size`}
+          {preview.cache.counts.budget > 0 && ` · ${formatNumber(preview.cache.counts.budget)} skipped for memory limit`}
+          {preview.cache.counts.unavailable > 0 && ` · ${formatNumber(preview.cache.counts.unavailable)} unavailable`}</span>
+        {preview.running && <button type="button" className="btn" onClick={preview.stop}>Stop previews</button>}
+        {preview.paused && <button type="button" className="btn" onClick={preview.resume}>Continue previews</button>}
+      </div>}
+      <details className="keys-columns">
+        <summary>Columns</summary>
+        <div className="keys-columns-menu">
+          {showColumn(valueColumn)}
+          <button type="button" className="btn" disabled={!entries.length || (discover && preview.running)}
+            onClick={() => { setDiscover(true); preview.resume(); }}>Find JSON fields</button>
+          {availableFields.size > 0 && <div role="group" aria-label="JSON fields">{[...availableFields.values()].map(showColumn)}</div>}
+          {availableFields.size === 0 && checked > 0 && <p>No JSON object fields found.</p>}
+          <p>Reads up to 1 KiB per value or four collection items. Keeps up to {formatByteSize(previewBudget)} of preview data,
+            {' '}{fieldLimit} discovered fields and {fieldSelectionLimit} field columns.</p>
+        </div>
+      </details>
+      {preview.error && <p className="error-banner" role="alert">{preview.error}</p>}
+      {(anyFilter || pending > 0 || running) && <div className="keys-table-options" aria-label="Table results">
+        <span role="status">{anyFilter ? `${formatNumber(ordered.length)} of ${formatNumber(entries.length)} loaded` : ''}
+          {pending > 0 && `${anyFilter ? ' · ' : ''}${formatNumber(pending)} pending`}
           {running && ' · Reading details…'}</span>
         {running && <button type="button" className="btn" onClick={stop}>Stop details</button>}
         {!running && pending > 0 && <button type="button" className="btn" onClick={resume}>Continue details</button>}
       </div>}
       {(sweepError || error) && <p className="error-banner" role="alert">{sweepError || error}</p>}
-      {filtered && ordered.length === 0 && <div className="keys-message">
-        {pending ? 'No confirmed matches yet.' : 'No matches in the loaded keys.'}
+      {anyFilter && ordered.length === 0 && <div className="keys-message">
+        {pending || (valueSweep && checked < entries.length) ? 'No confirmed matches yet.' : 'No matches in the loaded keys.'}
         {hasMore && <> More keys are available. <button type="button" className="btn" onClick={onLoadMore}>Load more keys</button></>}
       </div>}
     </>} />;

@@ -44,7 +44,7 @@ test('keeps the exact draft through a conflict and only overwrites after review'
   await expect(details.getByRole('alert')).toContainText('server value or expiry differs');
   await expect(form.getByRole('textbox', { name: 'Value', exact: true })).toHaveValue(exact);
   await details.getByRole('button', { name: 'Review server value and keep draft' }).click();
-  await expect(details.getByLabel('TEXT value')).toHaveText('server edit');
+  await expect(details.getByLabel('Current server value')).toHaveText('server edit');
   await form.getByRole('button', { name: 'Overwrite', exact: true }).click();
   await expect(form).toHaveCount(0);
   await details.getByRole('button', { name: 'Text', exact: true }).click();
@@ -59,24 +59,22 @@ test('asks before leaving an edit and defaults deletion confirmation to Cancel',
   const { keys, details } = await setup(page, port);
   await details.getByRole('button', { name: 'Edit value', exact: true }).click();
   await details.getByRole('textbox', { name: 'Value', exact: true }).fill('unsaved');
-  const dialogs: string[] = [];
-  const dismiss = (dialog: import('@playwright/test').Dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); };
-  page.on('dialog', dismiss);
-  await keys.getByRole('treeitem', { name: /^items/ }).click();
-  await expect.poll(() => dialogs.length).toBe(1);
-  await details.getByRole('button', { name: 'Reload value' }).click();
-  await expect.poll(() => dialogs.length).toBe(2);
-  await page.getByRole('button', { name: 'Close Keys', exact: true }).click();
-  await expect.poll(() => dialogs.length).toBe(3);
-  await keys.getByRole('button', { name: 'Disconnect' }).click();
-  await expect.poll(() => dialogs.length).toBe(4);
-  await page.evaluate(() => (window as unknown as { deliverEvent(event: string, payload: unknown): void })
-    .deliverEvent('cacheg:event:window-closing', null));
-  await expect.poll(() => dialogs.length).toBe(5);
+  const discard = page.getByRole('dialog', { name: 'Discard unsaved key changes?' });
+  for (const attempt of [
+    () => keys.getByRole('treeitem', { name: /^items/ }).click(),
+    () => details.getByRole('button', { name: 'Reload value' }).click(),
+    () => page.getByRole('button', { name: 'Close Keys', exact: true }).click(),
+    () => keys.getByRole('button', { name: 'Disconnect' }).click(),
+    () => page.evaluate(() => (window as unknown as { deliverEvent(event: string, payload: unknown): void })
+      .deliverEvent('cacheg:event:window-closing', null)),
+  ]) {
+    await attempt();
+    await expect(discard.getByRole('button', { name: 'Keep editing' })).toBeFocused();
+    await discard.getByRole('button', { name: 'Keep editing' }).click();
+  }
   await expect(details.getByRole('textbox', { name: 'Value', exact: true })).toHaveValue('unsaved');
-  page.off('dialog', dismiss);
-  page.once('dialog', (dialog) => void dialog.accept());
   await keys.getByRole('treeitem', { name: /^items/ }).click();
+  await discard.getByRole('button', { name: 'Discard changes' }).click();
   await details.getByRole('button', { name: /0 · first/ }).click();
   await details.getByRole('button', { name: 'Delete item', exact: true }).click();
   const confirmation = page.getByRole('dialog', { name: 'Delete item' });
@@ -107,13 +105,18 @@ test('sets and removes TTL, refreshes the size, and refuses an existing name', a
   await expect(details.getByText('5 B · value')).toBeVisible();
   await details.getByRole('button', { name: 'Edit TTL' }).click();
   const ttl = details.getByRole('form', { name: 'Edit TTL' });
-  await ttl.getByLabel('TTL (milliseconds)').fill('0');
+  await ttl.getByLabel('Expiry').selectOption('after');
+  await ttl.getByLabel('TTL amount').fill('0');
   await ttl.getByRole('button', { name: 'Save' }).click();
-  await expect(ttl.getByRole('alert')).toContainText('positive whole duration');
-  await ttl.getByLabel('TTL (milliseconds)').fill('180000');
+  await expect(ttl.getByRole('alert')).toContainText('positive duration');
+  await ttl.getByLabel('TTL amount').fill('3');
+  await ttl.getByLabel('TTL unit').selectOption('minutes');
+  await expect(ttl.getByText('Estimated expiry', { exact: false })).toBeVisible();
+  await expect(ttl.locator('time')).toContainText(/\d/);
   await ttl.getByRole('button', { name: 'Save' }).click();
-  await expect(details.getByText(/UTC$/)).toBeVisible();
+  await expect(details.locator('time[datetime]')).toBeVisible();
   await details.getByRole('button', { name: 'Edit TTL' }).click();
+  await expect(ttl.getByLabel('TTL amount')).not.toHaveValue('');
   await ttl.getByLabel('Expiry').selectOption('persist');
   await ttl.getByRole('button', { name: 'Save' }).click();
   await expect(details.getByText('No expiry', { exact: true })).toBeVisible();
@@ -131,7 +134,113 @@ test('read-only profiles hide every write action', async ({ cacheg }) => {
   const { page } = await cacheg.launch();
   const { keys, details } = await setup(page, port, true);
   await expect(details.getByLabel('TEXT value')).toHaveText('original');
+  await expect(keys.getByText('Read-only profile')).toBeVisible();
   for (const name of ['Edit value', 'Edit TTL', 'Delete key', 'New key']) {
     await expect(keys.getByRole('button', { name, exact: true })).toHaveCount(0);
   }
+});
+
+test('opens JSON formatted, keeps untouched bytes, and requires choosing Text for broken JSON', async ({ cacheg }) => {
+  const { port, close } = await startRedis();
+  cacheg.onCleanup(close);
+  const original = '{\r\n "z":9007199254740993, "z": "\\u0062", "a":true\r\n} ';
+  await seedRedis(port, [['SET', 'alpha', original]]);
+  const { page } = await cacheg.launch();
+  const { keys, details } = await setup(page, port);
+  const edit = details.getByRole('button', { name: 'Edit value', exact: true });
+  await edit.click();
+  const form = details.getByRole('form', { name: 'Edit value' });
+  const value = form.getByRole('textbox', { name: 'Value', exact: true });
+  await expect(form.getByLabel('Value format')).toHaveValue('json');
+  await expect(value).toHaveValue('{\n  "z": 9007199254740993,\n  "z": "\\u0062",\n  "a": true\n}');
+  await expect(details.getByLabel('JSON value', { exact: true })).toHaveCount(0);
+  const height = (await value.boundingBox())!.height;
+  const handle = keys.getByRole('separator', { name: 'Resize key details' });
+  await handle.press('ArrowUp');
+  await handle.press('ArrowUp');
+  await expect.poll(async () => (await value.boundingBox())!.height).toBeGreaterThan(height);
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  await edit.click();
+  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await details.getByRole('button', { name: 'Text', exact: true }).click();
+  expect(await details.getByLabel('TEXT value').textContent()).toBe(original);
+
+  await edit.click();
+  await value.fill('{"z":-0.0E+02,"z":1}');
+  await form.getByRole('button', { name: 'Format', exact: true }).click();
+  await expect(value).toHaveValue('{\n  "z": -0.0E+02,\n  "z": 1\n}');
+  await value.fill('{"broken":');
+  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(form.getByRole('alert')).toHaveText('Enter valid JSON.');
+  await form.getByLabel('Value format').selectOption('text');
+  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(details.getByLabel('TEXT value')).toHaveText('{"broken":');
+});
+
+test('adds and filters preview columns, stops pending reads, and updates an edited row', async ({ cacheg }) => {
+  const { port, close } = await startRedis();
+  cacheg.onCleanup(close);
+  await seedRedis(port, [
+    ['SET', 'alpha', '{"rank":9007199254740993,"fixture-column-private":"current"}'],
+    ['SET', 'other', '{"rank":9007199254740992}'],
+    ...Array.from({ length: 120 }, (_, index) => ['SET', `sample-${index}`, '{"rank":0}']),
+  ]);
+  const { page } = await cacheg.launch();
+  const { keys, details } = await setup(page, port);
+  await details.getByRole('button', { name: 'Close details', exact: true }).click();
+  await page.evaluate(() => {
+    const api = window.cacheg.keys;
+    const preview = api.preview;
+    let count = 0;
+    api.preview = (...args) => {
+      const reply = preview(...args);
+      document.documentElement.dataset.previewCalls = String(++count);
+      if (count !== 1) return reply;
+      void reply.catch(() => {});
+      return new Promise((resolve, reject) => {
+        document.addEventListener('release-previews', () => void reply.then(resolve, reject), { once: true });
+      });
+    };
+  });
+  await keys.getByRole('button', { name: 'Table', exact: true }).click();
+  const table = keys.getByRole('table', { name: 'Key table' });
+  await expect(table.getByRole('columnheader')).toHaveCount(4);
+  await keys.getByText('Columns', { exact: true }).click();
+  await expect(page.locator('html')).not.toHaveAttribute('data-preview-calls', /./);
+  await keys.getByRole('checkbox', { name: 'Value preview', exact: true }).check();
+  await expect(page.locator('html')).toHaveAttribute('data-preview-calls', '1');
+  await expect(keys.getByRole('status').filter({ hasText: /0 of 122 loaded keys checked/ })).toBeVisible();
+  await keys.getByRole('button', { name: 'Stop previews' }).click();
+  await page.evaluate(() => document.dispatchEvent(new Event('release-previews')));
+  await expect(keys.getByRole('status').filter({ hasText: /Preview reading paused/ })).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-preview-calls', '1');
+  await keys.getByRole('button', { name: 'Find JSON fields' }).click();
+  await expect(keys.getByRole('status').filter({ hasText: /122 of 122 loaded keys checked/ })).toBeVisible();
+  await keys.getByRole('checkbox', { name: 'rank', exact: true }).check();
+  await keys.getByRole('checkbox', { name: 'fixture-column-private', exact: true }).check();
+  await keys.getByText('Columns', { exact: true }).click();
+  await table.getByRole('button', { name: 'Filter rank', exact: true }).click();
+  await keys.getByLabel('Comparison').selectOption('more');
+  await keys.getByRole('textbox', { name: 'Amount', exact: true }).fill('9007199254740992');
+  await keys.getByRole('button', { name: 'Apply filter' }).click();
+  await expect(keys.getByText('1 of 122 loaded', { exact: true })).toBeVisible();
+  await table.getByRole('button', { name: 'alpha', exact: true }).click();
+  await details.getByRole('button', { name: 'Edit value', exact: true }).click();
+  await details.getByRole('textbox', { name: 'Value', exact: true }).fill('{"rank":0,"fixture-column-private":"updated"}');
+  await details.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(keys.getByText('0 of 122 loaded', { exact: true })).toBeVisible();
+  await keys.getByRole('button', { name: 'Clear all filters' }).click();
+  await details.getByRole('button', { name: 'Close details', exact: true }).click();
+  await keys.getByRole('button', { name: 'Name', exact: true }).click();
+  await expect(table.getByRole('row').filter({ has: table.getByRole('button', { name: 'alpha', exact: true }) })
+    .getByRole('cell', { name: 'updated', exact: true })).toBeVisible();
+
+  await keys.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(table.getByRole('columnheader', { name: /fixture-column-private/ })).toBeVisible();
+  const workspace = await page.evaluate(() => window.cacheg.workspace.load());
+  expect(JSON.stringify(workspace)).not.toContain('fixture-column-private');
 });

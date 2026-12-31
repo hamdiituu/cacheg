@@ -289,12 +289,14 @@ def main(work):
                 continue
             binary = str(Path(binary).resolve())
             if label == "memcached":
-                port, refused = free_ports(2)
+                port, refused, ascii_port = free_ports(3)
                 base = [binary, "-l", "127.0.0.1", "-U", "0", "-t", "2"]
                 add(label, base + ["-m", "256", "-o", "hashpower=20,lru_crawler_sleep=1000",
                                   "-p", str(port)], [port])
                 add("memcached-no-dump", base + ["-X", "-p", str(refused)], [refused])
-                env.update(CACHEG_TEST_MEMCACHED=f"127.0.0.1:{port}",
+                add("memcached-ascii", base + ["-B", "ascii", "-p", str(ascii_port)], [ascii_port])
+                env.update(CACHEG_TEST_MEMCACHED_ASCII=f"127.0.0.1:{ascii_port}",
+                           CACHEG_TEST_MEMCACHED=f"127.0.0.1:{port}",
                            CACHEG_TEST_MEMCACHED_REFUSED=f"127.0.0.1:{refused}")
             else:
                 plain = redis_fixtures(binary, label, work, env, add)

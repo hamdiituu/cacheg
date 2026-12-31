@@ -1,5 +1,6 @@
 //! Read-only value sessions. The supervisor drops the session on replacement or disconnect.
 mod hazelcast_write;
+pub(crate) mod preview;
 mod redis;
 mod resp;
 pub(crate) mod write;
@@ -114,7 +115,7 @@ impl Page {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Single {
+pub(crate) struct Single {
     bytes: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     decoded: Option<String>,
@@ -141,7 +142,7 @@ impl Single {
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
-enum Cell {
+pub(crate) enum Cell {
     Bytes(String),
     Text(String),
     Fields(Vec<[String; 2]>),

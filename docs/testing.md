@@ -131,3 +131,21 @@ after write dispatch to verify the unknown result and absence of automatic
 retries. An ACL fixture checks Redis and Valkey server-side permission denial.
 The Hazelcast Community fixture and unauthenticated Memcached fixture do not
 provide a server ACL mode for equivalent permission tests.
+
+
+Key preview browser tests check opt-in reads, column discovery, exact numeric
+filters, progress, Stop, per-tab choices and the row after saving an edit.
+Editor cases cover untouched JSON source bytes, formatting, deliberate Text
+selection, pane resizing, duration units and the in-app discard dialog.
+The installed-server runner checks previews on all four server types,
+including skipped oversized values and text-only Memcached. Its Redis
+100,000-key test lists the keys, reads IPC batches and applies an exact
+integer field predicate. It reports the sweep time, sampled IPC and server
+RSS, and concurrent PING p95 and maximum. These measurements do not depend
+on browser timing.
+
+The Redis 6.2 write test substitutes a missing ACL-check function in the
+production script while running against the installed Redis. It checks
+successful writes and command refusal before mutation. A separate Memcached
+fixture starts with `-B ascii` and exercises guarded create, replace, expiry,
+delete, and preservation of the previous item after an oversized CAS.

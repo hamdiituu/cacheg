@@ -113,6 +113,50 @@ advances. Memcached
 uses snapshot metadata, and Hazelcast uses the serialized key type.
 
 
+## Key table previews
+
+The Columns control can add a value preview and fields discovered in JSON
+objects. Each tab keeps its choices for as long as it stays open, including
+across searches. Choices and field labels live in renderer memory. Reopening
+the tab starts with the standard columns. Opening the Columns control alone
+does not read values.
+
+Preview columns read visible loaded keys first. Find JSON fields and sorting
+or filtering a value column check the loaded list. A sweep reports how many
+keys it checked and can pause or continue. Sort and filter results settle
+together after the sweep pauses or ends. Text and exact decimal comparisons
+use the same operations as the value table. The value preview column compares
+the displayed prefix or sample before its label. A JSON field is Missing only
+if a complete value was checked and the field was absent. A truncated value
+gives Unknown for every field. Repeated names have distinct columns by
+occurrence. Up to 100 fields with names of at most 256 UTF-16 units can be
+discovered and up to 16 displayed.
+
+Each batch has at most 32 loaded names and uses a connection separate from
+listing, metadata and selected-key reads. The renderer yields between batches
+and prioritizes key opens and visible metadata. Stop prevents scheduling
+more batches and ignores an in-flight reply. A bounded exchange already sent
+may finish. Replies are associated with the exact key bytes and current
+listing. Editing, deleting or reloading invalidates the affected preview.
+
+Redis and Valkey use GETRANGE with a 1 KiB prefix and one extra byte to detect
+truncation. For collections they sample up to four items from one scan or
+range. HSCAN and SSCAN counts are advisory. The collection decoder stops at
+a 1 KiB bulk item or 16 KiB reply limit and skips oversized replies. Memcached
+checks the size before asking for the body and checks the resulting length
+again. Hazelcast checks the entry-view frame's announced size before
+allocating the serialized value. Both skip values over 1 KiB. A Memcached race
+or a Hazelcast entry view can still cause the server to send a larger response.
+Collection commands can also construct larger responses on the server. These
+reads share server CPU, network and scheduling with other clients, and do not
+provide a latency guarantee.
+
+The per-listing renderer preview budget is 48 MiB of accounted storage for
+text, field cells and their bookkeeping. Status records are bounded separately
+by the 100,000-key listing cap. The budget is independent of browser heap
+overhead. Keys whose samples would exceed it are reported as skipped. Samples
+are live, non-atomic reads of the loaded list.
+
 ## Key values
 
 Selecting a key in the list or table opens a resizable details pane with its
@@ -172,15 +216,19 @@ read-only. Hazelcast supports String, Boolean, the primitive numeric
 serializers, BigInteger, BigDecimal and JSON. Its editor keeps the Java
 serializer. New Hazelcast keys use the String serializer in the selected map.
 Memcached supports text, JSON and hex with the original client flags.
-Binary byte values use hex. JSON validation preserves the original source
-bytes, including number tokens, whitespace and repeated fields.
+Binary byte values use hex. Valid JSON opens in JSON format with readable indentation. Format retains
+number tokens, escapes, member order and repeated fields. Saving a draft
+that matches its initial display uses the original source bytes. Replacing
+JSON with invalid JSON syntax requires selecting Text. During editing the
+editor fills the value area. Conflict review displays the server snapshot.
 
 Writes compare against the displayed read. A conflicting write leaves the
 draft open. Review server value and keep draft reads a new snapshot before
 enabling Overwrite. Reviewing lists shows the current item at the original
 index. Cancel is the default when confirming the deletion of a key or an
-item. Unsaved-edit checks cover selection changes, reloads, closing a tab,
-disconnects and window close. A confirmed write refreshes the selected value
+item. Selection changes, reloads, tab close, disconnect and window close ask
+before discarding changed drafts. The in-app dialog defaults to Keep editing.
+Read-only profiles show their status alongside the key controls. A confirmed write refreshes the selected value
 and the loaded row. An unconfirmed write is never retried.
 
 - **Redis and Valkey.** A dedicated connection starts WATCH before the
@@ -192,7 +240,14 @@ and the loaded row. An unconfirmed write is never retried.
   expiry. Older servers can edit persistent fields. An expiring field
   requires HSETEX with KEEPTTL. PEXPIRETIME shows the server's absolute
   deadline when available. Only an estimate is shown if access to that
-  command is denied or the server lacks it.
+  command is denied or the server lacks it. Redis 6.2 is the oldest supported
+  Redis release for writes. It checks the second command by issuing a no-op
+  against an absent key or member before performing the first mutation.
+  Collection creation with a TTL needs TYPE, the collection add command and
+  PEXPIRE. List removal needs TYPE, LINDEX, LPOS, LSET and LREM. Set renames
+  need TYPE, SISMEMBER, SADD and SREM. Sorted set renames need TYPE, ZSCORE,
+  ZADD and ZREM. These scripts need EVAL and access to the key. Existing-key
+  writes also need WATCH, MULTI, EXEC and access to the relevant read commands.
 - **Memcached.** Reads take the value and CAS token from the same response.
   CacheG brackets remaining expiry with the server's clock to identify its
   absolute deadline at one-second resolution. Binary ADD, REPLACE and DELETE
@@ -200,10 +255,12 @@ and the loaded row. An unconfirmed write is never retried.
   previous flags and submits the observed absolute expiry. CacheG checks for
   an external touch just before the CAS. A touch between that check and the
   write can still change the deadline without changing CAS. A server that
-  disables the binary protocol cannot accept standard key writes. Memcached
-  builds with 64-bit flags can preserve them using text CAS on text-safe
-  names. A binary name with wide flags cannot be replaced safely through
-  these protocols.
+  disables the binary protocol is detected with a version probe before
+  dispatch. Text-safe names can use text ADD and CAS; deletion uses meta
+  delete with the CAS token. Classic CAS also preserves wide flags on
+  text-safe names. Binary names require the binary protocol and 32-bit flags
+  for create or replace. Meta SET can remove an existing item after an
+  allocation failure, so CacheG avoids it for this fallback.
 - **Hazelcast.** PutIfAbsent protects creation. For existing entries CacheG
   takes a leased key lock, checks the entry's serialized value, revision and
   expiry, then uses ReplaceIfSame, RemoveIfSame or SetTtl. Replacement resets
@@ -213,8 +270,10 @@ and the loaded row. An unconfirmed write is never retried.
   the replacement can retain the map's default expiry. The map's idle policy
   remains independent of TTL. The protocol cannot combine the two requests.
 
-TTL input is a positive whole duration in milliseconds, or seconds for
-Memcached. Removing an expiry is a separate choice. Zero, negative input and
-out-of-range durations are rejected. Memcached interprets protocol expiry
+The TTL editor starts with the current remaining time. It takes an amount in
+seconds, minutes, hours or days, with milliseconds available for Redis,
+Valkey and Hazelcast. A fractional amount must convert exactly to a positive
+whole count of the server's time unit. The expiry preview and observed
+deadline use local time. Removing an expiry is a separate choice. Memcached interprets protocol expiry
 values over 30 days as absolute Unix time. CacheG converts long durations using
 the server clock and checks the 32-bit date range first.

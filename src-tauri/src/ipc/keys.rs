@@ -52,6 +52,7 @@ impl Ipc {
                     })
                     .await
             }
+            "preview" => connections.preview_keys(id, payload.parse()?).await.map(|values| json!(values)),
             "maps" => connections.key_maps(id).await.map(|maps| json!(maps)),
             "inspect" => {
                 let encoded_len: usize =

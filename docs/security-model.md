@@ -28,7 +28,10 @@ address live profiles and use their saved credentials inside Rust. Listing,
 metadata and value reads work on read-only profiles. Names, values and metadata
 remain in memory and are presented as text. Exact bytes cross IPC as Base64.
 Values are excluded from persistence, activity records, application logs and
-error messages. Server errors are mapped to fixed messages.
+error messages. Preview field labels and the per-tab column choices derived
+from them stay in renderer memory for the tab's lifetime. They never enter
+saved workspace state. Preview requests carry only scope and key names.
+Server errors are mapped to fixed messages.
 
 Redis-family value connections request `CLIENT NO-TOUCH ON`. When the server
 version or ACL refuses it, reads can update LRU or LFU access metadata. They can

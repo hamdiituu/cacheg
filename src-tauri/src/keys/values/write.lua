@@ -4,8 +4,14 @@ local key = KEYS[1]
 local action, kind, member, value, score, ttl, old, expected, marker = unpack(ARGV)
 local actual = redis.call('TYPE', key).ok
 
-local function allowed(command, ...)
-    return redis.acl_check_cmd and redis.acl_check_cmd(command, key, ...)
+local acl_check = redis.acl_check_cmd
+local function allowed(command, args, noop)
+    if acl_check then return acl_check(command, key, unpack(args)) end
+    -- Redis 6.2 checks each redis.call against the current ACL. Probe the
+    -- second command on an absent key/member while the script is atomic.
+    -- The probe must be a no-op and must throw before the first mutation.
+    redis.call(command, key, unpack(noop or args))
+    return true
 end
 
 local function create_or_add()
@@ -21,7 +27,7 @@ end
 
 if action == 'create' then
     if actual ~= 'none' then return 0 end
-    if kind ~= 'string' and ttl ~= '0' and not allowed('PEXPIRE', ttl) then return -1 end
+    if kind ~= 'string' and ttl ~= '0' and not allowed('PEXPIRE', {ttl}) then return -1 end
     create_or_add()
     if kind ~= 'string' and ttl ~= '0' then redis.call('PEXPIRE', key, ttl) end
     return 1
@@ -69,7 +75,7 @@ if kind == 'list' then
     if action == 'edit' then redis.call('LSET', key, old, value)
     else
         if redis.call('LPOS', key, marker) then return 0 end
-        if not allowed('LREM', 1, marker) then return -1 end
+        if not allowed('LREM', {1, marker}) then return -1 end
         redis.call('LSET', key, old, marker)
         redis.call('LREM', key, 1, marker)
     end
@@ -80,7 +86,7 @@ if kind == 'set' then
     if action == 'remove' then return redis.call('SREM', key, old) end
     if old == member then return 1 end
     if redis.call('SISMEMBER', key, member) == 1 then return 0 end
-    if not allowed('SREM', old) then return -1 end
+    if not allowed('SREM', {old}, {member}) then return -1 end
     redis.call('SADD', key, member)
     return redis.call('SREM', key, old)
 end
@@ -89,7 +95,7 @@ if kind == 'zset' then
     if action == 'remove' then return redis.call('ZREM', key, old) end
     if old ~= member then
         if redis.call('ZSCORE', key, member) then return 0 end
-        if not allowed('ZREM', old) then return -1 end
+        if not allowed('ZREM', {old}, {member}) then return -1 end
     end
     redis.call('ZADD', key, score, member)
     if old ~= member then redis.call('ZREM', key, old) end

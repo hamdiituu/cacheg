@@ -140,13 +140,38 @@ impl Connections {
     pub(crate) async fn key_maps(&self, id: &str) -> Result<Vec<String>> {
         let (fields, access) = {
             let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
-            (self.key_profile(id)?.fields, self.supervisor.key_access(id)?)
+            (self.key_profile(id)?.fields, self.supervisor.key_access(id, false)?)
         };
         if fields.server_type != ServerType::Hazelcast {
             return Err(AppError::validation("Map listing requires a Hazelcast connection."));
         }
         let address = access.address.clone();
         access.run(async |cached| keys::maps(cached, &address, &fields.cluster_name).await).await
+    }
+
+    pub(crate) async fn preview_keys(
+        &self,
+        id: &str,
+        input: keys::values::preview::Input,
+    ) -> Result<Vec<keys::values::preview::Preview>> {
+        let (profile, access) = {
+            let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+            (self.key_profile(id)?, self.supervisor.key_access(id, true)?)
+        };
+        let key = profile.has_secret.then(|| format!("profile:{id}"));
+        let address = access.address.clone();
+        access
+            .run(async move |cached| {
+                keys::values::preview::read(
+                    cached,
+                    profile.fields,
+                    address,
+                    input,
+                    read_password(self.vault.clone(), key),
+                )
+                .await
+            })
+            .await
     }
 
     pub(crate) async fn inspect_keys(
@@ -158,7 +183,7 @@ impl Connections {
     ) -> Result<Vec<KeyMetadata>> {
         let (profile, access) = {
             let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
-            (self.key_profile(id)?, self.supervisor.key_access(id)?)
+            (self.key_profile(id)?, self.supervisor.key_access(id, false)?)
         };
         let key = profile.has_secret.then(|| format!("profile:{id}"));
         let address = access.address.clone();

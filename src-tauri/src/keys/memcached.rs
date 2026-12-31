@@ -268,6 +268,7 @@ pub(super) async fn write(address: &str, key: &[u8], old: Option<Item>, input: &
         use base64::{Engine, engine::general_purpose::STANDARD};
         metaget(key, &STANDARD.encode(key), b"")?;
     }
+    let binary = binary_write_socket(address).await?;
     let (cas, flags, expiry, body) = match (old.as_ref(), input.action) {
         (None, Action::Create) => {
             (0, 0, new_expiry(address, input.ttl.as_deref()).await?, input.value()?.bytes(super::values::SINGLE_LIMIT)?)
@@ -307,6 +308,9 @@ pub(super) async fn write(address: &str, key: &[u8], old: Option<Item>, input: &
         }
         _ => return Err(write::invalid()),
     };
+    let Some(mut socket) = binary else {
+        return text_write(address, key, input.action, cas, flags, expiry, &body).await;
+    };
     let flags = if input.action == Action::Delete {
         0
     } else if let Ok(flags) = u32::try_from(flags) {
@@ -314,7 +318,7 @@ pub(super) async fn write(address: &str, key: &[u8], old: Option<Item>, input: &
     } else {
         // Builds using LARGE_CLIENT_FLAGS retain more bits than the binary
         // protocol can send. Classic CAS can preserve them on text-safe names.
-        return wide_flags_cas(address, key, cas, flags, expiry, &body).await;
+        return text_write(address, key, input.action, cas, flags, expiry, &body).await;
     };
     // Binary REPLACE with CAS leaves the current item intact even when allocating
     // the new item fails. Meta SET unlinks it on this error path.
@@ -337,7 +341,6 @@ pub(super) async fn write(address: &str, key: &[u8], old: Option<Item>, input: &
     }
     request.extend(key);
     request.extend(body);
-    let mut socket = connect(address).await?;
     socket.write_all(&request).await.map_err(|_| write::unknown())?;
     let mut header = [0; 24];
     socket.read_exact(&mut header).await.map_err(|_| write::unknown())?;
@@ -354,23 +357,87 @@ pub(super) async fn write(address: &str, key: &[u8], old: Option<Item>, input: &
     }
 }
 
-async fn wide_flags_cas(address: &str, key: &[u8], cas: u64, flags: u64, expiry: u32, body: &[u8]) -> Result<()> {
-    if binary_key(key) {
-        return Err(AppError::validation("Memcached cannot preserve these wide client flags on a binary key."));
+// Probe the same socket that would carry the mutation. An ASCII-only server
+// may close the connection on the first binary byte. No mutation has been sent.
+async fn binary_write_socket(address: &str) -> Result<Option<TcpStream>> {
+    let mut socket = connect(address).await?;
+    let mut version = [0; 24];
+    version[..2].copy_from_slice(&[0x80, 0x0b]);
+    let binary = async {
+        socket.write_all(&version).await?;
+        let mut header = [0; 24];
+        socket.read_exact(&mut header).await?;
+        let size = u32::from_be_bytes(header[8..12].try_into().unwrap()) as usize;
+        if header[..2] != [0x81, 0x0b] || header[6..8] != [0, 0] || !(1..=128).contains(&size) {
+            return Ok::<_, std::io::Error>(false);
+        }
+        let mut body = [0; 128];
+        socket.read_exact(&mut body[..size]).await?;
+        Ok(true)
+    };
+    if matches!(tokio::time::timeout(servers::PROBE_TIMEOUT, binary).await, Ok(Ok(true))) {
+        return Ok(Some(socket));
     }
+    let ascii = async {
+        let mut reader = BufReader::new(connect(address).await?);
+        reader.get_mut().write_all(b"version\r\n").await.map_err(|_| servers::dropped())?;
+        if !read_line(&mut reader, &mut Vec::new()).await?.starts_with(b"VERSION ") {
+            return Err(value_refused());
+        }
+        Ok(None)
+    };
+    tokio::time::timeout(servers::CONNECT_TIMEOUT, ascii).await.unwrap_or_else(|_| Err(servers::timeout()))
+}
+
+async fn text_write(
+    address: &str,
+    key: &[u8],
+    action: Action,
+    cas: u64,
+    flags: u64,
+    expiry: u32,
+    body: &[u8],
+) -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let request = if action == Action::Delete {
+        let mut request = b"md ".to_vec();
+        if binary_key(key) {
+            request.extend_from_slice(STANDARD.encode(key).as_bytes());
+            request.extend_from_slice(b" b");
+        } else {
+            request.extend_from_slice(key);
+        }
+        request.extend_from_slice(format!(" C{cas}\r\n").as_bytes());
+        request
+    } else {
+        // Classic add/CAS do not remove the item on an allocation failure.
+        // Meta set can remove it, so binary names cannot use this fallback.
+        if binary_key(key) {
+            return Err(AppError::validation(
+                "Memcached needs binary protocol support and 32-bit flags to store this binary key safely.",
+            ));
+        }
+        let mut request = if action == Action::Create { b"add ".to_vec() } else { b"cas ".to_vec() };
+        request.extend_from_slice(key);
+        request.extend_from_slice(format!(" {flags} {expiry} {}", body.len()).as_bytes());
+        if action != Action::Create {
+            request.extend_from_slice(format!(" {cas}").as_bytes());
+        }
+        request.extend_from_slice(b"\r\n");
+        request.extend_from_slice(body);
+        request.extend_from_slice(b"\r\n");
+        request
+    };
     let mut reader = BufReader::new(connect(address).await?);
-    let mut request = b"cas ".to_vec();
-    request.extend_from_slice(key);
-    request.extend_from_slice(format!(" {flags} {expiry} {} {cas}\r\n", body.len()).as_bytes());
-    request.extend_from_slice(body);
-    request.extend_from_slice(b"\r\n");
     reader.get_mut().write_all(&request).await.map_err(|_| write::unknown())?;
     match read_line(&mut reader, &mut Vec::new()).await.map_err(|_| write::unknown())? {
-        b"STORED" => Ok(()),
-        b"EXISTS" | b"NOT_FOUND" => Err(write::conflict()),
+        b"STORED" if action != Action::Delete => Ok(()),
+        b"HD" if action == Action::Delete => Ok(()),
+        b"EXISTS" | b"NOT_FOUND" | b"NOT_STORED" | b"EX" | b"NF" => Err(write::conflict()),
         line if line.starts_with(b"SERVER_ERROR object too large") => Err(write::too_large()),
         line if line.starts_with(b"SERVER_ERROR out of memory") => Err(write::full()),
-        _ => Err(AppError::new(Category::ListingRefused, "Memcached refused the text CAS write.")),
+        _ => Err(AppError::new(Category::ListingRefused, "Memcached refused the conditional text write.")),
     }
 }
 

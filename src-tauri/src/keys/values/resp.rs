@@ -241,11 +241,25 @@ fn connection_error(error: ureq::Error) -> AppError {
 
 impl Connection {
     pub(super) fn query(&mut self, command: &redis::Cmd, bulk_limit: usize) -> Result<Reply> {
+        self.request(command, bulk_limit, REPLY_LIMIT, MAX_DISCARDED, MAX_NODES)
+    }
+
+    pub(super) fn preview(&mut self, command: &redis::Cmd, bulk_limit: usize) -> Result<Reply> {
+        self.request(command, bulk_limit, 16 * 1024, 0, 2048)
+    }
+
+    fn request(
+        &mut self,
+        command: &redis::Cmd,
+        bulk_limit: usize,
+        budget: usize,
+        discard: usize,
+        nodes: usize,
+    ) -> Result<Reply> {
         self.0.get_mut().set_timeout(NextTimeout { after: servers::CONNECT_TIMEOUT.into(), ..NextTimeout::default() });
         self.0.get_mut().write_all(&command.get_packed_command())?;
         self.0.get_mut().flush()?;
-        let mut parser =
-            Parser { input: &mut self.0, budget: REPLY_LIMIT, discard: MAX_DISCARDED, nodes: MAX_NODES, bulk_limit };
+        let mut parser = Parser { input: &mut self.0, budget, discard, nodes, bulk_limit };
         parser.read(0)
     }
 }

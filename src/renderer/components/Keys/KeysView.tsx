@@ -7,7 +7,8 @@ import { Chevron, Icon } from '../Common/Icon.js';
 import { startListing } from './key-listing.js';
 import { compareEntries, displayName, keyBytes, keyRows, mergeEntries, toggleKeyGroup, type KeyEntry, type KeyGroupRow } from './key-names.js';
 import { KeysTable } from './KeysTable.js';
-import { canLeaveValues, registerValueDraft } from './value-drafts.js';
+import type { FieldColumn } from './key-previews.js';
+import { canLeaveValues } from './value-drafts.js';
 import { ValueEditor } from './ValueEditor.js';
 import { decodeValueBytes } from './value-table.js';
 import { KeyValueDetails } from './KeyValueDetails.js';
@@ -23,6 +24,7 @@ export function KeysView({ tab, visible }: { tab: WorkspaceTab; visible: boolean
   const profile = useConnectionStore((state) => state.profiles.find((item) => item.id === connectionId));
   const live = useConnectionStore((state) => connectionId ? state.states[connectionId] : undefined);
   const [error, setError] = useState('');
+  const [columns, setColumns] = useState<FieldColumn[]>([]);
   const connectedAt = live?.status === 'connected' ? live.connectedAt : undefined;
 
   if (!profile) return <p className="keys-message">Connection profile unavailable.</p>;
@@ -41,6 +43,7 @@ export function KeysView({ tab, visible }: { tab: WorkspaceTab; visible: boolean
   return <div className="keys-view">
     <header className="keys-header">
       <h1>Keys <small>· {profile.name}</small></h1>
+      {profile.readOnly && <span className="keys-write-note">Read-only profile</span>}
       <div className="keys-header-actions">
         <div role="group" aria-label="Keys view" className="keys-view-switch">
           {(['list', 'table'] as const).map((option) => <button key={option} type="button" className="btn"
@@ -57,13 +60,16 @@ export function KeysView({ tab, visible }: { tab: WorkspaceTab; visible: boolean
       ? <p className="error-banner" role="alert">{live?.status === 'error' ? live.error.message : error}</p>
       : <p className="keys-message" role="status">{live?.status === 'connecting' ? 'Connecting…' : 'Connect to browse keys.'}</p>)}
     <KeyBrowser key={JSON.stringify([profile.serverType, profile.host, profile.port, profile.database, profile.clusterName])}
-      profile={profile} visible={visible} view={view} tab={tab} connectedAt={connectedAt} />
+      profile={profile} visible={visible} view={view} tab={tab} connectedAt={connectedAt} columns={columns} onColumns={setColumns} />
   </div>;
 }
 
 type Query = { revision: number; search: KeySearch };
 
-function KeyBrowser({ profile, visible, view, tab, connectedAt }: { profile: ConnectionProfile; visible: boolean; view: KeyView; tab: WorkspaceTab; connectedAt?: number }) {
+type PreviewColumns = { columns: FieldColumn[]; onColumns(columns: FieldColumn[]): void };
+function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColumns }: {
+  profile: ConnectionProfile; visible: boolean; view: KeyView; tab: WorkspaceTab; connectedAt?: number;
+} & PreviewColumns) {
   const hazelcast = profile.serverType === 'hazelcast';
   const memcached = profile.serverType === 'memcached';
   const [pattern, setPattern] = useState('');
@@ -158,16 +164,16 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt }: { profile: Con
     {!memcached && controls}
     {maps.error && <p className="error-banner" role="alert">{maps.error}</p>}
     {query && <KeyListing key={query.revision} profile={profile} connectedAt={connectedAt} search={query.search} visible={visible} view={view}
-      detailView={tab.valueView ?? 'plain'}
+      columns={columns} onColumns={onColumns} detailView={tab.valueView ?? 'plain'}
       onDetailView={(valueView) => useWorkspaceStore.getState().updateTab(tab.id, { valueView })}
       searchControls={memcached ? controls : undefined} />}
   </div>;
 }
 
-function KeyListing({ profile, connectedAt, search, visible, view, detailView, onDetailView, searchControls }: {
+function KeyListing({ profile, connectedAt, search, visible, view, detailView, onDetailView, searchControls, columns, onColumns }: {
   profile: ConnectionProfile; connectedAt?: number; search: KeySearch; visible: boolean; view: KeyView; searchControls?: ReactNode;
   detailView: ValueView; onDetailView(view: ValueView): void;
-}) {
+} & PreviewColumns) {
   const { id } = profile;
   const active = useRef<ReturnType<typeof startListing> | null>(null);
   const foreground = useRef(0);
@@ -195,7 +201,6 @@ function KeyListing({ profile, connectedAt, search, visible, view, detailView, o
   const [listRefresh, reloadKeys] = useState(0);
   const [refreshed, setRefreshed] = useState<{ entry: KeyEntry }>();
   const listingChanges = useRef(new Set<string>());
-  useLayoutEffect(() => creating || saving ? registerValueDraft(id, saving, () => setCreating(false)) : undefined, [creating, id, saving]);
   const orderedEntries = result.prefixOrder ?? result.entries;
   const grouped = result.prefixOrder !== null;
   const rows = useMemo(() => view === 'list' ? keyRows(orderedEntries, grouped, expanded) : [],
@@ -364,9 +369,9 @@ function KeyListing({ profile, connectedAt, search, visible, view, detailView, o
     {error && <p className="error-banner" role="alert">{error}</p>}
     {manualError && <p className="error-banner" role="alert">{manualError}</p>}
     {creating && <div className="keys-create">
-      <ValueEditor scope={search.scope} mode="create" kind={search.scope.kind === 'memcached' ? 'item' : 'string'}
+      <ValueEditor id={id} scope={search.scope} mode="create" kind={search.scope.kind === 'memcached' ? 'item' : 'string'}
         busy={saving} disabled={connectedAt === undefined || profile.readOnly} onSave={(input) => void create(input)}
-        onCancel={() => void canLeaveValues([id]).then((allowed) => { if (allowed) setCreating(false); })} />
+        onDiscard={() => setCreating(false)} onCancel={() => void canLeaveValues([id]).then((allowed) => { if (allowed) setCreating(false); })} />
       {createError && <p className="error-banner" role="alert">{createError}</p>}
       {unknownCreate && <button type="button" className="btn" disabled={connectedAt === undefined}
         onClick={() => reloadKeys((previous) => previous + 1)}>Reload keys</button>}
@@ -375,7 +380,7 @@ function KeyListing({ profile, connectedAt, search, visible, view, detailView, o
       {view === 'list' && <KeyRows id={id} scope={search.scope} rows={rows} visible={visible && connectedAt !== undefined} selected={selected?.binary}
         anchorEntries={groupOnPause && grouped ? orderedEntries : undefined}
         expanded={expanded} onOpen={open} refreshed={refreshed} onToggle={(row) => setExpanded((previous) => toggleKeyGroup(previous, row))} />}
-      <KeysTable id={id} scope={search.scope} entries={result.entries}
+      <KeysTable key={`${connectedAt}:${listRefresh}`} columns={columns} onColumns={onColumns} id={id} scope={search.scope} entries={result.entries}
         binaryNameOrder={groupOnArrival ? result.prefixOrder ?? undefined : undefined} active={view === 'table'} visible={visible && connectedAt !== undefined}
         selected={selected?.binary} onOpen={open} foreground={foreground} refreshed={refreshed}
         hasMore={!!page?.hasMore && !loading && !stopped && !error} onLoadMore={() => void active.current?.next()} />

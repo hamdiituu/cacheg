@@ -424,7 +424,7 @@ fn memory_usage(socket: &mut Connection, key: &[u8]) -> Result<Option<u64>> {
     }
 }
 
-fn cell(reply: Reply) -> resp::Result<Cell> {
+pub(super) fn cell(reply: Reply) -> resp::Result<Cell> {
     match reply {
         Reply::Bytes(bytes) => Ok(Cell::Bytes(STANDARD.encode(bytes))),
         Reply::Omitted { size, .. } => Ok(Cell::Omitted(size)),
@@ -432,7 +432,7 @@ fn cell(reply: Reply) -> resp::Result<Cell> {
     }
 }
 
-fn stream_fields(reply: Reply) -> resp::Result<Cell> {
+pub(super) fn stream_fields(reply: Reply) -> resp::Result<Cell> {
     let mut items = reply.array()?.into_iter();
     let mut fields = Vec::new();
     let mut size = 0usize;

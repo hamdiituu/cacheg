@@ -770,3 +770,216 @@ async fn stop_closes_an_in_flight_value_transport() {
     server.abort();
     let _ = server.await;
 }
+
+const PREVIEW: &str = "cacheg:keys:preview";
+
+async fn previews(fixture: &Fixture, id: &Value, scope: Value, names: &[&[u8]]) -> Value {
+    let names = names.iter().map(|name| STANDARD.encode(name)).collect::<Vec<_>>();
+    fixture.ok(PREVIEW, json!({ "id": id, "scope": scope, "names": names })).await
+}
+
+#[tokio::test]
+async fn real_server_table_previews_bound_values_on_read_only_profiles() {
+    use cacheg_lib::hazelcast;
+    let fixture = Fixture::new();
+    let json = br#"{"n":9007199254740993}"#;
+    let large = "x".repeat(48 * 1024);
+    for (kind, prefix) in [("redis", "CACHEG_TEST_REDIS"), ("valkey", "CACHEG_TEST_VALKEY")] {
+        let Some(address) = server(prefix) else { continue };
+        let mut client = redis_client(&address).await;
+        redis::pipe()
+            .cmd("SET")
+            .arg("preview:json")
+            .arg(json.as_slice())
+            .ignore()
+            .cmd("SET")
+            .arg("preview:long")
+            .arg(&large)
+            .ignore()
+            .cmd("HSET")
+            .arg("preview:hash")
+            .arg("name")
+            .arg("value")
+            .ignore()
+            .cmd("RPUSH")
+            .arg("preview:list")
+            .arg(&["a", "b", "c", "d", "e"][..])
+            .ignore()
+            .cmd("SADD")
+            .arg("preview:set")
+            .arg("member")
+            .ignore()
+            .cmd("ZADD")
+            .arg("preview:zset")
+            .arg(9)
+            .arg("member")
+            .ignore()
+            .cmd("XADD")
+            .arg("preview:stream")
+            .arg("1-0")
+            .arg("field")
+            .arg("value")
+            .ignore()
+            .cmd("RPUSH")
+            .arg("preview:oversized")
+            .arg(&large)
+            .ignore()
+            .exec_async(&mut client)
+            .await
+            .unwrap();
+        let id = connected(&fixture, kind, &address).await;
+        let values = previews(
+            &fixture,
+            &id,
+            redis_db(0),
+            &[
+                b"preview:json",
+                b"preview:long",
+                b"preview:oversized",
+                b"preview:hash",
+                b"preview:list",
+                b"preview:set",
+                b"preview:zset",
+                b"preview:stream",
+                b"preview:empty",
+            ],
+        )
+        .await;
+        assert_eq!(super::values::from_base64(&values[0]["value"]["bytes"]), json);
+        assert_eq!(super::values::from_base64(&values[1]["value"]["bytes"]), &large.as_bytes()[..1024]);
+        assert_eq!(values[1]["value"]["truncated"], true);
+        assert_eq!(values[2]["status"], "large");
+        for (index, kind) in ["hash", "list", "set", "zset", "stream"].into_iter().enumerate() {
+            assert_eq!(values[index + 3]["status"], "collection");
+            assert_eq!(values[index + 3]["kind"], kind);
+            assert_eq!(values[index + 3]["rows"].as_array().unwrap().len(), if kind == "list" { 4 } else { 1 });
+        }
+        assert_eq!(values[8]["status"], "gone");
+        fixture.ok(DISCONNECT, json!({ "id": id })).await;
+    }
+    for setting in ["CACHEG_TEST_MEMCACHED", "CACHEG_TEST_MEMCACHED_ASCII"] {
+        let Some(address) = server(setting) else { continue };
+        let mut data = format!("set preview:json 0 0 {}\r\n", json.len()).into_bytes();
+        data.extend(json);
+        data.extend(format!("\r\nset preview:large 0 0 {}\r\n{large}\r\n", large.len()).as_bytes());
+        let mut setup = mem_send(&address, &data).await;
+        assert_eq!(mem_line(&mut setup).await, "STORED\r\n");
+        assert_eq!(mem_line(&mut setup).await, "STORED\r\n");
+        let id = connected(&fixture, "memcached", &address).await;
+        let values = previews(&fixture, &id, memcached(), &[b"preview:large", b"preview:json", b"preview:empty"]).await;
+        assert_eq!(values[0]["status"], "large");
+        assert_eq!(super::values::from_base64(&values[1]["value"]["bytes"]), json);
+        assert_eq!(values[2]["status"], "gone");
+        fixture.ok(DISCONNECT, json!({ "id": id })).await;
+    }
+    if let Some(address) = server("HAZELCAST_TEST_ADDRESS") {
+        let map = format!("preview-{}", uuid::Uuid::new_v4());
+        let mut member = hazelcast::Client::connect(&address, "dev").await.unwrap();
+        member.create_map(&map).await.unwrap();
+        let big = hazelcast::Value::String("large".into()).encode().unwrap();
+        let small = hazelcast::Value::String("small".into()).encode().unwrap();
+        let gone = hazelcast::Value::String("gone".into()).encode().unwrap();
+        member.set(&map, &big, &hazelcast::Value::String(large), Duration::from_secs(60)).await.unwrap();
+        let text = String::from_utf8(json.to_vec()).unwrap();
+        member.set(&map, &small, &hazelcast::Value::Json(text.clone()), Duration::from_secs(60)).await.unwrap();
+        let id = connected(&fixture, "hazelcast", &address).await;
+        let values = previews(
+            &fixture,
+            &id,
+            json!({ "kind": "hazelcast", "map": map }),
+            &[big.as_bytes(), small.as_bytes(), gone.as_bytes()],
+        )
+        .await;
+        assert_eq!(values[0]["status"], "large");
+        assert_eq!(values[1]["value"]["decoded"], text);
+        assert_eq!(values[2]["status"], "gone");
+    }
+}
+
+#[tokio::test]
+async fn json_preview_filter_checks_100000_loaded_redis_keys() {
+    let Some(address) = server("CACHEG_TEST_REDIS") else { return };
+    let mut data = redis_client(&address).await;
+    let mut other = redis_client(&address).await;
+    let scope = redis_db(4);
+    redis::cmd("SELECT").arg(4).exec_async(&mut data).await.unwrap();
+    const COUNT: usize = 100_000;
+    const BOUND: i128 = 9_007_199_254_740_992;
+    let seeded = Instant::now();
+    for start in (0..COUNT).step_by(2000) {
+        let mut pipeline = redis::pipe();
+        for index in start..start + 2000 {
+            pipeline
+                .cmd("SET")
+                .arg(format!("json-preview:{index:05}"))
+                .arg(format!(r#"{{"bucket":{},"ok":true}}"#, BOUND + (index % 5) as i128))
+                .ignore();
+        }
+        pipeline.exec_async(&mut data).await.unwrap();
+    }
+    let seeded = seeded.elapsed();
+    let _measure = Measure::start("redis", "100,000-key JSON preview filter");
+    let fixture = Fixture::new();
+    let id = connected(&fixture, "redis", &address).await;
+    let started = Instant::now();
+    let listing = start(&fixture, &id, scope.clone(), "json-preview:*", None).await;
+    let mut loaded = Vec::with_capacity(COUNT);
+    loop {
+        let page = fixture.ok(NEXT, listing.clone()).await;
+        loaded.extend(page["keys"].as_array().unwrap().iter().map(|key| key["bytes"].as_str().unwrap().to_string()));
+        if page["hasMore"] == false {
+            break;
+        }
+    }
+    assert_eq!(loaded.len(), COUNT);
+    let listed = started.elapsed();
+
+    #[derive(serde::Deserialize)]
+    struct Row<'a> {
+        #[serde(borrow)]
+        bucket: &'a serde_json::value::RawValue,
+    }
+
+    let (stop, mut stopped) = oneshot::channel();
+    let pings = tokio::spawn(async move {
+        let mut times = Vec::new();
+        loop {
+            let started = Instant::now();
+            assert_eq!(redis::cmd("PING").query_async::<String>(&mut other).await.unwrap(), "PONG");
+            times.push(started.elapsed());
+            tokio::select! {
+                _ = &mut stopped => return times,
+                _ = tokio::time::sleep(Duration::from_millis(2)) => {},
+            }
+        }
+    });
+    let started = Instant::now();
+    let mut matches = 0;
+    let mut longest = Duration::ZERO;
+    for names in loaded.chunks(32) {
+        let began = Instant::now();
+        let reply = fixture.ok(PREVIEW, json!({ "id": id, "scope": scope, "names": names })).await;
+        assert_eq!(reply.as_array().unwrap().len(), names.len());
+        longest = longest.max(began.elapsed());
+        for value in reply.as_array().unwrap() {
+            assert_eq!(value["value"]["truncated"], false);
+            let bytes = super::values::from_base64(&value["value"]["bytes"]);
+            let row: Row = serde_json::from_slice(&bytes).unwrap();
+            if row.bucket.get().parse::<i128>().unwrap() > BOUND {
+                matches += 1;
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+    let checked = started.elapsed();
+    let _ = stop.send(());
+    let mut pings = pings.await.unwrap();
+    pings.sort_unstable();
+    assert_eq!(matches, 80_000);
+    eprintln!(
+        "Redis JSON previews: seeded {seeded:?}, loaded {COUNT} in {listed:?}, checked {COUNT} in {checked:?}, {matches} matches, longest batch {longest:?}, concurrent PING p95 {:?}, max {:?} ({} samples)",
+        pings[pings.len() * 95 / 100],
+        pings.last().unwrap(),
+        pings.len()
+    );
+}
