@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use super::{Ipc, Payload};
+use crate::console::rules::{commands, default_confirmations};
 use crate::error::{AppError, Result};
 
 impl Ipc {
@@ -23,6 +24,10 @@ impl Ipc {
             "close" => {
                 connections.supervisor.close_console(id, session_id);
                 Ok(Value::Null)
+            }
+            "commands" => {
+                let lists = |memcached| json!({ "commands": commands(memcached), "defaults": default_confirmations(memcached) });
+                Ok(json!({ "redis": lists(false), "memcached": lists(true) }))
             }
             "catalog" => connections.console_catalog(id).await.map(|catalog| json!(catalog)),
             _ => Err(AppError::validation("Unknown console operation.")),

@@ -108,7 +108,7 @@ test('read-only console refuses writes, and the summary reads on request', async
   await run('GET kept');
   await expect(last).toContainText('yes');
   await run('SET kept no');
-  await expect(last.getByRole('alert')).toContainText('It was not sent.');
+  await expect(last.getByRole('alert')).toContainText('disabled on a read-only connection');
   await run('FLUSHALL');
   await expect(last.getByRole('alert')).toContainText('read-only connection');
 
@@ -122,4 +122,52 @@ test('read-only console refuses writes, and the summary reads on request', async
   await seedRedis(port, [['SET', 'second', 'yes']]);
   await summary.getByRole('button', { name: 'Refresh' }).click();
   await expect(keys.getByRole('row', { name: /DB 0/ })).toContainText('2');
+});
+
+test('DEL asks by default, and the settings list decides what asks', async ({ cacheg }) => {
+  const { port, close } = await startRedis();
+  cacheg.onCleanup(close);
+  await seedRedis(port, [['SET', 'kept', 'yes']]);
+  let { page } = await cacheg.launch();
+  const { run, last } = await open(page, port);
+  await run('del kept');
+  const dialog = page.getByRole('dialog', { name: 'Run DEL?' });
+  await expect(dialog).toContainText('Console fixture, DB 0');
+  await dialog.getByRole('button', { name: 'Choose which commands ask first' }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const lists = () => page.getByRole('region', { name: 'Ask before running' });
+  const redis = () => lists().getByRole('group', { name: 'Redis and Valkey' });
+  const field = () => redis().getByRole('combobox');
+  await expect(lists()).toBeInViewport();
+  await expect(redis().getByRole('button', { name: 'Reset to defaults' })).toBeDisabled();
+  await field().fill('monitor');
+  await field().press('Enter');
+  await expect(redis().getByRole('status')).toHaveText('The console does not run monitor, so it cannot be added.');
+  await field().fill('exi');
+  await field().press('ArrowDown');
+  await field().press('Enter');
+  await expect(redis().getByRole('button', { name: 'Remove EXISTS' })).toBeVisible();
+  await redis().getByRole('button', { name: 'Remove DEL', exact: true }).click();
+  await redis().getByRole('button', { name: 'Remove FLUSHDB' }).click();
+  await expect(lists().getByRole('group', { name: 'Memcached' }).getByRole('button', { name: 'Remove delete' })).toBeVisible();
+  await expect(page.getByTestId('settings-view')).not.toContainText('Saving settings');
+
+  await page.getByRole('button', { name: 'Activate Console · DB 0 tab' }).click();
+  await expect(last).toContainText('Cancelled. Nothing was sent.');
+  await run('EXISTS kept');
+  await page.getByRole('dialog', { name: 'Run EXISTS?' }).getByRole('button', { name: 'Run EXISTS' }).click();
+  await expect(last).toContainText('1');
+  await run('DEL kept');
+  await expect(last).toContainText('1');
+  await run('FLUSHDB');
+  await expect(last).toContainText('OK');
+
+  page = (await cacheg.relaunch()).page;
+  await openView(page, 'Settings');
+  await expect(redis().getByRole('button', { name: 'Remove EXISTS' })).toBeVisible();
+  await expect(redis().getByRole('button', { name: 'Remove DEL', exact: true })).toHaveCount(0);
+  await redis().getByRole('button', { name: 'Reset to defaults' }).click();
+  await expect(redis().getByRole('button', { name: 'Remove DEL', exact: true })).toBeVisible();
+  await expect(redis().getByRole('button', { name: 'Remove EXISTS' })).toHaveCount(0);
 });

@@ -16,6 +16,7 @@ interface SettingsState {
   setEditor: (settings: Partial<ApplicationSettings['editor']>) => Promise<void>;
   setToolbarActionVisible: (action: keyof ApplicationSettings['toolbar'], visible: boolean) => Promise<void>;
   setIdleSeconds: (seconds: number) => Promise<void>;
+  setConfirmations: (change: Partial<ApplicationSettings['confirmations']>) => Promise<void>;
   setAuditSettings: (audit: ApplicationSettings['audit']) => Promise<void>;
 }
 
@@ -111,6 +112,11 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
       const current = get().settings;
       if (!Number.isInteger(idleSeconds) || idleSeconds < 0 || idleSeconds > 86_400 || idleSeconds === current.connections.idleSeconds) return;
       await persist({ ...current, connections: { idleSeconds } });
+    },
+
+    setConfirmations: async (change) => {
+      const previous = get().settings;
+      await persist({ ...previous, confirmations: { ...previous.confirmations, ...change } });
     },
 
     setAuditSettings: async (audit) => {

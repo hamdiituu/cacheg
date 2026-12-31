@@ -6,7 +6,6 @@ pub(crate) struct Request {
     pub(crate) bytes: Vec<u8>,
     pub(super) label: String,
     pub(super) read: bool,
-    pub(super) confirm: bool,
     response: Response,
 }
 
@@ -106,7 +105,6 @@ pub(crate) fn request(args: &[Vec<u8>]) -> Result<Request> {
     let params = &args[1..];
     let mut body = None;
     let mut read = rules::contains(MEMCACHED_READ, &command);
-    let mut confirm = command == "flush_all";
     let response = match command.as_str() {
         "get" | "gets" if !params.is_empty() && params.iter().all(|arg| key(arg)) => Response::Values,
         "version" if params.is_empty() => Response::One,
@@ -114,7 +112,6 @@ pub(crate) fn request(args: &[Vec<u8>]) -> Result<Request> {
             [] => Response::Stats,
             [option] if matches!(option.as_slice(), b"items" | b"slabs" | b"settings" | b"conns") => Response::Stats,
             [option] if option == b"reset" => {
-                confirm = true;
                 read = false;
                 Response::One
             }
@@ -209,8 +206,8 @@ pub(crate) fn request(args: &[Vec<u8>]) -> Result<Request> {
         bytes.extend_from_slice(value);
         bytes.extend_from_slice(b"\r\n");
     }
-    let label = if command == "stats" && confirm { "stats reset".to_owned() } else { command };
-    Ok(Request { bytes, label, read, confirm, response })
+    let label = if command == "stats" && !read { "stats reset".to_owned() } else { command };
+    Ok(Request { bytes, label, read, response })
 }
 
 fn key(bytes: &[u8]) -> bool {
@@ -259,6 +256,6 @@ mod tests {
         for flag in ["N0", "R1", "T2"] {
             assert!(!build(&format!("mg key {flag}")).unwrap().read);
         }
-        assert!(build("stats reset").is_ok_and(|line| line.confirm && !line.read));
+        assert!(build("stats reset").is_ok_and(|line| line.label == "stats reset" && !line.read));
     }
 }

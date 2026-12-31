@@ -144,8 +144,8 @@ export function ValueEditor({ id, tabId, scope, mode, kind: currentKind, cells, 
   </form>;
 }
 
-export function ConfirmKeyWrite({ title, message, confirm, onCancel, onConfirm }: {
-  title: string; message: string; confirm: string; onCancel(): void; onConfirm(): void;
+export function ConfirmKeyWrite({ title, message, confirm, children, onCancel, onConfirm }: {
+  title: string; message: string; confirm: string; children?: React.ReactNode; onCancel(): void; onConfirm(): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -160,5 +160,6 @@ export function ConfirmKeyWrite({ title, message, confirm, onCancel, onConfirm }
       <button className="btn" type="button" autoFocus onClick={onCancel}>Cancel</button>
       <button className="btn btn-danger" type="button" onClick={onConfirm}>{confirm}</button>
     </div>
+    {children}
   </dialog>;
 }

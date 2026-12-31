@@ -937,3 +937,20 @@ input[type='radio'] { accent-color: var(--color-accent); }
 .summary-table { border-collapse: collapse; min-width: 260px; }
 .summary-table :is(th, td) { padding: 4px 10px; border-bottom: 1px solid var(--color-border); text-align: left; font-weight: 400; overflow-wrap: anywhere; }
 .summary-table td { text-align: right; }
+.link-button { padding: 0; border: 0; background: none; color: var(--color-accent-text); font: inherit; text-decoration: underline; cursor: pointer; }
+#ask-before-running { overflow: visible; }
+#ask-before-running:focus { outline: none; }
+.confirm-list + .confirm-list { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--color-border); }
+.confirm-list-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.confirm-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; padding: 0; list-style: none; }
+.confirm-chips li { display: flex; align-items: center; border: 1px solid var(--color-border); border-radius: 5px; background: var(--color-app); font: 12px/1.4 var(--font-mono); }
+.confirm-chips span { padding: 3px 0 3px 8px; }
+.confirm-chips button { padding: 3px 8px; border: 0; background: none; color: var(--color-text-muted); font: inherit; cursor: pointer; }
+.confirm-chips button:hover { color: var(--color-danger); }
+.confirm-add { display: flex; gap: 8px; }
+.confirm-add > div { position: relative; flex: 1; max-width: 420px; }
+.confirm-add input { width: 100%; }
+.confirm-matches { position: absolute; z-index: 6; top: 100%; left: 0; right: 0; margin: 2px 0 0; padding: 4px; list-style: none; background: var(--color-panel); border: 1px solid var(--color-border); box-shadow: var(--shadow-overlay); font: 12px/1.5 var(--font-mono); }
+.confirm-matches li { padding: 3px 8px; cursor: pointer; }
+.confirm-matches li:is([aria-selected='true'], :hover) { background: var(--color-selected); }
+.settings-card .confirm-message { min-height: 17px; }

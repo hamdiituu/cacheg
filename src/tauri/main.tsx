@@ -49,6 +49,7 @@ const api: CacheGDesktopApi = {
     stop: (id, sessionId, sequence) => call('cacheg:console:stop', { id, sessionId, sequence }),
     close: (id, sessionId) => call('cacheg:console:close', { id, sessionId }),
     catalog: (id) => call('cacheg:console:catalog', { id }),
+    commands: () => call('cacheg:console:commands'),
   },
   keys: {
     start: (id, requestId, search) => call('cacheg:keys:start', { id, requestId, ...search }),

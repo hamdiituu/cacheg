@@ -376,26 +376,34 @@ connection.
 The rules run in Rust on the parsed command. Only listed commands are
 accepted.
 
-- **Read-only connections** ask the server with COMMAND INFO, subcommand
-  included, and send only what it marks `readonly`. If the answer is missing,
+- **Read-only connections** refuse every command outside the read lists. For a
+  listed read they also ask the server with COMMAND INFO, subcommand included,
+  and send it only if the server marks it `readonly`. If the answer is missing,
   unclear or comes from a module, the command is refused. PING, INFO and SELECT
   carry no such mark and are always allowed. Memcached uses a fixed list:
   get, gets, mg, me, stats and version. The mg flags N, R and T and
   `stats reset` count as writes.
-- **Confirmation.** FLUSHALL, FLUSHDB, SHUTDOWN, SWAPDB, REPLICAOF, FAILOVER,
-  saves, CONFIG SET, REWRITE and RESETSTAT, ACL changes, CLIENT KILL, UNBLOCK
-  and PAUSE, cluster changes, SCRIPT and FUNCTION FLUSH, KILL and DELETE,
-  SLOWLOG RESET, MEMORY PURGE, XGROUP DESTROY, DELCONSUMER and SETID, DEBUG,
-  flush_all and `stats reset`. A confirmation covers one exact command in one
-  console, once, for 60 seconds.
+- **Confirmation.** Settings holds one list for Redis and Valkey and one for
+  Memcached under **Ask before running**. Any command the console can run can be
+  added, with its subcommand where it has one, and any entry can be removed. The
+  defaults are DEL, UNLINK, FLUSHALL, FLUSHDB, SHUTDOWN, SWAPDB, REPLICAOF,
+  FAILOVER, saves, every CONFIG, ACL, CLIENT, CLUSTER, SCRIPT, FUNCTION, SLOWLOG,
+  MEMORY and DEBUG operation that is not a read, and XGROUP DESTROY, DELCONSUMER
+  and SETID. For Memcached they are delete, md, flush_all and `stats reset`.
+  Rust reads the saved list for each command, so a change applies to open
+  consoles. A list that is missing, unreadable or holds an unknown command counts
+  as the defaults. An empty list is a valid choice. The list only decides what
+  asks. It never makes a refused command run or lets a write through on a
+  read-only connection. A confirmation covers one exact command in one console,
+  once, for 60 seconds.
 - **Refused.** Commands that take over or change the connection, such as
   MONITOR, SUBSCRIBE, HELLO, RESET and CLIENT REPLY. AUTH, because the profile
   holds the login. MULTI and WATCH, because every command runs on its own.
   Scripts and functions, because they can hide other commands. CONFIG GET
   returns only five harmless settings.
 
-DEL, UNLINK, RENAME and expiry commands run without a confirmation. The rules
-cannot tell whether one of them removes something important.
+RENAME, expiry commands and commands that remove part of a key, such as HDEL, run
+without a confirmation unless the user adds them.
 
 ## Server summary
 

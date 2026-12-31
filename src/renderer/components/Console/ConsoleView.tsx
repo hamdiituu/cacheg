@@ -4,6 +4,7 @@ import { errorMessage } from '../../../shared/errors/index.js';
 import { formatNumber } from '../../format-number.js';
 import { useConnectionStore } from '../../stores/connections.js';
 import { consoleTitle, useWorkspaceStore, type LiveTab } from '../../stores/workspace.js';
+import { openConfirmationSettings } from '../Settings/ConfirmationSettings.js';
 import { ConfirmKeyWrite } from '../Keys/ValueEditor.js';
 import { addHistory, commandsAt, commandWord, linesText, replyLines, shownCommand } from './console-text.js';
 
@@ -287,7 +288,10 @@ function Console({ profile, tab }: { profile: ConnectionProfile; tab: LiveTab })
       </div>
     </form>
     {question && <ConfirmKeyWrite title={`Run ${question.command}?`} confirm={`Run ${question.command}`}
-      message={`${question.command} can remove a lot of data or change the server. It runs once on ${question.connection}.`}
-      onCancel={() => question.answer(false)} onConfirm={() => question.answer(true)} />}
+      message={`${question.command} is on your list of commands that ask first. It runs once on ${question.connection}${memcached ? '' : `, DB ${database}`}.`}
+      onCancel={() => question.answer(false)} onConfirm={() => question.answer(true)}>
+      <button className="link-button" type="button" onClick={() => { question.answer(false); openConfirmationSettings(); }}>
+        Choose which commands ask first</button>
+    </ConfirmKeyWrite>}
   </div>;
 }

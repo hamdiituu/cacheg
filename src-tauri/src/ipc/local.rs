@@ -4,7 +4,7 @@ use super::{Ipc, Payload};
 use crate::audit::AuditContext;
 use crate::error::{AppError, Result};
 use crate::redaction::value_contains_known_secret_material;
-use crate::settings::{as_integer, normalize_settings};
+use crate::settings::{as_integer, check_confirmations, normalize_settings};
 
 impl Ipc {
     pub(super) async fn local_request(&self, name: &str, payload: &Payload) -> Result<Value> {
@@ -33,6 +33,7 @@ impl Ipc {
             "workspace:load" => Ok(db.workspace()?.unwrap_or(Value::Null)),
             "settings:save" => {
                 let result = save("settings", "settings.save", "Save application settings", &|| {
+                    check_confirmations(&input["settings"])?;
                     let settings = normalize_settings(&input["settings"]);
                     db.set_setting("app", &settings.to_string())?;
                     self.connections

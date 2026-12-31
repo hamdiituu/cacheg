@@ -1,5 +1,5 @@
 import type {
-  ConsoleOutput, ConsoleSuggestion, ServerSummary,
+  ConsoleCommands, ConsoleOutput, ConsoleSuggestion, ServerSummary,
   ApplicationSettings, AuditBucket, AuditChangedEvent, AuditFilter, AuditListPage, AuditSummary,
   ConnectionEvent, ConnectionGroup, ServerDetails, ConnectionProfile, CreateSavedFolderInput, CreateSavedItemInput, DeleteSavedFolderResult,
   KeyDatabase, KeyMetadata, KeyPreview, KeyWrite, KeyPage, KeyScope, KeySearch, ValuePage, ValueRequest, PersistedWorkspace, ProfileInput, SavedFolder, SavedItem, SavedLibrarySnapshot, UpdateSavedFolderInput, UpdateSavedItemInput,
@@ -37,6 +37,7 @@ export interface CacheGDesktopApi {
     stop(id: string, sessionId: string, sequence: number): Promise<void>;
     close(id: string, sessionId: string): Promise<void>;
     catalog(id: string): Promise<ConsoleSuggestion[]>;
+    commands(): Promise<ConsoleCommands>;
   };
   keys: {
     start(id: string, requestId: string, search: KeySearch): Promise<void>;

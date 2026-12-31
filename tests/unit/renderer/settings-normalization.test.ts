@@ -20,6 +20,7 @@ it('repairs invalid nested settings and preserves valid audit retention', () => 
     audit: { retentionDays: 31, maxEntries: DEFAULT_SETTINGS.audit.maxEntries },
     toolbar: { note: true, search: false },
   });
+  expect(normalizeApplicationSettings({ confirmations: { redis: ['DEL', 1], memcached: [] } }).confirmations).toEqual({ redis: null, memcached: [] });
   expect(ipcSchemas['cacheg:settings:save'].safeParse({ settings }).success).toBe(true);
   expect(ipcSchemas['cacheg:settings:save'].safeParse({ settings: { ...settings, audit: { retentionDays: 1, maxEntries: 99 } } }).success).toBe(false);
 });

@@ -1874,6 +1874,12 @@
     ],
     "additionalProperties": false
   },
+  "cacheg:console:commands": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
   "cacheg:keys:start": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
@@ -2812,6 +2818,46 @@
       "settings": {
         "type": "object",
         "properties": {
+          "confirmations": {
+            "type": "object",
+            "properties": {
+              "redis": {
+                "anyOf": [
+                  {
+                    "maxItems": 512,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "memcached": {
+                "anyOf": [
+                  {
+                    "maxItems": 512,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "redis",
+              "memcached"
+            ],
+            "additionalProperties": false
+          },
           "theme": {
             "type": "string",
             "enum": [
@@ -2904,6 +2950,7 @@
           }
         },
         "required": [
+          "confirmations",
           "theme",
           "editor",
           "toolbar",

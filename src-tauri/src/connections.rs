@@ -6,6 +6,7 @@ use crate::error::{AppError, Category, Result};
 use crate::keys::{self, KeyMetadata, Scope, Search};
 use crate::redaction::contains_known_secret_material;
 use crate::servers::ServerDetails;
+use crate::settings::confirmations;
 use crate::storage::{ConnectionFields, ConnectionGroup, ConnectionProfile, Database, SecretBlobChange, ServerType};
 use crate::supervisor::{self, Supervisor};
 use crate::util::{new_id, now_ms};
@@ -119,7 +120,8 @@ impl Connections {
             let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
             let profile = self.key_profile(id)?;
             let key = profile.has_secret.then(|| format!("profile:{id}"));
-            match self.supervisor.prepare_console(id, session_id, input, profile.fields)? {
+            let asks = confirmations(&self.db.app_settings(), profile.fields.server_type == ServerType::Memcached);
+            match self.supervisor.prepare_console(id, session_id, input, profile.fields, &asks)? {
                 console::Prepared::Output(output) => return Ok(output),
                 console::Prepared::Job(job) => (job, key),
             }
