@@ -17,6 +17,7 @@ type Sample = {
   state: 'complete' | 'prefix' | 'collection';
   value: Cell;
   fields?: Map<string, Cell>;
+  fieldsUnknown?: boolean;
 };
 export type PreviewRecord = Sample | { state: 'gone' | 'large' | 'unavailable' | 'budget' };
 
@@ -91,7 +92,7 @@ export class KeyPreviewCache {
       }
       record = { state: value.truncated ? 'prefix' : 'complete',
         value: { text, numeric: json?.kind === 'scalar' && /^\s*[-0-9]/.test(text) },
-        fields: fields.size ? fields : undefined };
+        fields: fields.size ? fields : undefined, fieldsUnknown: json?.kind === 'unformatted' };
     } else if (reply.status === 'collection') {
       const text = reply.rows.map((row) => row.map(itemText).join(' · ')).join(' | ').slice(0, 1024);
       record = { state: 'collection', value: { text } };
@@ -124,15 +125,15 @@ export function previewLabel(record: PreviewRecord | undefined, column: string) 
   const cell = previewCell(record, column);
   if (cell) {
     const text = cell.text === '' ? 'Empty' : cell.text;
-    return column === previewColumn && record?.state === 'prefix' ? `${text}… (prefix)`
-      : column === previewColumn && record?.state === 'collection' ? `${text} (sample)` : text;
+    return column === previewColumn && record?.state === 'prefix' ? `Prefix · ${text}…`
+      : column === previewColumn && record?.state === 'collection' ? `Sample · ${text}` : text;
   }
   if (!record) return 'Pending';
   if (record.state === 'gone') return 'Gone';
   if (record.state === 'large') return 'Skipped: size limit';
   if (record.state === 'budget') return 'Skipped: memory limit';
   if (record.state === 'unavailable') return 'Unavailable';
-  if (record.state !== 'complete') return 'Unknown';
+  if (record.state !== 'complete' || record.fieldsUnknown) return 'Unknown';
   return 'Missing';
 }
 

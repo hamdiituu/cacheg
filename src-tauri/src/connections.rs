@@ -149,6 +149,19 @@ impl Connections {
         access.run(async |cached| keys::maps(cached, &address, &fields.cluster_name).await).await
     }
 
+    pub(crate) async fn key_databases(&self, id: &str) -> Result<Option<Vec<keys::DatabaseInfo>>> {
+        let (profile, access) = {
+            let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+            (self.key_profile(id)?, self.supervisor.key_access(id, false)?)
+        };
+        let key = profile.has_secret.then(|| format!("profile:{id}"));
+        access
+            .run(async move |cached| {
+                keys::databases(cached, profile.fields, read_password(self.vault.clone(), key)).await
+            })
+            .await
+    }
+
     pub(crate) async fn preview_keys(
         &self,
         id: &str,

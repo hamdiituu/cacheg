@@ -2261,6 +2261,21 @@
     ],
     "additionalProperties": false
   },
+  "cacheg:keys:databases": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "additionalProperties": false
+  },
   "cacheg:keys:maps": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",

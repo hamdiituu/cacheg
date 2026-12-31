@@ -125,6 +125,7 @@ export const ipcSchemas = {
   'cacheg:keys:preview': z.strictObject({
     id, scope: keyScope, names: z.array(z.string().max(22_369_624)).min(1).max(32),
   }),
+  'cacheg:keys:databases': byId,
   'cacheg:keys:maps': byId,
   'cacheg:keys:inspect': z.strictObject({
     id, scope: keyScope, names: z.array(z.string().max(22_369_624)).min(1).max(64), includeSize: z.boolean(),

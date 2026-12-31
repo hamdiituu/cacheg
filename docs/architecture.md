@@ -14,6 +14,10 @@ tags and optional profile assignment.
 The supervisor owns one client task for each saved profile, with a shared
 five-second attempt deadline and a ten-connection limit. A disconnect, deletion
 or endpoint or password edit cancels the task. Health probes detect drops.
+After saving a profile, Connect appears above the profile fields. Pending
+profile edits disable Connect and the form explains how to continue.
+Connection errors appear beside the action that failed and offer Retry.
+Cancelling an attempt returns to the disconnected state.
 Connections close after 300 seconds of inactivity by default. Setting the
 timeout to zero disables idle closing. Tests use temporary clients with the same capacity limit and protocol
 handshakes. The current Memcached driver requires an IPv4 endpoint. Redis and Valkey identify themselves through HELLO
@@ -42,7 +46,17 @@ before issuing metadata commands. Disconnect closes both transports.
   The table requests TYPE, PTTL and sampled MEMORY USAGE for visible keys.
   Selection also requests a memory estimate where available.
   SCAN covers the connected Redis or Valkey endpoint. In cluster mode this is
-  the connected node.
+  the connected node. The database picker uses the read-only `INFO keyspace`
+  snapshot to list databases with keys and their counts. Choosing a listed
+  database starts an unfiltered search there. The number input works with or
+  without INFO access. An exhausted, unfiltered listing with zero keys reports
+  that the selected database is empty. An exhausted filtered listing with zero
+  matches offers to clear the filters. Stopped, failed and incomplete listings
+  retain their own status.
+- Plain Redis and Valkey search text matches a name substring. A backslash
+  in plain text is literal. Input containing `*`, `?`, `[` or `]` is sent
+  as a Redis glob. For example, `*\**` finds a literal asterisk anywhere
+  in a name. Glob matching is case-sensitive and uses exact key bytes.
 - Memcached reads `lru_crawler metadump all` line by line and applies a
   case-sensitive name substring filter locally. The dump is a snapshot that can
   miss keys during activity. Rows append in arrival order during the first load.

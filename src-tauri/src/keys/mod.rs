@@ -23,6 +23,14 @@ pub(crate) const MAX_ENCODED_NAMES: usize = MAX_KEY_BYTES.div_ceil(3) * 4 + 64 *
 const PAGE_SIZE: usize = 256;
 const DUMP_LINES_PER_PAGE: usize = 4096;
 
+fn redis_pattern(input: &str) -> String {
+    if input.is_empty() || input.contains(['*', '?', '[', ']']) {
+        input.to_owned()
+    } else {
+        format!("*{}*", input.replace('\\', "\\\\"))
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum Scope {
@@ -192,11 +200,12 @@ impl Listing {
     pub(crate) async fn open(
         mut fields: ConnectionFields,
         address: String,
-        search: Search,
+        mut search: Search,
         password: impl Future<Output = Result<Option<String>>>,
     ) -> Result<Self> {
         let source = match &search.scope {
             Scope::Redis { database } => {
+                search.pattern = redis_pattern(&search.pattern);
                 fields.database = *database;
                 let password = password.await?;
                 Source::Redis(servers::redis_connection(&fields, password.as_deref()).await?, 0)
@@ -296,6 +305,24 @@ pub(crate) enum ReadClient {
 }
 
 impl ReadClient {
+    async fn redis(
+        cached: &mut Option<Self>,
+        fields: ConnectionFields,
+        password: impl Future<Output = Result<Option<String>>>,
+    ) -> Result<&mut redis::aio::MultiplexedConnection> {
+        if cached.is_none() {
+            let secret = password.await?;
+            let client = servers::redis_connection(&fields, secret.as_deref()).await?;
+            *cached = Some(Self::Redis(client, fields.database));
+        }
+        let Some(Self::Redis(client, selected)) = cached else { return Err(invalid_reply()) };
+        if *selected != fields.database {
+            servers::select_database(client, fields.database).await?;
+            *selected = fields.database;
+        }
+        Ok(client)
+    }
+
     pub(crate) async fn hazelcast<'a>(
         cached: &'a mut Option<Self>,
         address: &str,
@@ -315,6 +342,47 @@ impl ReadClient {
 
 pub(crate) async fn maps(cached: &mut Option<ReadClient>, address: &str, cluster: &str) -> Result<Vec<String>> {
     ReadClient::hazelcast(cached, address, cluster).await?.list_maps().await.map_err(hazelcast_error)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DatabaseInfo {
+    database: i32,
+    keys: u64,
+}
+
+pub(crate) async fn databases(
+    cached: &mut Option<ReadClient>,
+    fields: ConnectionFields,
+    password: impl Future<Output = Result<Option<String>>>,
+) -> Result<Option<Vec<DatabaseInfo>>> {
+    if !matches!(fields.server_type, ServerType::Redis | ServerType::Valkey) {
+        return Ok(None);
+    }
+    let client = ReadClient::redis(cached, fields, password).await?;
+    match redis::cmd("INFO").arg("keyspace").query_async::<String>(client).await {
+        Ok(info) => Ok(parse_keyspace(&info)),
+        Err(error) if matches!(error.code(), Some("NOPERM" | "ERR")) => Ok(None),
+        Err(error) => Err(redis_error(error)),
+    }
+}
+
+fn parse_keyspace(info: &str) -> Option<Vec<DatabaseInfo>> {
+    if !info.lines().any(|line| line == "# Keyspace") {
+        return None;
+    }
+    let mut databases: Vec<_> = info
+        .lines()
+        .filter_map(|line| {
+            let (name, stats) = line.strip_prefix("db")?.split_once(':')?;
+            let database = name.parse::<i32>().ok().filter(|number| *number >= 0)?;
+            let keys = stats.split(',').find_map(|stat| stat.strip_prefix("keys="))?.parse().ok()?;
+            (keys > 0).then_some(DatabaseInfo { database, keys })
+        })
+        .collect();
+    databases.sort_unstable_by_key(|entry| entry.database);
+    databases.dedup_by_key(|entry| entry.database);
+    Some(databases)
 }
 
 pub(crate) async fn inspect(
@@ -339,17 +407,8 @@ pub(crate) async fn inspect(
     }
     match scope {
         Scope::Redis { database } => {
-            if cached.is_none() {
-                fields.database = database;
-                let password = password.await?;
-                let client = servers::redis_connection(&fields, password.as_deref()).await?;
-                *cached = Some(ReadClient::Redis(client, database));
-            }
-            let Some(ReadClient::Redis(client, selected)) = cached else { return Err(invalid_reply()) };
-            if *selected != database {
-                servers::select_database(client, database).await?;
-                *selected = database;
-            }
+            fields.database = database;
+            let client = ReadClient::redis(cached, fields, password).await?;
             redis_metadata(client, &keys, include_size).await
         }
         Scope::Memcached if keys.len() == 1 && include_size => {

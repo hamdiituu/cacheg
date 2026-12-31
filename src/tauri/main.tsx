@@ -51,6 +51,7 @@ const api: CacheGDesktopApi = {
     nextValue: (id, requestId) => call('cacheg:keys:value-next', { id, requestId }),
     stopValue: (id, requestId) => call('cacheg:keys:value-stop', { id, requestId }),
     preview: (id, scope, names) => call('cacheg:keys:preview', { id, scope, names }),
+    databases: (id) => call('cacheg:keys:databases', { id }),
     maps: (id) => call('cacheg:keys:maps', { id }),
     inspect: (id, scope, names, includeSize) => call('cacheg:keys:inspect', { id, scope, names, includeSize }),
   },

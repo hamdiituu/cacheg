@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { ConnectionProfile, KeyMetadata, KeyPage, KeyScope, KeySearch, KeyWrite, KeyView, ValueView, WorkspaceTab } from '../../../shared/domain/index.js';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { ConnectionProfile, KeyDatabase, KeyMetadata, KeyPage, KeyScope, KeySearch, KeyWrite, KeyView, ValueView, WorkspaceTab } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
 import { useWorkspaceStore } from '../../stores/workspace.js';
 import { useConnectionStore } from '../../stores/connections.js';
@@ -25,6 +25,7 @@ export function KeysView({ tab, visible }: { tab: WorkspaceTab; visible: boolean
   const live = useConnectionStore((state) => connectionId ? state.states[connectionId] : undefined);
   const [error, setError] = useState('');
   const [columns, setColumns] = useState<FieldColumn[]>([]);
+  const failure = live?.status === 'error' && live.error.category !== 'Cancelled' ? live.error.message : error;
   const connectedAt = live?.status === 'connected' ? live.connectedAt : undefined;
 
   if (!profile) return <p className="keys-message">Connection profile unavailable.</p>;
@@ -33,9 +34,10 @@ export function KeysView({ tab, visible }: { tab: WorkspaceTab; visible: boolean
     setError('');
     try {
       const store = useConnectionStore.getState();
-      if (live?.status === 'connected') await store.disconnect(profile.id);
+      if (live?.status === 'connected' || live?.status === 'connecting') await store.disconnect(profile.id);
       else await store.connect(profile.id);
     } catch (error) {
+      if (error && typeof error === 'object' && 'category' in error && error.category === 'Cancelled') return;
       setError(errorMessage(error));
     }
   };
@@ -52,12 +54,13 @@ export function KeysView({ tab, visible }: { tab: WorkspaceTab; visible: boolean
             {option === 'list' ? 'List' : 'Table'}
           </button>)}
         </div>
-        <button className="btn" type="button" disabled={live?.status === 'connecting'}
-          onClick={() => void changeConnection()}>{live?.status === 'connected' ? 'Disconnect' : 'Connect'}</button>
+        <button className="btn" type="button" onClick={() => void changeConnection()}>
+          {live?.status === 'connected' ? 'Disconnect' : live?.status === 'connecting' ? 'Cancel Connection' : failure ? 'Retry' : 'Connect'}
+        </button>
       </div>
     </header>
-    {live?.status !== 'connected' && (live?.status === 'error' || error
-      ? <p className="error-banner" role="alert">{live?.status === 'error' ? live.error.message : error}</p>
+    {live?.status !== 'connected' && (failure
+      ? <p className="error-banner" role="alert">{failure}</p>
       : <p className="keys-message" role="status">{live?.status === 'connecting' ? 'Connecting…' : 'Connect to browse keys.'}</p>)}
     <KeyBrowser key={JSON.stringify([profile.serverType, profile.host, profile.port, profile.database, profile.clusterName])}
       profile={profile} visible={visible} view={view} tab={tab} connectedAt={connectedAt} columns={columns} onColumns={setColumns} />
@@ -74,7 +77,10 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
   const memcached = profile.serverType === 'memcached';
   const [pattern, setPattern] = useState('');
   const [type, setType] = useState('');
+  const redis = !hazelcast && !memcached;
   const [database, setDatabase] = useState(String(profile.database));
+  const [keyspace, setKeyspace] = useState<{ connectedAt: number; databases: KeyDatabase[] | null }>();
+  const patternHelp = useId();
   const [maps, setMaps] = useState<{ names: string[]; loading: boolean; error: string }>({ names: [], loading: hazelcast, error: '' });
   const [map, setMap] = useState('');
   const [mapRevision, refreshMaps] = useState(0);
@@ -112,10 +118,36 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
     return () => { current = false; };
   }, [hazelcast, mapRevision, profile.id, connectedAt]);
 
-  const search = (scope: KeyScope) => setQuery((previous) => ({
-    revision: (previous?.revision ?? 0) + 1,
-    search: { scope, pattern: hazelcast ? '' : pattern, keyType: scope.kind === 'redis' ? type || null : null },
-  }));
+  const revision = query?.revision;
+  useEffect(() => {
+    if (!redis || connectedAt === undefined) return;
+    let current = true;
+    void window.cacheg.keys.databases(profile.id).then(
+      (databases) => { if (current) setKeyspace({ connectedAt, databases }); },
+      () => { if (current) setKeyspace({ connectedAt, databases: null }); },
+    );
+    return () => { current = false; };
+  }, [redis, profile.id, connectedAt, revision]);
+
+  const search = (scope: KeyScope, clear = false) => {
+    if (clear) {
+      setPattern('');
+      setType('');
+    }
+    setQuery((previous) => ({
+      revision: (previous?.revision ?? 0) + 1,
+      search: { scope, pattern: clear || hazelcast ? '' : pattern, keyType: scope.kind === 'redis' && !clear ? type || null : null },
+    }));
+  };
+
+  const databases = keyspace && keyspace.connectedAt === connectedAt ? keyspace.databases : null;
+  const chooseDatabase = (next: number) => {
+    void canLeaveValues([profile.id]).then((allowed) => {
+      if (!allowed) return;
+      setDatabase(String(next));
+      search({ kind: 'redis', database: next }, true);
+    });
+  };
 
   const controls = <form className="keys-controls" onSubmit={(event) => {
       event.preventDefault();
@@ -148,7 +180,8 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
             value={database} onChange={(event) => setDatabase(event.target.value)} />
         </label>}
         <label className="form-field">{memcached ? 'Name contains' : 'Pattern'}
-          <input className="form-input" value={pattern} maxLength={1024} placeholder={memcached ? 'Any name' : '*'}
+          <input className="form-input" value={pattern} maxLength={1024} placeholder={memcached ? 'Any name' : 'Name or pattern'}
+            aria-describedby={redis ? patternHelp : undefined}
             onChange={(event) => setPattern(event.target.value)} />
         </label>
         {!memcached && <label className="form-field">Type
@@ -162,16 +195,33 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
     </form>;
   return <div className="keys-browser" hidden={connectedAt === undefined && !query}>
     {!memcached && controls}
+    {redis && connectedAt !== undefined && <div className="keys-search-guide">
+      <p id={patternHelp}>Plain text finds names containing it, including backslashes. <code>* ? [ ]</code> use Redis patterns.
+        Use <code>{'*\\**'}</code> to find a literal <code>*</code>.</p>
+      {!!databases?.length && <div className="keys-value-actions" role="group" aria-label="Databases with keys">
+        <span>Databases with keys</span>
+        {databases.map(({ database, keys }) => <button className="btn" type="button" key={database}
+          aria-pressed={query?.search.scope.kind === 'redis' && query.search.scope.database === database}
+          onClick={() => chooseDatabase(database)}>DB {database} · {formatNumber(keys)} {keys === 1 ? 'key' : 'keys'}</button>)}
+      </div>}
+    </div>}
     {maps.error && <p className="error-banner" role="alert">{maps.error}</p>}
     {query && <KeyListing key={query.revision} profile={profile} connectedAt={connectedAt} search={query.search} visible={visible} view={view}
       columns={columns} onColumns={onColumns} detailView={tab.valueView ?? 'plain'}
       onDetailView={(valueView) => useWorkspaceStore.getState().updateTab(tab.id, { valueView })}
-      searchControls={memcached ? controls : undefined} />}
+      searchControls={memcached ? controls : undefined} emptyKeyspace={databases?.length === 0}
+      onClearSearch={() => void canLeaveValues([profile.id]).then((allowed) => {
+        if (allowed) {
+          if (query.search.scope.kind === 'redis') setDatabase(String(query.search.scope.database));
+          search(query.search.scope, true);
+        }
+      })} />}
   </div>;
 }
 
-function KeyListing({ profile, connectedAt, search, visible, view, detailView, onDetailView, searchControls, columns, onColumns }: {
+function KeyListing({ profile, connectedAt, search, visible, view, detailView, onDetailView, searchControls, columns, onColumns, emptyKeyspace, onClearSearch }: {
   profile: ConnectionProfile; connectedAt?: number; search: KeySearch; visible: boolean; view: KeyView; searchControls?: ReactNode;
+  emptyKeyspace: boolean; onClearSearch(): void;
   detailView: ValueView; onDetailView(view: ValueView): void;
 } & PreviewColumns) {
   const { id } = profile;
@@ -180,7 +230,7 @@ function KeyListing({ profile, connectedAt, search, visible, view, detailView, o
   const groupOnArrival = search.scope.kind === 'redis';
   const groupOnPause = search.scope.kind === 'memcached';
   const [result, setResult] = useState<{
-    entries: KeyEntry[]; prefixOrder: KeyEntry[] | null; page?: Omit<KeyPage, 'keys'>;
+    entries: KeyEntry[]; prefixOrder: KeyEntry[] | null; page?: Omit<KeyPage, 'keys'>; connectedAt?: number;
   }>(() => ({ entries: [], prefixOrder: groupOnArrival ? [] : null }));
   const [loading, setLoading] = useState(true);
   const [stopped, setStopped] = useState(false);
@@ -230,7 +280,7 @@ function KeyListing({ profile, connectedAt, search, visible, view, detailView, o
         let prefixOrder = previous.prefixOrder;
         if (prefixOrder && added.length) prefixOrder = mergeEntries(prefixOrder, added, true);
         else if (prefixOrder === null && groupOnPause && settled) prefixOrder = all.slice().sort(compareEntries);
-        return { entries: all, prefixOrder, page: currentPage ?? previous.page };
+        return { entries: all, prefixOrder, page: currentPage ?? previous.page, connectedAt };
       });
     };
     const listing = startListing(id, search, ({ keys, ...info }) => {
@@ -258,12 +308,18 @@ function KeyListing({ profile, connectedAt, search, visible, view, detailView, o
   const page = result.page;
   const canStop = loading || (search.scope.kind === 'memcached' && page?.hasMore && !stopped && !error);
   const count = `${formatNumber(result.entries.length)} loaded`;
+  const emptyRedis = search.scope.kind === 'redis' && connectedAt !== undefined && result.connectedAt === connectedAt
+    && !!page && !page.hasMore && !page.capped && !loading && !error && !stopped && result.entries.length === 0;
+  const noFilterMatches = emptyRedis && ((search.pattern !== '' && search.pattern !== '*') || !!search.keyType);
   const status = page?.capped ? `${count} · List limit reached (${formatNumber(page.keyLimit)} keys or ${formatByteSize(page.byteLimit)} of key names).`
     : stopped ? `${count} · Listing stopped.`
       : loading ? `${count} · Searching for keys…`
         : error ? count
           : page?.hasMore ? `${count}, more available`
-            : result.entries.length ? `${count} · All keys loaded.` : 'No keys found · All keys loaded.';
+            : emptyRedis && search.scope.kind === 'redis'
+              ? noFilterMatches ? 'No keys match the pattern or type filter.'
+                : `Database ${search.scope.database} is empty.${emptyKeyspace ? ' No databases reported keys.' : ''}`
+              : result.entries.length ? `${count} · All keys loaded.` : 'No keys found · All keys loaded.';
   function open(entry: KeyEntry) {
     if (entry.binary === selected?.binary && !creating) return;
     void canLeaveValues([id]).then((allowed) => {
@@ -345,6 +401,7 @@ function KeyListing({ profile, connectedAt, search, visible, view, detailView, o
     <div className="keys-controls keys-list-actions">
       <div>
         <span role="status">{status}</span>
+        {noFilterMatches && <button className="btn" type="button" onClick={onClearSearch}>Clear search filters</button>}
         {searchControls && <p className="keys-snapshot">Memcached lists a snapshot that may be incomplete on a busy server.</p>}
       </div>
       <button className="btn" type="button"

@@ -24,6 +24,12 @@ for names sent as Base64. Redis and Valkey requests carry the selected database.
 Hazelcast requests carry the complete map name and serialized key. Results
 preserve the byte sequence and contain metadata without key values.
 
+`cacheg:keys:databases` accepts a connected profile ID and returns the
+Redis or Valkey database numbers and key counts reported by `INFO keyspace`.
+An empty array means the snapshot reports zero populated databases. Null
+means database discovery is unavailable, for example under a restricted ACL.
+The result contains no raw server reply or key names.
+
 Redis and Valkey metadata inspection accepts a batch of visible key names with
 `includeSize` enabled. This returns sampled memory estimates where available.
 The Keys tab's `keyView` and `valueView` preferences are optional fields in workspace state.

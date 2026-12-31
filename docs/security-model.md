@@ -31,7 +31,9 @@ Values are excluded from persistence, activity records, application logs and
 error messages. Preview field labels and the per-tab column choices derived
 from them stay in renderer memory for the tab's lifetime. They never enter
 saved workspace state. Preview requests carry only scope and key names.
-Server errors are mapped to fixed messages.
+Database discovery exposes only counts and database numbers from Redis or
+Valkey's read-only INFO keyspace response. Server errors are mapped to fixed
+messages.
 
 Redis-family value connections request `CLIENT NO-TOUCH ON`. When the server
 version or ACL refuses it, reads can update LRU or LFU access metadata. They can

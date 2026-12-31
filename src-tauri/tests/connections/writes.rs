@@ -511,7 +511,7 @@ async fn ascii_only_memcached_checks_cas_and_preserves_the_item_on_refusal() {
     assert_eq!(replaced["single"]["flags"], original["single"]["flags"]);
     assert_eq!(from_base64(&replaced["single"]["bytes"]), [0, 255]);
     expect_error(
-        &write(&fixture, &session, json!({"kind":"item","action":"save","value":text(&"x".repeat(1_100_000))})).await,
+        &write(&fixture, &session, json!({"kind":"item","action":"save","value":hex(&"78".repeat(1_100_000))})).await,
         "ValueTooLarge",
     );
     let (session, after) = read(&fixture, &id, &scope, key).await;

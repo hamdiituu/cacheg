@@ -19,18 +19,23 @@ function confirmDiscard(): Promise<boolean> {
     message.textContent = 'Your changes to the key will be lost.';
     const actions = document.createElement('div');
     actions.className = 'keys-value-actions';
+    const finish = (discard: boolean) => {
+      dialog.close();
+      dialog.remove();
+      resolve(discard);
+    };
     for (const [label, discard] of [['Keep editing', false], ['Discard changes', true]] as const) {
       const button = document.createElement('button');
       button.className = discard ? 'btn btn-danger' : 'btn';
       button.textContent = label;
       button.autofocus = !discard;
-      button.onclick = () => dialog.close(discard ? 'discard' : '');
+      button.onclick = () => finish(discard);
       actions.append(button);
     }
     dialog.append(title, message, actions);
-    dialog.addEventListener('close', () => {
-      dialog.remove();
-      resolve(dialog.returnValue === 'discard');
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      finish(false);
     }, { once: true });
     document.body.append(dialog);
     dialog.showModal();

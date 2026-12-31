@@ -149,3 +149,16 @@ production script while running against the installed Redis. It checks
 successful writes and command refusal before mutation. A separate Memcached
 fixture starts with `-B ascii` and exercises guarded create, replace, expiry,
 delete, and preservation of the previous item after an oversized CAS.
+
+
+Connection discovery tests use empty Redis and Valkey fixtures, populate only
+database 3, and verify the INFO-denied ACL fallback. The fixtures cover plain
+name matching, escaped glob characters and literal backslashes. Browser
+coverage checks the post-save Connect action, the dirty form's disabled
+Connect message, one-click database selection, clearing an empty search,
+and Retry after a failure with quiet cancellation.
+
+A separate Chromium benchmark pages through 100,000 real Redis keys, then
+filters their JSON field using the table. It samples JavaScript heap and
+backing storage before, during and after the sweep. The real-server runner
+measures IPC and server RSS and the wait observed by another Redis client.

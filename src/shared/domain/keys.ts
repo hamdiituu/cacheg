@@ -6,6 +6,11 @@ export type KeyScope =
   | { kind: 'memcached' }
   | { kind: 'hazelcast'; map: string };
 
+export interface KeyDatabase {
+  database: number;
+  keys: number;
+}
+
 export interface KeySearch {
   scope: KeyScope;
   pattern: string;

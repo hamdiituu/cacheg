@@ -149,7 +149,7 @@ test('tests a draft and browses the Keys tab on a read-only Redis connection', a
   await page.evaluate(() => document.dispatchEvent(new Event('cacheg-release-test-page')));
   await expect(keys.getByText(/loaded · Listing stopped/)).toHaveText(stopped!);
 
-  await keys.getByLabel('Database').fill('1');
+  await keys.getByRole('spinbutton', { name: 'Database', exact: true }).fill('1');
   await keys.getByLabel('Pattern').fill('root:*');
   await keys.getByLabel('Type', { exact: true }).selectOption('string');
   await keys.getByRole('button', { name: 'Search', exact: true }).click();

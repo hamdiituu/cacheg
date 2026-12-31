@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '../fixtures/cacheg-test.js';
 import { startRedis, seedRedis } from '../helpers/redis.js';
-import { openView } from '../helpers/ui.js';
+import { loadKeysToCap, openView } from '../helpers/ui.js';
 
 test.describe.configure({ timeout: 35_000 });
 
@@ -60,17 +60,21 @@ test('asks before leaving an edit and defaults deletion confirmation to Cancel',
   await details.getByRole('button', { name: 'Edit value', exact: true }).click();
   await details.getByRole('textbox', { name: 'Value', exact: true }).fill('unsaved');
   const discard = page.getByRole('dialog', { name: 'Discard unsaved key changes?' });
-  for (const attempt of [
-    () => keys.getByRole('treeitem', { name: /^items/ }).click(),
-    () => details.getByRole('button', { name: 'Reload value' }).click(),
-    () => page.getByRole('button', { name: 'Close Keys', exact: true }).click(),
-    () => keys.getByRole('button', { name: 'Disconnect' }).click(),
-    () => page.evaluate(() => (window as unknown as { deliverEvent(event: string, payload: unknown): void })
-      .deliverEvent('cacheg:event:window-closing', null)),
-  ]) {
-    await attempt();
-    await expect(discard.getByRole('button', { name: 'Keep editing' })).toBeFocused();
-    await discard.getByRole('button', { name: 'Keep editing' }).click();
+  for (const [exit, attempt] of [
+    ['select another key', () => keys.getByRole('treeitem', { name: /^items/ }).click()],
+    ['reload the value', () => details.getByRole('button', { name: 'Reload value' }).click()],
+    ['close the Keys tab', () => page.getByRole('button', { name: 'Close Keys', exact: true }).click()],
+    ['disconnect', () => keys.getByRole('button', { name: 'Disconnect' }).click()],
+    ['close the window', () => page.evaluate(() => (window as unknown as { deliverEvent(event: string, payload: unknown): void })
+      .deliverEvent('cacheg:event:window-closing', null))],
+    ['close details', () => details.getByRole('button', { name: 'Close details' }).click()],
+    ['cancel editing', () => details.getByRole('button', { name: 'Cancel', exact: true }).click()],
+  ] as const) {
+    await test.step(exit, async () => {
+      await attempt();
+      await expect(discard.getByRole('button', { name: 'Keep editing' })).toBeFocused();
+      await discard.getByRole('button', { name: 'Keep editing' }).click();
+    });
   }
   await expect(details.getByRole('textbox', { name: 'Value', exact: true })).toHaveValue('unsaved');
   await keys.getByRole('treeitem', { name: /^items/ }).click();
@@ -236,11 +240,80 @@ test('adds and filters preview columns, stops pending reads, and updates an edit
   await keys.getByRole('button', { name: 'Clear all filters' }).click();
   await details.getByRole('button', { name: 'Close details', exact: true }).click();
   await keys.getByRole('button', { name: 'Name', exact: true }).click();
-  await expect(table.getByRole('row').filter({ has: table.getByRole('button', { name: 'alpha', exact: true }) })
+  await expect(table.getByRole('row', { name: /^alpha / })
     .getByRole('cell', { name: 'updated', exact: true })).toBeVisible();
 
   await keys.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(table.getByRole('columnheader', { name: /fixture-column-private/ })).toBeVisible();
+  await table.getByRole('button', { name: 'rank', exact: true }).click();
+  await expect(keys.getByRole('status').filter({ hasText: /122 of 122 loaded keys checked/ })).toBeVisible();
+  await table.getByRole('button', { name: 'rank', exact: true }).click();
+  await expect(table.getByRole('row').nth(1)).toContainText('other');
+
+  await table.getByRole('button', { name: 'other', exact: true }).click();
+  await expect(details.getByRole('button', { name: 'Edit value', exact: true })).toBeVisible();
+  await seedRedis(port, [['SET', 'other', '{"rank":9007199254740994,"fixture-column-private":"reloaded"}']]);
+  await details.getByRole('button', { name: 'Reload value' }).click();
+  await expect(table.getByRole('row', { name: /^other / }).getByRole('cell', { name: 'reloaded', exact: true })).toBeVisible();
+  await details.getByRole('button', { name: 'Delete key', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Delete key' }).getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(table.getByRole('row', { name: /^other / })).toHaveCount(0);
   const workspace = await page.evaluate(() => window.cacheg.workspace.load());
   expect(JSON.stringify(workspace)).not.toContain('fixture-column-private');
+});
+
+test('filters a JSON column over 100,000 loaded Redis keys and measures renderer heap', async ({ cacheg }) => {
+  test.setTimeout(48_000);
+  const { port, close } = await startRedis();
+  cacheg.onCleanup(close);
+  const low = '{"bucket":9007199254740992}';
+  const high = '{"bucket":9007199254740993}';
+  await seedRedis(port, [['SET', 'alpha', low]]);
+  for (let start = 1; start < 100_000; start += 2000) {
+    await seedRedis(port, Array.from({ length: Math.min(2000, 100_000 - start) }, (_, offset) => {
+      const index = start + offset;
+      return ['SET', `bench-${index}`, index % 5 === 0 ? low : high];
+    }));
+  }
+  const { page } = await cacheg.launch();
+  // The cap is loaded with the real paging control. The initial SCAN order is arbitrary.
+  await openView(page, 'Connections');
+  const profiles = page.getByTestId('connections-view');
+  await profiles.getByRole('button', { name: 'New Profile' }).click();
+  await profiles.getByLabel('Name', { exact: true }).fill('Preview benchmark');
+  await profiles.getByLabel('Port', { exact: true }).fill(String(port));
+  await profiles.getByRole('button', { name: 'Save Profile' }).click();
+  await profiles.getByRole('button', { name: 'Connect', exact: true }).click();
+  const keys = page.getByRole('region', { name: 'Keys', exact: true });
+  await keys.getByRole('button', { name: 'Table', exact: true }).click();
+  await loadKeysToCap(keys);
+  const cdp = await page.context().newCDPSession(page);
+  const heap = async () => {
+    const usage = await cdp.send('Runtime.getHeapUsage');
+    return usage.usedSize + (usage.backingStorageSize ?? 0);
+  };
+  const before = await heap();
+  let peak = before;
+  const sample = setInterval(() => void heap().then((size) => { peak = Math.max(peak, size); }, () => {}), 150);
+  try {
+    await keys.getByText('Columns', { exact: true }).click();
+    await keys.getByRole('checkbox', { name: 'Value preview', exact: true }).check();
+    await keys.getByRole('checkbox', { name: 'bucket', exact: true }).check();
+    await keys.getByText('Columns', { exact: true }).click();
+    await keys.getByRole('button', { name: 'Filter bucket', exact: true }).click();
+    await keys.getByLabel('Comparison').selectOption('more');
+    await keys.getByRole('textbox', { name: 'Amount', exact: true }).fill('9007199254740992');
+    const start = performance.now();
+    await keys.getByRole('button', { name: 'Apply filter' }).click();
+    await expect(keys.getByRole('status').filter({ hasText: '100,000 of 100,000 loaded keys checked' })).toBeVisible({ timeout: 25_000 });
+    await expect(keys.getByText('80,000 of 100,000 loaded', { exact: true })).toBeVisible();
+    const elapsed = (performance.now() - start) / 1000;
+    const after = await heap();
+    peak = Math.max(peak, after);
+    const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(1);
+    console.log(`Redis JSON field in Chromium: 100,000 checked, 80,000 matched in ${elapsed.toFixed(2)} s; renderer JS heap + backing storage ${mib(before)} MiB before, ${mib(peak)} MiB sampled peak, ${mib(after)} MiB after`);
+  } finally {
+    clearInterval(sample);
+    await cdp.detach();
+  }
 });

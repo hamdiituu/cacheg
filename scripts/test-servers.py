@@ -139,6 +139,7 @@ def redis_fixtures(binary, label, work, env, add):
     acl.write_text(
         f"user default on >{PASSWORD} ~* +@all\n"
         f"user operator on >{ACL_PASSWORD} ~* +ping +hello +select -info\n"
+        f"user browse-reader on >{ACL_PASSWORD} ~* +ping +hello +select +scan -info\n"
         f"user value-reader on >{ACL_PASSWORD} ~* +ping +hello +select +type +pttl +strlen -getrange\n"
         f"user write-reader on >{ACL_PASSWORD} ~* +ping +hello +select +type +pttl +strlen +getrange +watch +multi +exec +eval -set\n",
     )

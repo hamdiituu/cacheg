@@ -14,9 +14,10 @@ it('discovers literal JSON fields in order and distinguishes unknown prefixes fr
   cache.add('cut', single('{"rank":99}', true), []);
   cache.add('empty', single('{}'), []);
   cache.add('large', { status: 'large' }, []);
+  cache.add('nested', single(`{"rank":${'['.repeat(70)}0${']'.repeat(70)}}`), []);
   expect([...cache.fields.values()].map((field) => field.title)).toEqual(['rank', 'rank (occurrence 2)', '__proto__']);
-  expect(['full', 'cut', 'empty', 'large', 'pending'].map((id) => previewLabel(cache.records.get(id), column)))
-    .toEqual(['9007199254740993', 'Unknown', 'Missing', 'Skipped: size limit', 'Pending']);
+  expect(['full', 'cut', 'empty', 'large', 'pending', 'nested'].map((id) => previewLabel(cache.records.get(id), column)))
+    .toEqual(['9007199254740993', 'Unknown', 'Missing', 'Skipped: size limit', 'Pending', 'Unknown']);
   cache.delete('cut');
   expect(cache.counts.prefix).toBe(0);
 });

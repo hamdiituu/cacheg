@@ -983,3 +983,51 @@ async fn json_preview_filter_checks_100000_loaded_redis_keys() {
         pings.len()
     );
 }
+
+#[tokio::test]
+async fn database_counts_and_search_syntax_work_on_redis_and_valkey() {
+    const DATABASES: &str = "cacheg:keys:databases";
+    for (kind, setting) in [("redis", "CACHEG_TEST_REDIS"), ("valkey", "CACHEG_TEST_VALKEY")] {
+        let Some(address) = server(setting) else { continue };
+        let fixture = Fixture::new();
+        let id = connected(&fixture, kind, &address).await;
+        let request = json!({ "id": id });
+        assert_eq!(fixture.ok(DATABASES, request.clone()).await, json!([]));
+
+        let mut client = redis_client(&address).await;
+        redis::cmd("SELECT").arg(3).exec_async(&mut client).await.unwrap();
+        let data = [r"prefix-needle-tail", r"prefix-star*-tail", r"prefix-path\one-tail", r"prefix-box[?]-tail"];
+        for key in data {
+            redis::cmd("SET").arg(key).arg("fixture").exec_async(&mut client).await.unwrap();
+        }
+        assert_eq!(fixture.ok(DATABASES, request.clone()).await, json!([{ "database": 3, "keys": data.len() }]));
+        let empty = start(&fixture, &id, redis_db(0), "", None).await;
+        assert_eq!(all(&fixture, &empty).await.0, 0);
+        for (pattern, key) in [
+            ("needle", data[0]),
+            (r"*\**", data[1]),
+            (r"path\one", data[2]),
+            (r"prefix-path\\*-tail", data[2]),
+            (r"*box\[\?\]*", data[3]),
+            ("prefix-need?e-*", data[0]),
+        ] {
+            let listing = start(&fixture, &id, redis_db(3), pattern, None).await;
+            assert_eq!(names(&fixture.ok(NEXT, listing).await).collect::<Vec<_>>(), [key.as_bytes().to_vec()]);
+        }
+        let no_type_match = start(&fixture, &id, redis_db(3), "needle", Some("hash")).await;
+        assert_eq!(all(&fixture, &no_type_match).await.0, 0);
+        assert_eq!(fixture.ok(DATABASES, request.clone()).await, json!([{ "database": 3, "keys": data.len() }]));
+        redis::cmd("DEL").arg(&data[..]).exec_async(&mut client).await.unwrap();
+
+        let Some(auth) = server(&format!("{setting}_AUTH")) else { continue };
+        let mut fields = draft(kind, &auth);
+        fields["username"] = "browse-reader".into();
+        fields["secret"] = secret(&env::var("CACHEG_TEST_ACL_PASSWORD").unwrap());
+        fields["readOnly"] = true.into();
+        let restricted = fixture.create(fields).await;
+        fixture.ok(CONNECT, restricted.clone()).await;
+        assert_eq!(fixture.ok(DATABASES, restricted.clone()).await, Value::Null);
+        let browse = start(&fixture, &restricted["id"], redis_db(3), "", None).await;
+        assert_eq!(all(&fixture, &browse).await.0, 0);
+    }
+}

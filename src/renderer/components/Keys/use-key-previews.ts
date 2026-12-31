@@ -57,8 +57,8 @@ export function useKeyPreviews({
         }
         const batch = new Set<string>();
         for (const name of refresh.current) {
-          refresh.current.delete(name);
-          if (current.entries.some((entry) => entry.binary === name) && !cache.records.has(name)) batch.add(name);
+          if (current.entries.some((entry) => entry.binary === name)) batch.add(name);
+          else refresh.current.delete(name);
           if (batch.size >= KEY_PREVIEW_BATCH) break;
         }
         if (!onlyRefresh) {
@@ -91,7 +91,10 @@ export function useKeyPreviews({
           const columns = readCurrent().selected;
           for (let index = 0; index < keys.length; index++) {
             const key = keys[index]!;
-            if (!invalidated.current.has(key)) cache.add(key, result[index]!, columns);
+            if (!invalidated.current.has(key)) {
+              cache.add(key, result[index]!, columns);
+              refresh.current.delete(key);
+            }
           }
         } finally {
           invalidated.current.clear();
@@ -133,6 +136,7 @@ export function useKeyPreviews({
   function stop() {
     run.current?.abort();
     run.current = null;
+    refresh.current.clear();
     setPaused(true);
     setRunning(false);
     update();

@@ -92,8 +92,12 @@ test('explains a busy or refused Memcached snapshot and opens a typed binary nam
   const details = keys.getByRole('region', { name: 'Key details' });
   await expect(details).toContainText('3.5 KiB (3,628 bytes) · value');
   await expect(details.getByText('"a:\\x00\\xff"', { exact: true })).toBeVisible();
-  const expiry = new Date((fixtureServerTime + 1783) * 1000).toISOString().replace('T', ' ').replace('Z', ' UTC');
-  await expect(details.getByText(expiry, { exact: true })).toBeVisible();
+  const expiry = details.locator('time');
+  await expect(expiry).toHaveAttribute('datetime', new Date((fixtureServerTime + 1783) * 1000).toISOString());
+  const local = await expiry.evaluate((time: HTMLTimeElement) => new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium', timeStyle: 'long',
+  }).format(new Date(time.dateTime)));
+  await expect(expiry).toHaveText(local);
   await expect(details.getByLabel('TEXT value')).toHaveText(value);
   await expect(details.getByText('9007199254740993', { exact: true })).toBeVisible();
   await expect(details.getByText(/flags may indicate compression or serialization/)).toBeVisible();
