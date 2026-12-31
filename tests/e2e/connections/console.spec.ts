@@ -133,6 +133,7 @@ test('DEL asks by default, and the settings list decides what asks', async ({ ca
   await run('del kept');
   const dialog = page.getByRole('dialog', { name: 'Run DEL?' });
   await expect(dialog).toContainText('Console fixture, DB 0');
+  await expect(last).toContainText('Nothing has been sent.');
   await dialog.getByRole('button', { name: 'Choose which commands ask first' }).click();
   await expect(dialog).toHaveCount(0);
 
