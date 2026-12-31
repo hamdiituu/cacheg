@@ -15,9 +15,20 @@ pub(crate) struct Input {
     pub(crate) member: Option<Encoded>,
     pub(crate) target: Option<String>,
     pub(crate) score: Option<String>,
+    pub(crate) items: Option<Vec<Item>>,
     pub(crate) ttl: Option<String>,
     pub(crate) scope: Option<Scope>,
     pub(crate) name: Option<String>,
+}
+
+/// One member of a collection, or one field of a stream entry.
+#[derive(Deserialize)]
+pub(crate) struct Item {
+    pub(super) member: Option<Encoded>,
+    pub(super) value: Option<Encoded>,
+    pub(super) score: Option<String>,
+    /// Starts a stream entry. `*` lets the server choose the ID.
+    pub(super) id: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -54,6 +65,7 @@ pub(crate) enum Kind {
     List,
     Set,
     Zset,
+    Stream,
     Item,
     Boolean,
     Byte,
@@ -75,6 +87,8 @@ impl Kind {
             Self::List => Some("list"),
             Self::Set => Some("set"),
             Self::Zset => Some("zset"),
+            Self::Stream => Some("stream"),
+            Self::Json => Some(super::redis::JSON),
             _ => None,
         }
     }
@@ -128,6 +142,13 @@ impl Encoded {
             return Err(too_large());
         }
         Ok(bytes)
+    }
+
+    /// JSON documents keep their type whatever format the draft was typed in.
+    pub(super) fn check_json(&self) -> Result<()> {
+        serde_json::from_str::<&serde_json::value::RawValue>(&self.text)
+            .map(|_| ())
+            .map_err(|_| AppError::validation("Enter valid JSON."))
     }
 
     pub(in crate::keys) fn for_old(&self, old: &[u8], limit: usize) -> Result<Vec<u8>> {
@@ -187,9 +208,7 @@ impl Input {
     }
 
     pub(super) fn score(&self) -> Result<&str> {
-        let text = self.score.as_deref().unwrap_or("");
-        let valid = matches!(text, "inf" | "+inf" | "-inf") || text.parse::<f64>().is_ok_and(f64::is_finite);
-        valid.then_some(text).ok_or_else(|| AppError::validation("Enter a valid sorted set score."))
+        valid_score(self.score.as_deref())
     }
 
     fn selection(&self, fields: &ConnectionFields) -> Result<Selection> {
@@ -207,6 +226,12 @@ impl Input {
         }
         Ok(Selection { scope, key, full: false, expected_type: None })
     }
+}
+
+pub(super) fn valid_score(score: Option<&str>) -> Result<&str> {
+    let text = score.unwrap_or("");
+    let valid = matches!(text, "inf" | "+inf" | "-inf") || text.parse::<f64>().is_ok_and(f64::is_finite);
+    valid.then_some(text).ok_or_else(|| AppError::validation("Enter a valid sorted set score."))
 }
 
 #[derive(Serialize)]

@@ -212,11 +212,14 @@ test.describe('sidebar', () => {
           hasMore: false, capped: false, keyLimit: 100_000, byteLimit: 16_777_216,
         });
       }, kind);
-      await row(page, 'Read only').getByRole('button', { name: 'Connect', exact: true }).click();
+      const server = row(page, 'Read only');
+      await server.getByRole('button', { name: 'Connect', exact: true }).click();
+      await expect(server.getByRole('button', { name: 'New key', exact: true })).toHaveCount(0);
       if (kind !== 'memcached') {
         const label = kind === 'hazelcast' ? 'Fixture map' : 'DB 0';
         const scope = row(page, kind === 'hazelcast' ? `Map ${label}` : `Database ${label}`);
         await expect(scope).toBeVisible();
+        await expect(scope.getByRole('button', { name: 'New key', exact: true })).toHaveCount(0);
         await expect(page.locator('html')).not.toHaveAttribute('data-scope');
         await scope.getByRole('button', { name: `Expand ${label}` }).click();
         await scope.click({ button: 'right' });

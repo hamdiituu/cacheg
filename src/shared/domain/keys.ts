@@ -92,8 +92,12 @@ export interface ValuePage {
 
 export type ValueFormat = 'text' | 'json' | 'hex';
 export type EncodedValue = { format: ValueFormat; text: string };
-export type EditableKind = 'string' | 'hash' | 'list' | 'set' | 'zset' | 'item' | 'boolean'
+export type EditableKind = 'string' | 'hash' | 'list' | 'set' | 'zset' | 'stream' | 'item' | 'boolean'
   | 'byte' | 'short' | 'integer' | 'long' | 'float' | 'double' | 'json' | 'biginteger' | 'bigdecimal';
+/** One member, or one field of a stream entry. An ID starts a new entry and `*` lets the server choose it. */
+export type KeyWriteItem = { member?: EncodedValue; value?: EncodedValue; score?: string; id?: string };
+export const KEY_WRITE_ITEMS = 200;
+export const JSON_KEY_TYPE = 'ReJSON-RL';
 export type KeyWrite = {
   action: 'create' | 'save' | 'addItem' | 'saveItem' | 'deleteItem' | 'delete' | 'ttl';
   kind: EditableKind;
@@ -101,6 +105,7 @@ export type KeyWrite = {
   member?: EncodedValue;
   target?: string;
   score?: string;
+  items?: KeyWriteItem[];
   ttl?: string;
   scope?: KeyScope;
   name?: string;

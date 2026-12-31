@@ -5,10 +5,11 @@ import { type KeyEntry } from './key-names.js';
 import { detailRequirement, filterKeys, keyColumns, sortKeys, tableColumns, tableDetail, tableName, type KeyFilters, type KeySort } from './key-table.js';
 import { KeyFilterEditor } from './KeyFilterEditor.js';
 import { useKeyDetails } from './use-key-details.js';
+import { ColouredCell, KeyTtlText, KeyTypeBadge } from './KeyColours.js';
 import { formatKeyTtl } from './key-ttl.js';
 import { formatByteSize, formatNumber } from '../../format-number.js';
 import { DataTable, type TableSort } from './DataTable.js';
-import { fieldLimit, fieldSelectionLimit, previewBudget, previewColumn, previewLabel, projectPreviews, type FieldColumn } from './key-previews.js';
+import { fieldLimit, fieldSelectionLimit, previewBudget, previewColumn, previewCell, previewLabel, projectPreviews, type FieldColumn } from './key-previews.js';
 import { useKeyPreviews } from './use-key-previews.js';
 import { ValueFilterEditor } from './ValueTable.js';
 import type { ValueFilter } from './value-table.js';
@@ -39,7 +40,7 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
     id, ...keyColumns[id],
     title: id === 'type' && scope.kind === 'hazelcast' ? 'Key type' : keyColumns[id].title,
     hint: id === 'size' ? scope.kind === 'redis' ? 'Estimated memory usage' : 'Snapshot item size' : undefined,
-  })), ...chosen.map((column) => ({ ...column, width: 210, hint: column.id === previewColumn ? 'Bounded value preview' : 'JSON object field' }))];
+  })), ...chosen.map((column) => ({ ...column, width: 210, field: column.id !== previewColumn, hint: column.id === previewColumn ? 'Bounded value preview' : 'JSON object field' }))];
   const filtered = Object.keys(filters).length > 0;
   const requirement = detailRequirement(scope.kind, filters, sort);
   const { cache, sizes, revision, acceptVisible, running, pending, error: sweepError, stop, resume } =
@@ -212,6 +213,27 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
       }
       for (const column of chosen) cells.push(previewLabel(preview.cache.records.get(entry.binary), column.id));
       return cells;
+    }}
+    renderCell={(entry, column, text) => {
+      if (column === 'name') return <span data-value-kind="field">{text}</span>;
+      const metadata = tableDetail(entry, scope.kind, cache);
+      if (column === 'type') {
+        const kind = entry.keyType ?? (metadata?.exists ? metadata.kind : undefined);
+        return kind ? <KeyTypeBadge type={kind} /> : text;
+      }
+      if (column === 'ttl' && metadata?.exists) return <KeyTtlText ttl={metadata.ttl} />;
+      if (column === 'size' && metadata?.size != null) return <ColouredCell kind="number" text={text} />;
+      if (isKeyColumn(column)) return text;
+      const record = preview.cache.records.get(entry.binary);
+      const cell = previewCell(record, column);
+      if (!cell) return text ? <span className="value-cell-muted">{text}</span> : null;
+      if (column === previewColumn && record?.state === 'prefix') {
+        return <>Prefix · <ColouredCell kind={cell.kind} text={cell.text} />…</>;
+      }
+      if (column === previewColumn && record?.state === 'collection') {
+        return <>Sample · <ColouredCell kind={cell.kind} text={cell.text} /></>;
+      }
+      return <ColouredCell kind={cell.kind} text={cell.text} />;
     }}
     hint={`Filters and sort apply to loaded keys only.${requirement > 0 ? ' Results update together when detail reading pauses or finishes.' : ''}`}
     sort={valueSort ?? sort} onSort={applyTableSort}

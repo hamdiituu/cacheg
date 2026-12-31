@@ -121,7 +121,7 @@ test('groups Memcached at the first pause and anchors the viewport during a late
 
   dump!.write(Array.from({ length: 256 }, (_, i) => dumpLine(`a:early-${i}`)).join(''));
   await expect(keys.getByText('512 loaded · Searching for keys…', { exact: true })).toBeVisible();
-  await expect(list.locator('[role="treeitem"]:hover')).toHaveText('z:deep:key-0000');
+  await expect(list.locator('[role="treeitem"]:hover .keys-row-name')).toHaveText('z:deep:key-0000');
   await expect(list.locator('[aria-expanded]')).toHaveCount(0);
 
   dump!.write(Array.from({ length: 1536 }, (_, i) => dumpLine(`a:key-${i}`)).join(''));

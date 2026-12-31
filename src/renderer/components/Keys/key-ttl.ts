@@ -27,3 +27,9 @@ export function formatKeyTtl(ttl: KeyTtl, now = Date.now()): string {
   }
   return parts.join(' ');
 }
+
+export function ttlUrgency(ttl: KeyTtl, now = Date.now()) {
+  if (ttl.state !== 'expiresAt' && ttl.state !== 'estimatedAt') return undefined;
+  const remaining = ttl.millis - now;
+  return remaining <= 0 ? 'expired' : remaining <= 60_000 ? 'soon' : undefined;
+}

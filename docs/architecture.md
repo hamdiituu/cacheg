@@ -1,7 +1,9 @@
 # Architecture
 
 - `src/renderer` holds React views and Zustand stores. The editor uses
-  Monaco's plain-text mode. The sidebar lists profiles, live key scopes and saved notes.
+  Monaco's plain-text mode for notes and large JSON values. Smaller value
+  drafts use native input controls. The sidebar lists profiles, live key scopes
+  and saved notes.
 - `src/shared` defines the domain, request schemas and desktop API.
   `src/tauri/main.tsx` connects the API to Tauri.
 - `src-tauri/src` contains the desktop shell, IPC handlers, SQLite repositories,
@@ -44,7 +46,9 @@ Keys tabs are scoped to a profile and its database or map. Their display
 preferences and scope use the normal workspace layout. A restored tab prompts
 for a connection. Searches, loaded names, selected keys and metadata live in
 memory. A sidebar key opens a value tab. An unpinned tab without pending edits
-can be reused. Value tabs and their names are kept out of workspace snapshots.
+can be reused. The sidebar highlights the active key from either a value tab
+or the details pane. Value tabs and selected key names are kept out of
+workspace snapshots.
 
 The renderer shares a listing by profile, scope, pattern and type. Sidebar
 and tab consumers of the same listing request pages from the same cursor.
@@ -108,7 +112,9 @@ read snapshots in memory. Writes use a separate validated request.
 
 The viewport and key details use the same TTL formatting. Remaining time
 shows up to two nonzero units from days, hours, minutes and seconds. A
-positive fractional second rounds up. Zero and expired TTLs read `0 s`.
+positive fractional second rounds up. Visible expiry labels update once a
+second. A known deadline within 60 seconds shows **Expiring soon**. An elapsed
+deadline shows **0 s · Expired** until the server confirms the key state.
 
 The table uses resizable columns and virtualizes rows in the same listing as
 the List view. Memcached time and item size come from the dump snapshot.
@@ -159,8 +165,9 @@ keys it checked and can pause or continue. Sort and filter results settle
 together after the sweep pauses or ends. Text and exact decimal comparisons
 use the same operations as the value table. The value preview column compares
 the displayed prefix or sample before its label. A JSON field is Missing only
-if a complete value was checked and the field was absent. A truncated value
-gives Unknown for every field. Repeated names have distinct columns by
+if a complete JSON object was checked and the field was absent. Field cells
+are blank for confirmed non-object values, including collection samples. A
+truncated or uninspectable JSON prefix keeps its unknown or skipped status. Repeated names have distinct columns by
 occurrence. Up to 100 fields with names of at most 256 UTF-16 units can be
 discovered and up to 16 displayed.
 
@@ -232,6 +239,19 @@ numbers, escapes, member order and duplicate names survive. Formatting has a
 as original text. The text view requires valid UTF-8 unless the server's
 serializer provided a decoded scalar.
 
+JSON syntax uses the dark and light theme tokens for properties, strings,
+escapes, numbers, booleans, null and punctuation. Native draft inputs keep
+selection, undo and composition while a read-only mirror colours their text.
+The mirror is hidden during IME composition. It holds up to 32,768 UTF-16
+units and 4,096 tokens. Longer JSON, and a cut-off prefix, opens in the
+viewport-rendered editor, which colours only the lines in view. A line of
+100,000 characters or more stays plain and the view says so. A table cell
+colours up to 64 tokens. Tables distinguish field
+names, strings, numbers, booleans, null, ISO date strings and binary bytes.
+Empty cells with a known empty value read **Empty**. Type badges share one
+palette across the sidebar, Keys views, details and create form. The sidebar
+uses types from listing snapshots or its existing metadata reads.
+
 Each open value read uses a separate session with a dedicated transport and write snapshot.
 Stop, a replacement key, reload, detail or tab close, and disconnect destroy
 the current session. The renderer also checks that a reply belongs to the
@@ -242,13 +262,21 @@ socket nor the metadata socket.
 ## Key writes and expiry
 
 Writable profiles can create a key, edit a fully read value, change a key's
-expiry or delete it. Redis and Valkey support strings, hashes, lists, sets
-and sorted sets. A collection is created with its first item. Streams remain
-read-only. Hazelcast supports String, Boolean, the primitive numeric
+expiry or delete it. Redis and Valkey support strings, hashes, lists, sets,
+sorted sets and streams. A new collection or stream can start with up to 200
+items or stream fields, written together or not at all. Each row is limited to
+256 KiB and one write to 2 MiB. Repeated hash fields and repeated members are
+refused. New stream entries take the server's IDs or increasing explicit IDs.
+Streams stay append-only: a new entry is checked against the last ID, and
+existing entries cannot be edited. An append does not conflict with entries
+that producers add meanwhile. Servers with the JSON.SET command, checked at
+connect, also offer the JSON document type (`ReJSON-RL`). CacheG reads and
+replaces the whole document and restores its expiry in the same script.
+Vector sets are view-only. Time series cannot be shown or created. Hazelcast supports String, Boolean, the primitive numeric
 serializers, BigInteger, BigDecimal and JSON. Its editor keeps the Java
 serializer. New Hazelcast keys use the String serializer in the selected map.
 Memcached supports text, JSON and hex with the original client flags.
-Binary byte values use hex. Valid JSON opens in JSON format with readable indentation. Format retains
+Binary byte values use hex. Small valid JSON values open in JSON format with readable indentation. Format retains
 number tokens, escapes, member order and repeated fields. Saving a draft
 that matches its initial display uses the original source bytes. Replacing
 JSON with invalid JSON syntax requires selecting Text. During editing the
@@ -260,8 +288,16 @@ enabling Overwrite. Reviewing lists shows the current item at the original
 index. Cancel is the default when confirming the deletion of a key or an
 item. Selection changes, reloads, tab close, disconnect and window close ask
 before discarding changed drafts. The in-app dialog defaults to Keep editing.
-Read-only profiles show their status alongside the key controls. The sidebar
-menus expose the same guarded create and delete actions for writable profiles.
+Read-only profiles show their status alongside the key controls. Connected
+writable profiles show **New key** on their server, database and map rows and
+in the Keys tab, including its empty state. Redis and Valkey server rows
+target the profile database. A Hazelcast server without maps prompts for a
+destination map name, up to 256 UTF-16 units. **New map** asks for one on a
+server that already has maps. The create form uses the selected
+destination and existing write guards. After confirmation, the sidebar opens
+the scope and any colon-delimited folders, scrolls to the new key and
+highlights it while its value opens. The sidebar menus expose the same
+guarded create and delete actions.
 Copy name copies text when it can be represented faithfully. For binary names
 and Hazelcast serialized keys, it copies exact Base64 and reports the encoding.
 A confirmed write updates loaded listings and refreshes value and metadata
@@ -283,7 +319,8 @@ the key is removed from loaded views. Unconfirmed writes are never retried.
   Collection creation with a TTL needs TYPE, the collection add command and
   PEXPIRE. List removal needs TYPE, LINDEX, LPOS, LSET and LREM. Set renames
   need TYPE, SISMEMBER, SADD and SREM. Sorted set renames need TYPE, ZSCORE,
-  ZADD and ZREM. These scripts need EVAL and access to the key. Existing-key
+  ZADD and ZREM. Streams need XADD. JSON needs JSON.GET, JSON.SET, PTTL and
+  PEXPIRE. These scripts need EVAL and access to the key. Existing-key
   writes also need WATCH, MULTI, EXEC and access to the relevant read commands.
 - **Memcached.** Reads take the value and CAS token from the same response.
   CacheG brackets remaining expiry with the server's clock to identify its

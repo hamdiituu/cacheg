@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { JSON_KEY_TYPE } from '../../../shared/domain/index.js';
 import type { ConnectionProfile, KeyDatabase, KeyMetadata, KeyScope, KeySearch, KeyWrite, KeyView, ValueView } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
 import { useWorkspaceStore, type LiveTab } from '../../stores/workspace.js';
@@ -12,12 +13,19 @@ import { canLeaveValueTabs } from './value-drafts.js';
 import { ValueEditor } from './ValueEditor.js';
 import { decodeValueBytes } from './value-table.js';
 import { KeyValueDetails } from './KeyValueDetails.js';
-import { formatKeyTtl } from './key-ttl.js';
+import { KeyTypeBadge, KeyTtlText } from './KeyColours.js';
+import { NewKeyButton } from './NewKeyButton.js';
 import { formatByteSize, formatNumber } from '../../format-number.js';
 
 const rowHeight = 28;
 const overscan = 8;
 const emptyRows = keyRows([], false, new Set());
+
+/** Only some Redis and Valkey servers have the JSON document type. */
+const useHasJson = (id: string) => useConnectionStore((state) => {
+  const live = state.states[id];
+  return live?.status === 'connected' && live.server.json === true;
+});
 
 export function KeysView({ tab, visible }: { tab: LiveTab; visible: boolean }) {
   return tab.keyTarget ? <ValueTab tab={tab} target={tab.keyTarget} /> : <KeysBrowserTab tab={tab} visible={visible} />;
@@ -99,6 +107,7 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
   const initialScope = tab.keyScope;
   const [pattern, setPattern] = useState('');
   const [type, setType] = useState('');
+  const json = useHasJson(profile.id);
   const redis = !hazelcast && !memcached;
   const [database, setDatabase] = useState(String(initialScope?.kind === 'redis' ? initialScope.database : profile.database));
   const [keyspace, setKeyspace] = useState<{ connectedAt: number; databases: KeyDatabase[] | null }>();
@@ -106,6 +115,8 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
   const [maps, setMaps] = useState<{ names: string[]; loading: boolean; error: string }>({ names: [], loading: hazelcast, error: '' });
   const [map, setMap] = useState(initialScope?.kind === 'hazelcast' ? initialScope.map : '');
   const [mapRevision, refreshMaps] = useState(0);
+  const [createMap, setCreateMap] = useState('');
+  const [namingMap, setNamingMap] = useState(false);
   const [query, setQuery] = useState<Query | null>(() => (hazelcast && initialScope?.kind !== 'hazelcast') || connectedAt === undefined ? null : {
     revision: 0,
     search: { scope: initialScope ?? (memcached ? { kind: 'memcached' } : { kind: 'redis', database: profile.database }), pattern: '', keyType: null },
@@ -208,6 +219,8 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
           setMaps((previous) => ({ ...previous, loading: true, error: '' }));
           refreshMaps((revision) => revision + 1);
         }}>Refresh maps</button>
+        {query && !profile.readOnly && connectedAt !== undefined && !namingMap &&
+          <button className="btn" type="button" onClick={() => setNamingMap(true)}>New map</button>}
       </> : <>
         {!memcached && <label className="form-field">Database
           <input className="form-input keys-database" type="number" required min={0} max={2_147_483_647}
@@ -222,6 +235,7 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
           <select className="form-input" aria-label="Type" value={type} onChange={(event) => setType(event.target.value)}>
             <option value="">All types</option>
             {['string', 'hash', 'list', 'set', 'zset', 'stream', 'vectorset'].map((kind) => <option key={kind}>{kind}</option>)}
+            {(json || type === JSON_KEY_TYPE) && <option value={JSON_KEY_TYPE}>JSON</option>}
           </select>
         </label>}
         <button className="btn btn-primary" type="submit">Search</button>
@@ -239,6 +253,27 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
           onClick={() => chooseDatabase(database)}>DB {database} · {formatNumber(keys)} {keys === 1 ? 'key' : 'keys'}</button>)}
       </div>}
     </div>}
+    {hazelcast && (!query || namingMap) && !profile.readOnly && connectedAt !== undefined && !maps.loading && !maps.error &&
+      (tab.keyAction === 'create' || namingMap ? <form className="keys-controls" aria-label="New key destination" onSubmit={(event) => {
+        event.preventDefault();
+        if (!createMap.trim()) return;
+        void canLeaveValueTabs([tab.id]).then((allowed) => {
+          if (!allowed) return;
+          setNamingMap(false);
+          setMap(createMap);
+          search({ kind: 'hazelcast', map: createMap }, true);
+          useWorkspaceStore.getState().updateTab(tab.id, { keyAction: 'create' });
+        });
+      }}>
+        <label className="form-field">Map name<input className="form-input" required maxLength={256} autoFocus
+          value={createMap} onChange={(event) => setCreateMap(event.target.value)} /></label>
+        <button className="btn" type="button" onClick={() => {
+          setNamingMap(false);
+          useWorkspaceStore.getState().updateTab(tab.id, { keyAction: undefined });
+        }}>Cancel</button>
+        <button className="btn btn-primary" type="submit">Continue</button>
+        <p className="keys-write-note">Hazelcast creates a new map with its first entry.</p>
+      </form> : <div className="keys-controls"><NewKeyButton onOpen={() => useWorkspaceStore.getState().updateTab(tab.id, { keyAction: 'create' })} /></div>)}
     {maps.error && <p className="error-banner" role="alert">{maps.error}</p>}
     {query && <KeyListing key={query.revision} retryError={query.revision > 0} tab={tab} profile={profile} connectedAt={connectedAt} search={query.search} visible={visible} view={view}
       columns={columns} onColumns={onColumns} detailView={tab.valueView ?? 'plain'}
@@ -259,6 +294,7 @@ function KeyListing({ retryError, tab, profile, connectedAt, search, visible, vi
   detailView: ValueView; onDetailView(view: ValueView): void;
 } & PreviewColumns) {
   const { id } = profile;
+  const json = useHasJson(id);
   const active = useRef<ReturnType<typeof acquireListing> | null>(null);
   const foreground = useRef(0);
   const groupOnArrival = search.scope.kind === 'redis';
@@ -287,6 +323,13 @@ function KeyListing({ retryError, tab, profile, connectedAt, search, visible, vi
   const [refreshed, setRefreshed] = useState<{ entry: KeyEntry }>();
   const orderedEntries = result.prefixOrder ?? result.entries;
   const grouped = result.prefixOrder !== null;
+  const tabId = tab.id;
+  useLayoutEffect(() => {
+    const { updateTab } = useWorkspaceStore.getState();
+    if (!selected) return;
+    updateTab(tabId, { inlineKey: { scope: search.scope, entry: selected } });
+    return () => updateTab(tabId, { inlineKey: undefined });
+  }, [tabId, search.scope, selected]);
   const rows = useMemo(() => view === 'list' ? keyRows(orderedEntries, grouped, expanded) : emptyRows,
     [orderedEntries, grouped, expanded, view]);
 
@@ -309,22 +352,28 @@ function KeyListing({ retryError, tab, profile, connectedAt, search, visible, vi
     setPaused((previous) => previous && applyListingChange(previous, search, change.entry, change.metadata, !!change.created));
   }), [id, search]);
 
-  useEffect(() => {
-    if (tab.keyAction !== 'create' || connectedAt === undefined) return;
-    useWorkspaceStore.getState().updateTab(tab.id, { keyAction: undefined });
+  const beginCreate = useCallback(() => {
     void canLeaveValueTabs([tab.id]).then((allowed) => {
-      if (!allowed || profile.readOnly) return;
+      if (!allowed) return;
       setSelected(null);
       setCreateError('');
       setUnknownCreate(false);
       setCreating(true);
     });
-  }, [tab.id, tab.keyAction, connectedAt, profile.readOnly]);
+  }, [tab.id]);
+
+  useEffect(() => {
+    if (tab.keyAction !== 'create' || connectedAt === undefined) return;
+    useWorkspaceStore.getState().updateTab(tab.id, { keyAction: undefined });
+    if (!profile.readOnly) beginCreate();
+  }, [tab.id, tab.keyAction, connectedAt, profile.readOnly, beginCreate]);
 
   const canStop = loading || (search.scope.kind === 'memcached' && page?.hasMore && !stopped && !error);
   const count = `${formatNumber(result.entries.length)} loaded`;
   const emptyRedis = search.scope.kind === 'redis' && connectedAt !== undefined
     && !!page && !page.hasMore && !page.capped && !loading && !error && !stopped && result.entries.length === 0;
+  const emptyScope = connectedAt !== undefined && !!page && !page.hasMore && !page.capped
+    && !loading && !error && !stopped && result.entries.length === 0;
   const noFilterMatches = emptyRedis && ((search.pattern !== '' && search.pattern !== '*') || !!search.keyType);
   const status = page?.capped ? `${count} · List limit reached (${formatNumber(page.keyLimit)} keys or ${formatByteSize(page.byteLimit)} of key names).`
     : stopped ? `${count} · Listing stopped.`
@@ -405,24 +454,17 @@ function KeyListing({ retryError, tab, profile, connectedAt, search, visible, vi
       <button className="btn" type="button"
         disabled={connectedAt === undefined || !page?.hasMore || stopped || !!error || loading}
         onClick={() => void active.current?.next()}>Load more</button>
-      {!profile.readOnly && connectedAt !== undefined && !creating && <button className="btn" type="button" onClick={() => {
-        void canLeaveValueTabs([tab.id]).then((allowed) => {
-          if (!allowed) return;
-          setSelected(null);
-          setCreateError('');
-          setUnknownCreate(false);
-          setCreating(true);
-        });
-      }}>New key</button>}
+      {!profile.readOnly && connectedAt !== undefined && !creating && !emptyScope && <NewKeyButton onOpen={beginCreate} />}
       <button className="btn" type="button" disabled={connectedAt === undefined || !canStop} onClick={() => {
         const frozen = active.current?.stop();
         if (frozen) setPaused(frozen);
       }}>Stop</button>
     </div>
+    {emptyScope && !profile.readOnly && !creating && <div className="keys-empty-action"><NewKeyButton onOpen={beginCreate} /></div>}
     {error && <p className="error-banner" role="alert">{error}</p>}
     {manualError && <p className="error-banner" role="alert">{manualError}</p>}
     {creating && <div className="keys-create">
-      <ValueEditor id={id} tabId={tab.id} scope={search.scope} mode="create" kind={search.scope.kind === 'memcached' ? 'item' : 'string'}
+      <ValueEditor id={id} tabId={tab.id} scope={search.scope} json={json} mode="create" kind={search.scope.kind === 'memcached' ? 'item' : 'string'}
         busy={saving} disabled={connectedAt === undefined || profile.readOnly} onSave={(input) => void create(input)}
         onDiscard={() => setCreating(false)} onCancel={() => void canLeaveValueTabs([tab.id]).then((allowed) => { if (allowed) setCreating(false); })} />
       {createError && <p className="error-banner" role="alert">{createError}</p>}
@@ -567,11 +609,13 @@ function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, 
           const absolute = start + index;
           const group = 'group' in row;
           const key = group ? undefined : row.entry;
-          const info = key && metadata?.rows?.get(btoa(key.binary));
+          const info = key && (metadata?.rows?.get(btoa(key.binary)) ?? key.snapshot);
+          const type = key?.keyType ?? (info?.exists ? info.kind : undefined);
           const open = group && expanded.has(row.id);
           const name = displayName(group ? { binary: row.group } : row.entry, row.offset, true);
           const activate = () => 'group' in row ? onToggle(row) : onOpen(row.entry);
           return <button key={row.id} type="button" role="treeitem" aria-expanded={group ? open : undefined}
+            aria-label={key ? name : undefined} aria-description={key ? type : undefined}
             aria-selected={key ? key.binary === selected : undefined} aria-level={row.depth + 1}
             className="row-button keys-row" data-key-index={absolute} tabIndex={row.id === tabStop ? 0 : -1}
             style={{ top: absolute * rowHeight, height: rowHeight, paddingInlineStart: 8 + Math.min(row.depth, 20) * 14 }}
@@ -588,11 +632,11 @@ function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, 
               else return;
               event.preventDefault();
             }}>
-            {group ? <Chevron open={open} /> : <Icon name="key" size={12} />}
+            {group ? <Chevron open={open} /> : <span data-tree-icon="key"><Icon name="key" size={12} /></span>}
             <span className="keys-row-name">{name}</span>
             {group && <small aria-label={`${formatNumber(row.count)} loaded keys`}>{formatNumber(row.count)}</small>}
-            {(key?.keyType || info) && <small>{key?.keyType ?? (info?.exists ? info.kind : 'Gone')}</small>}
-            {info?.exists && <small>{formatKeyTtl(info.ttl)}</small>}
+            {type ? <KeyTypeBadge type={type} /> : info && <small>Gone</small>}
+            {info?.exists && <KeyTtlText ttl={info.ttl} />}
           </button>;
         })}
       </div>

@@ -15,11 +15,13 @@ import { SERVER_LABELS } from '../../../shared/domain/index.js';
 import { profileEndpoint, profileFields } from '../Connections/connection-draft.js';
 import { ProfileDot } from '../Connections/ProfileDot.js';
 import { useSavedTree } from './SavedTree.js';
-import { emptyListing, listingKey, profileDatabases, unfiltered } from '../../stores/key-listings.js';
+import { emptyListing, listingKey, onKeyChange, profileDatabases, scopeKey, unfiltered } from '../../stores/key-listings.js';
 import { useToastStore } from '../../stores/toasts.js';
-import { byteName, displayName, toggleKeyGroup, type KeyEntry } from '../Keys/key-names.js';
+import { byteName, displayName, mergeEntries, toggleKeyGroup, type KeyEntry } from '../Keys/key-names.js';
 import { formatNumber } from '../../format-number.js';
 import { flattenTree, type TreeChild, type TreeNode } from './tree-model.js';
+import { KeyTypeBadge } from '../Keys/KeyColours.js';
+import { NewKeyButton } from '../Keys/NewKeyButton.js';
 import { VirtualTree } from './VirtualTree.js';
 import { sidebarKeyRows, sidebarOrder, useLoadedKeySearch, useSidebarCatalogs, useSidebarListings } from './use-sidebar-data.js';
 
@@ -38,12 +40,15 @@ export function Explorer({ onProfile, updatesConfigured }: {
 }) {
   const { groups, profiles, updateGroup, createGroup, deleteGroup, saveProfile, deleteProfile, loading, error: loadError } = useConnectionStore();
   const open = useWorkspaceStore((state) => state.openView);
+  const activeTab = useWorkspaceStore((state) => state.tabs.find((tab) => tab.id === state.activeTabId));
+  const selectedKey = activeTab?.keyTarget ?? activeTab?.inlineKey;
   const { states: connectionStates, selectedProfileId, selectProfile, draftDirty, draftBusy } = useConnectionStore();
   const sidebarWidth = useWorkspaceStore((state) => state.sidebarWidth);
   const setSidebarWidth = useWorkspaceStore((state) => state.setSidebarWidth);
   const phase = useUpdatesStore((state) => state.phase);
   const { folders, items } = useSavedLibraryStore();
   const [search, setSearch] = useState('');
+  const [created, setCreated] = useState<{ id: string; scope: KeyScope; entry: KeyEntry }>();
   const [error, setError] = useState('');
   const [collapsed, setCollapsed] = useState<Map<string, number | undefined>>(() => new Map());
   const [scopesOpen, setScopesOpen] = useState<Set<string>>(() => new Set());
@@ -69,6 +74,7 @@ export function Explorer({ onProfile, updatesConfigured }: {
       for (const { id, groupId } of profiles) {
         const state = states[id];
         if (previous.states[id]?.status === 'connected' && state?.status !== 'connected') {
+          setCreated((latest) => latest?.id === id ? undefined : latest);
           const start = `[${JSON.stringify(id)},`;
           setScopesOpen((scopes) => new Set([...scopes].filter((key) => !key.startsWith(start))));
           setPrefixes((groups) => new Map([...groups].filter(([key]) => !key.startsWith(start))));
@@ -80,6 +86,28 @@ export function Explorer({ onProfile, updatesConfigured }: {
       }
     });
   }, []);
+  useEffect(() => onKeyChange((change) => {
+    const { id, scope, entry, created, removed } = change;
+    if (removed) setCreated((latest) => latest?.id === id && scopeKey(latest.scope) === scopeKey(scope)
+      && latest.entry.binary === entry.binary ? undefined : latest);
+    if (!created) return;
+    const key = listingKey(id, unfiltered(scope));
+    const groupId = useConnectionStore.getState().profiles.find((profile) => profile.id === id)?.groupId;
+    if (groupId) setOpenedGroups((previous) => new Set(previous).add(groupId));
+    setCollapsed((previous) => { const next = new Map(previous); next.delete(id); return next; });
+    setScopesOpen((previous) => new Set(previous).add(key));
+    if (scope.kind !== 'hazelcast') {
+      setPrefixes((previous) => {
+        const expanded = new Set(previous.get(key));
+        for (let end = entry.binary.indexOf(':'); end >= 0; end = entry.binary.indexOf(':', end + 1)) {
+          expanded.add('group:' + entry.binary.slice(0, end + 1));
+        }
+        return new Map(previous).set(key, expanded);
+      });
+    }
+    setSearch('');
+    setCreated({ id, scope, entry });
+  }), []);
   const epochs = new Map(connected.map(({ profile, epoch }) => [profile.id, epoch]));
   const profileOpen = (id: string) => !collapsed.has(id) || collapsed.get(id) !== epochs.get(id);
   const groupOpen = (id: string | null) => !id || openedGroups.has(id) || !groups.find((group) => group.id === id)?.collapsed;
@@ -92,6 +120,10 @@ export function Explorer({ onProfile, updatesConfigured }: {
         : profile.serverType === 'hazelcast' ? (catalog?.maps ?? []).map((map) => ({ scope: { kind: 'hazelcast', map }, label: map }))
           : profileDatabases(profile.database, catalog?.databases ?? null).map(({ database, keys }) =>
             ({ scope: { kind: 'redis', database }, label: `DB ${database}`, count: keys }));
+    const scope = created?.id === profile.id ? created.scope : undefined;
+    if (scope && scope.kind !== 'memcached' && !scopes.some((item) => scopeKey(item.scope) === scopeKey(scope))) {
+      scopes.push({ scope, label: scope.kind === 'redis' ? `DB ${scope.database}` : scope.map });
+    }
     return [profile.id, { catalog, scopes }];
   }));
   const canonical = new Set<string>();
@@ -105,6 +137,20 @@ export function Explorer({ onProfile, updatesConfigured }: {
     }));
   const listingActions = useSidebarListings(targets);
   const { listings, matches: keyMatches } = useLoadedKeySearch(term, canonical);
+  useEffect(() => {
+    if (!created) return;
+    const { id, scope, entry } = created;
+    const listing = listings[listingKey(id, unfiltered(scope))];
+    const catalog = catalogs[id];
+    const inCatalog = scope.kind === 'memcached' || (scope.kind === 'redis'
+      ? profiles.some((profile) => profile.id === id && profile.database === scope.database)
+        || catalog?.databases?.some(({ database }) => database === scope.database)
+      : catalog?.maps?.includes(scope.map));
+    // Keep the confirmed write visible while a newly opened scope loads.
+    if (inCatalog && listing?.entries.some((item) => item.binary === entry.binary)) {
+      setCreated((latest) => latest === created ? undefined : latest);
+    }
+  }, [catalogs, created, listings, profiles]);
   function matches(profile: ConnectionProfile) {
     return [profile.name, profile.host, profile.username].some((field) => field.toLocaleLowerCase().includes(term))
       || folders.some((folder) => folder.connectionId === profile.id && folder.name.toLocaleLowerCase().includes(term))
@@ -171,6 +217,12 @@ export function Explorer({ onProfile, updatesConfigured }: {
     };
   }
 
+  const tree = flattenTree([...groups.flatMap(renderGroup), ...ungrouped.map(renderProfile), saved.rowsFor(null, 'workspace')]);
+  const revealCreated = created && !term ? {
+    index: tree.indexOfKey(listingKey(created.id, unfiltered(created.scope)), created.entry),
+    request: created,
+  } : undefined;
+
   return (
     <nav className="shell-sidebar" aria-label="Explorer" data-testid="explorer-sidebar"
       style={{ width: `clamp(${SIDEBAR_MIN_WIDTH}px, ${sidebarWidth}px, min(${SIDEBAR_MAX_WIDTH}px, 55vw))` }}>
@@ -182,7 +234,7 @@ export function Explorer({ onProfile, updatesConfigured }: {
           <button type="button" className="sidebar-header-action" aria-label="Add a connection" title="Add a connection"
             onClick={() => onProfile(null, true)}><Icon name="plus" /></button>
           <button type="button" className="sidebar-header-action" aria-label="Create group" title="Create group"
-            onClick={() => { setError(''); setNameAction({ kind: 'new-group' }); }}><Icon name="folder" /></button>
+            onClick={() => { setError(''); setNameAction({ kind: 'new-group' }); }}><span data-tree-icon="folder"><Icon name="folder" /></span></button>
         </div>
       </header>
       <div className="explorer-search">
@@ -197,9 +249,7 @@ export function Explorer({ onProfile, updatesConfigured }: {
           <button type="button" className="btn" onClick={() => onProfile(null, true)}><Icon name="plus" /> Add a connection</button>
         </div>
       )}
-      <VirtualTree tree={flattenTree([
-        ...groups.flatMap(renderGroup), ...ungrouped.map(renderProfile), saved.rowsFor(null, 'workspace'),
-      ])} />
+      <VirtualTree tree={tree} reveal={revealCreated} />
       {saved.dialogs}
       <footer className="sidebar-footer">
         <button type="button" className="btn btn-quiet" onClick={() => open('settings')}><Icon name="settings" /> Settings</button>
@@ -263,7 +313,7 @@ export function Explorer({ onProfile, updatesConfigured }: {
           }) },
         ]),
       },
-      content: () => <><span className="tree-chevron"><Chevron open={expanded} /></span><Icon name="folder" />
+      content: () => <><span className="tree-chevron"><Chevron open={expanded} /></span><span data-tree-icon="folder"><Icon name="folder" /></span>
         <span className="tree-name">{group.name}</span></>,
     }];
   }
@@ -287,7 +337,9 @@ export function Explorer({ onProfile, updatesConfigured }: {
     const status = state?.status ?? 'disconnected';
     const active = status === 'connected' || status === 'connecting';
     const expanded = !!term || profileOpen(profile.id) || status === 'error' || status === 'connecting';
-    const selected = !selectedGroup && selectedProfileId === profile.id;
+    // An open Keys tab marks its own row, or its server while that row is folded away.
+    const keysTab = activeTab?.kind === 'keys' && activeTab.connectionId;
+    const selected = !selectedGroup && (keysTab ? keysTab === profile.id && !expanded : selectedProfileId === profile.id);
     const id = `profile:${profile.id}`;
     const toggle = () => {
       if (term) return;
@@ -306,6 +358,9 @@ export function Explorer({ onProfile, updatesConfigured }: {
     const toolbarScope = catalog?.scopes.find(({ scope }) => scope.kind === 'memcached'
       || (scope.kind === 'redis' && scope.database === profile.database))?.scope;
     const entry = connected.find(({ profile: item }) => item.id === profile.id);
+    const canCreate = status === 'connected' && !profile.readOnly;
+    const newKey = () => openKeys(profile, toolbarScope ?? (profile.serverType === 'hazelcast'
+      ? undefined : profile.serverType === 'memcached' ? { kind: 'memcached' } : { kind: 'redis', database: profile.database }), 'create');
     const refresh = () => {
       setCollapsed((previous) => { const next = new Map(previous); next.delete(profile.id); return next; });
       if (!entry) return;
@@ -349,6 +404,7 @@ export function Explorer({ onProfile, updatesConfigured }: {
           ...(status === 'connected' ? [
             ...(toolbarScope ? scopeMenu(profile, toolbarScope, refresh) : [
               { label: 'Open Keys', onSelect: () => openKeys(profile) }, { label: 'Refresh', onSelect: refresh },
+              ...(canCreate ? [{ label: 'New key', onSelect: newKey }] : []),
             ]),
           ] : []),
           { label: 'Edit Connection…', onSelect: edit },
@@ -363,11 +419,12 @@ export function Explorer({ onProfile, updatesConfigured }: {
       content: (focused) => <>
         <Disclosure expanded={expanded} label={profile.name} toggle={toggle} />
         <ProfileDot color={profile.color ?? 'var(--color-success)'} status={status} />
-        <span className="tree-name" title={profileEndpoint(profile)}>{profile.name} <small>· {SERVER_LABELS[profile.serverType]}</small></span>
+        <span className="tree-name" title={profileEndpoint(profile)}>{profile.name} <small data-server-kind={profile.serverType}>· {SERVER_LABELS[profile.serverType]}</small></span>
         <button type="button" className={status === 'connected' ? 'btn btn-quiet tree-connect' : 'btn tree-connect'}
-          tabIndex={focused ? 0 : -1} disabled={connectDisabled}
-          title={connectDisabled ? 'Save or discard profile changes to connect.' : undefined}
-          onClick={(event) => { event.stopPropagation(); connect(); }}>{actionLabel}</button>
+          tabIndex={focused ? 0 : -1} aria-label={actionLabel} disabled={connectDisabled}
+          title={connectDisabled ? 'Save or discard profile changes to connect.' : actionLabel}
+          onClick={(event) => { event.stopPropagation(); connect(); }}><span>{actionLabel}</span><Icon name="connection" /></button>
+        {canCreate && <NewKeyButton compact tabIndex={focused ? 0 : -1} onOpen={newKey} />}
         <button type="button" className="sidebar-header-action tree-edit" aria-label={`Connection settings for ${profile.name}`}
           title="Edit connection" tabIndex={focused ? 0 : -1} onClick={(event) => { event.stopPropagation(); edit(); }}><Icon name="settings" /></button>
       </>,
@@ -397,13 +454,19 @@ export function Explorer({ onProfile, updatesConfigured }: {
       });
     };
     const accessibleLabel = scope.kind === 'redis' ? `Database ${label}` : `Map ${label}`;
-    return { id: key, label: accessibleLabel, expanded, toggle, activate: () => openKeys(profile, scope),
+    const activeScope = activeTab?.keyTarget?.scope ?? activeTab?.inlineKey?.scope ?? activeTab?.keyScope
+      ?? (profile.serverType === 'redis' || profile.serverType === 'valkey' ? { kind: 'redis' as const, database: profile.database } : undefined);
+    const selected = activeTab?.kind === 'keys' && activeTab.connectionId === profile.id && !!activeScope && scopeKey(activeScope) === scopeKey(scope)
+      && !(selectedKey && expanded);
+    return { id: key, label: accessibleLabel, expanded, selected, toggle, activate: () => openKeys(profile, scope),
       title: count == null ? label : `${label} · ${formatNumber(count)} ${count === 1 ? 'key' : 'keys'}`,
       description: count == null ? undefined : `${formatNumber(count)} ${count === 1 ? 'key' : 'keys'}`,
       children: expanded ? scopeChildren(profile, scope) : undefined,
       props: { onContextMenu: (event) => showMenu(event, scopeMenu(profile, scope, () => refreshScope(profile, scope))) },
-      content: () => <><Disclosure expanded={expanded} label={label} toggle={toggle} /><Icon name="database" />
-        <span className="tree-name">{label}</span>{count != null && <small>{formatNumber(count)}</small>}</>,
+      content: (focused) => <><Disclosure expanded={expanded} label={label} toggle={toggle} />
+        <span data-tree-icon={scope.kind === 'redis' ? 'database' : 'map'}><Icon name="database" /></span>
+        <span className="tree-name">{label}</span>{count != null && <small className="tree-scope-count">{formatNumber(count)}</small>}
+        {!profile.readOnly && <NewKeyButton compact tabIndex={focused ? 0 : -1} onOpen={() => openKeys(profile, scope, 'create')} />}</>,
     };
   }
 
@@ -411,7 +474,10 @@ export function Explorer({ onProfile, updatesConfigured }: {
     const key = listingKey(profile.id, unfiltered(scope));
     const listing = listings[key] ?? emptyListing;
     const expanded = prefixes.get(key) ?? emptyPrefixes;
-    const entries = term ? keyMatches?.[key] ?? emptyListing.entries : listing.prefixOrder ?? sidebarOrder(listing.entries);
+    const loaded = term ? keyMatches?.[key] ?? emptyListing.entries : listing.prefixOrder ?? sidebarOrder(listing.entries);
+    const createdEntry = !term && created?.id === profile.id && scopeKey(created.scope) === scopeKey(scope) ? created.entry : undefined;
+    const entries = createdEntry && !loaded.some((entry) => entry.binary === createdEntry.binary)
+      ? mergeEntries(loaded, [createdEntry], true) : loaded;
     const names = sidebarKeyRows(entries, scope.kind !== 'hazelcast', expanded, !!term);
     const children: TreeChild[] = [{ id: key, keys: names, node: (row) => {
       const id = key + ':' + row.id;
@@ -423,20 +489,26 @@ export function Explorer({ onProfile, updatesConfigured }: {
         };
         return { id, label, expanded: open, toggle, activate: toggle,
           description: `${formatNumber(row.count)} loaded keys`,
-          content: () => <><span className="tree-chevron"><Chevron open={open} /></span><Icon name="folder" />
+          content: () => <><span className="tree-chevron"><Chevron open={open} /></span><span data-tree-icon="folder"><Icon name="folder" /></span>
             <span className="tree-name">{label}</span><small>{formatNumber(row.count)}</small></>,
         };
       }
       const name = displayName(row.entry, row.offset, true);
       const fullName = displayName(row.entry, 0, true);
       const openValue = (action?: 'delete') => useWorkspaceStore.getState().openValue(profile.id, { scope, entry: row.entry, action });
-      return { id, label: name, title: fullName, observe: { id: profile.id, scope, entry: row.entry }, activate: () => { openValue(); },
+      const selected = activeTab?.connectionId === profile.id && selectedKey?.entry.binary === row.entry.binary
+        && scopeKey(selectedKey.scope) === scopeKey(scope);
+      return { id, label: name, title: fullName, selected, observe: { id: profile.id, scope, entry: row.entry }, activate: () => { openValue(); },
         props: { onContextMenu: (event) => showMenu(event, [
           { label: 'Open Key', onSelect: () => openValue() },
           { label: 'Copy name', onSelect: () => run(() => copyName(row.entry, scope)) },
           ...(!profile.readOnly ? [{ label: 'Delete…', danger: true, onSelect: () => openValue('delete') }] : []),
         ]) },
-        content: () => <><span className="tree-chevron" /><Icon name="key" /><span className="tree-name">{name}</span></>,
+        content: (_, metadata) => {
+          const type = row.entry.keyType ?? (metadata?.exists ? metadata.kind : row.entry.snapshot?.kind);
+          return <><span className="tree-chevron" /><span data-tree-icon="key"><Icon name="key" /></span>
+            <span className="tree-name">{name}</span>{type && <KeyTypeBadge type={type} />}</>;
+        },
       };
     } }];
     if (term) return children;
@@ -445,7 +517,12 @@ export function Explorer({ onProfile, updatesConfigured }: {
     else if (listing.page?.hasMore || listing.stopped) children.push(messageRow(key + ':more', 'Load more',
       () => listing.stopped ? listingActions.refresh(key) : listingActions.next(key)));
     else if (listing.page?.capped) children.push(messageRow(key + ':limit', 'Key listing limit reached'));
-    else if (!entries.length) children.push(messageRow(key + ':empty', 'No keys found'));
+    else if (!entries.length) {
+      const empty = messageRow(key + ':empty', 'No keys found');
+      children.push(profile.readOnly ? empty : { ...empty, content: (focused) => <>
+        {empty.content(focused)}<NewKeyButton compact tabIndex={focused ? 0 : -1} onOpen={() => openKeys(profile, scope, 'create')} />
+      </> });
+    }
     return children;
   }
 

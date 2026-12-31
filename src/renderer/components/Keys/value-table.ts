@@ -1,7 +1,8 @@
 import { VALUE_MAX_ROWS, type SingleValue, type ValueCell } from '../../../shared/domain/index.js';
 import { formatByteSize } from '../../format-number.js';
 import type { TableColumn, TableSort } from './DataTable.js';
-import { valueJsonText, type JsonNode } from './value-json.js';
+import { jsonCellKind, textCellKind, type CellKind } from './value-kinds.js';
+import { parseValueJson, valueJsonText, type JsonNode } from './value-json.js';
 
 export const jsonColumnsLimit = 100;
 const previewLength = 180;
@@ -43,20 +44,19 @@ export interface ValueRow {
   details(): string;
 }
 
-type CellKind = 'text' | 'number' | 'boolean' | 'null' | 'json';
 export type ValueColumn = TableColumn<string> & { order?: 'number' | 'stream'; numeric?: boolean };
 export interface ValueTableData { columns: ValueColumn[]; rows: ValueRow[]; limited: boolean; total: number }
 
 const collectionColumns: Record<string, ValueColumn[]> = {
-  hash: [{ id: '0', title: 'Field', width: 220 }, { id: '1', title: 'Value', width: 340 }],
+  hash: [{ id: '0', title: 'Field', width: 220, field: true }, { id: '1', title: 'Value', width: 340 }],
   list: [{ id: '0', title: 'Index', width: 100, order: 'number' }, { id: '1', title: 'Value', width: 420 }],
   set: [{ id: '0', title: 'Member', width: 420 }],
   zset: [{ id: '0', title: 'Member', width: 320 }, { id: '1', title: 'Score', width: 130, order: 'number' }],
   stream: [{ id: '0', title: 'ID', width: 190, order: 'stream' }, { id: '1', title: 'Fields', width: 360 }],
 };
 
-function byteLabel(encoded: string, full: boolean) {
-  const { bytes, text } = decodeValueBytes(encoded);
+function byteLabel(encoded: string, full: boolean, decoded = decodeValueBytes(encoded)) {
+  const { bytes, text } = decoded;
   if (text !== undefined) return full ? text : preview(text);
   if (full) return `Hex\n${hexValue(bytes)}`;
   const shown = bytes.subarray(0, 48);
@@ -78,49 +78,70 @@ function cellText(cell: ValueCell, full: boolean): string {
   return cell.value.map(([key, value]) => `Field\n${byteLabel(key, true)}\nValue\n${byteLabel(value, true)}`).join('\n\n');
 }
 
+function collectionTextKind(text: string): CellKind {
+  if (/^\s*(?:\{|\[)/.test(text)) {
+    const kind = text.length > previewLength ? 'unformatted' : parseValueJson(text)?.kind;
+    if (kind === 'array' || kind === 'object' || kind === 'unformatted') return 'json';
+  }
+  return textCellKind(text);
+}
+
 export function collectionTable(kind: string, rows: readonly ValueCell[][]): ValueTableData | undefined {
   const columns = collectionColumns[kind];
   if (!columns) return undefined;
   return {
     columns, total: rows.length, limited: false,
-    rows: rows.map((cells, index) => ({
-      id: String(index),
-      columns: new Map(cells.map((cell, index) => [String(index), cellText(cell, false)])),
-      cellKind: (column) => columns[Number(column)]?.order === 'number' ? 'number' : 'text',
-      columnValue: (column) => {
-        const cell = cells[Number(column)];
-        return cell && cellText(cell, true);
-      },
-      details: () => cells.length === 1 ? cellText(cells[0]!, true)
-        : cells.map((cell, index) => `${columns[index]?.title}\n${cellText(cell, true)}`).join('\n\n'),
-    })),
+    rows: rows.map((cells, index) => {
+      const kinds: CellKind[] = [];
+      const labels = new Map(cells.map((cell, index) => {
+        const decoded = cell.kind === 'bytes' ? decodeValueBytes(cell.value) : undefined;
+        const label = cell.kind === 'bytes' ? byteLabel(cell.value, false, decoded) : cellText(cell, false);
+        kinds[index] = cell.kind === 'omitted' ? 'muted' : decoded && decoded.text === undefined ? 'binary'
+          : columns[index]?.field ? 'field' : columns[index]?.order === 'number' ? 'number'
+            : collectionTextKind(decoded?.text ?? label);
+        return [String(index), label];
+      }));
+      return {
+        id: String(index),
+        columns: labels,
+        cellKind: (column) => kinds[Number(column)],
+        columnValue: (column) => {
+          const cell = cells[Number(column)];
+          return cell && cellText(cell, true);
+        },
+        details: () => cells.length === 1 ? cellText(cells[0]!, true)
+          : cells.map((cell, index) => `${columns[index]?.title}\n${cellText(cell, true)}`).join('\n\n'),
+      };
+    }),
   };
 }
 
 export function jsonTable(source: string, root: JsonNode): ValueTableData | undefined {
   const raw = (node: JsonNode) => source.slice(node.start, node.end);
   const full = (node: JsonNode) => valueJsonText(source, node) ?? raw(node);
-  const kind = (node: JsonNode): CellKind => {
-    if (node.kind !== 'scalar') return 'json';
-    const first = source[node.start];
-    if (first === '"') return 'text';
-    if (first === 'n') return 'null';
-    return first === 't' || first === 'f' ? 'boolean' : 'number';
-  };
+  const kind = (node: JsonNode) => jsonCellKind(source, node);
   const contents = (node: JsonNode) => kind(node) === 'text' ? JSON.parse(raw(node)) as string : raw(node);
-  const snippet = (node: JsonNode) => preview(kind(node) === 'text' ? contents(node)
-    : source.slice(node.start, Math.min(node.end, node.start + previewLength + 1)));
+  const shown = (node: JsonNode): { text: string; kind: CellKind } => {
+    const type = kind(node);
+    if (type === 'text') {
+      const text = contents(node);
+      return { text: preview(text), kind: textCellKind(text) };
+    }
+    return { text: preview(source.slice(node.start, Math.min(node.end, node.start + previewLength + 1))), kind: type };
+  };
   if (root.kind === 'object') {
     return {
       columns: collectionColumns.hash!.map((column) => column.id === '1'
         ? { ...column, numeric: root.fields.some((field) => kind(field.value) === 'number') } : column), total: root.fields.length, limited: root.fields.length > VALUE_MAX_ROWS,
-      rows: root.fields.slice(0, VALUE_MAX_ROWS).map((field, index) => ({
-        id: String(index),
-        columns: new Map([['0', preview(field.key)], ['1', snippet(field.value)]]),
-        cellKind: (column) => column === '0' ? 'text' : kind(field.value),
-        columnValue: (column) => column === '0' ? field.key : contents(field.value),
-        details: () => `${field.token}\n${full(field.value)}`,
-      })),
+      rows: root.fields.slice(0, VALUE_MAX_ROWS).map((field, index) => {
+        const cell = shown(field.value);
+        return {
+          id: String(index), columns: new Map([['0', preview(field.key)], ['1', cell.text]]),
+          cellKind: (column) => column === '0' ? 'field' : cell.kind,
+          columnValue: (column) => column === '0' ? field.key : contents(field.value),
+          details: () => `${field.token}\n${full(field.value)}`,
+        };
+      }),
     };
   }
   if (root.kind !== 'array' || !root.items.length || !root.items.every((item) => item.kind === 'object')) return undefined;
@@ -129,7 +150,7 @@ export function jsonTable(source: string, root: JsonNode): ValueTableData | unde
   const rows = root.items.slice(0, VALUE_MAX_ROWS).map((item, index) => {
     const counts = new Map<string, number>();
     const columns = new Map<string, string>();
-    const nodes = new Map<string, JsonNode>();
+    const nodes = new Map<string, { node: JsonNode; kind: CellKind }>();
     for (const field of item.fields) {
       const number = (counts.get(field.key) ?? 0) + 1;
       counts.set(field.key, number);
@@ -140,23 +161,23 @@ export function jsonTable(source: string, root: JsonNode): ValueTableData | unde
           continue;
         }
         const label = preview(field.key) || 'Empty name';
-        fields.set(id, { id, title: number === 1 ? label : `${label} (${number})`, width: 180 });
+        fields.set(id, { id, title: number === 1 ? label : `${label} (${number})`, width: 180, field: true });
       }
-      if (kind(field.value) === 'number') fields.get(id)!.numeric = true;
-      nodes.set(id, field.value);
-      columns.set(id, snippet(field.value));
+      const cell = shown(field.value);
+      if (cell.kind === 'number') fields.get(id)!.numeric = true;
+      nodes.set(id, { node: field.value, kind: cell.kind });
+      columns.set(id, cell.text);
     }
     return {
       id: String(index), columns, details: () => full(item),
       cellKind: (column: string) => {
         if (column === 'index') return 'number';
-        const node = nodes.get(column);
-        return node && kind(node);
+        return nodes.get(column)?.kind;
       },
       columnValue: (column: string) => {
         if (column === 'index') return String(index);
-        const node = nodes.get(column);
-        return node && contents(node);
+        const cell = nodes.get(column);
+        return cell && contents(cell.node);
       },
     };
   });

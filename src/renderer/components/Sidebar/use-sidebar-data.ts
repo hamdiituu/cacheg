@@ -44,8 +44,8 @@ export function useSidebarCatalogs(open: ConnectedProfile[]) {
   useEffect(() => {
     const currentRequests = requests.current;
     const pending = new Map<string, number>();
-    const unsubscribe = onKeyChange(({ id, scope }) => {
-      if (scope.kind !== 'redis') return;
+    const unsubscribe = onKeyChange(({ id, scope, created }) => {
+      if (scope.kind !== 'redis' && !(scope.kind === 'hazelcast' && created)) return;
       window.clearTimeout(pending.get(id));
       pending.set(id, window.setTimeout(() => {
         pending.delete(id);

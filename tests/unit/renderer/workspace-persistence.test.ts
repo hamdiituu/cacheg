@@ -25,6 +25,7 @@ it('persists scoped Keys tabs without sidebar value tabs or names', () => {
   const state = useWorkspaceStore.getState();
   const scope = { kind: 'redis' as const, database: 4 };
   const browser = state.openKeys('profile', scope);
+  state.updateTab(browser, { inlineKey: { scope, entry: { binary: 'transient:inline:key' } } });
   const value = state.openValue('profile', { scope, entry: { binary: 'transient:key' } });
   state.setTabPinned(value, true);
   state.moveTab(value, { group: 0, edge: 'right' });
@@ -32,6 +33,7 @@ it('persists scoped Keys tabs without sidebar value tabs or names', () => {
   expect(snapshot.tabs.find((tab) => tab.id === browser)?.keyScope).toEqual(scope);
   expect(snapshot.tabs.some((tab) => tab.id === value)).toBe(false);
   expect(JSON.stringify(snapshot)).not.toContain('transient:key');
+  expect(JSON.stringify(snapshot)).not.toContain('transient:inline:key');
   expect(snapshot.groups.flatMap((group) => group.ids)).toEqual(snapshot.tabs.map((tab) => tab.id));
   expect(ipcSchemas['cacheg:workspace:save'].parse({ state: snapshot }).state).toEqual(snapshot);
 });

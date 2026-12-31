@@ -13,6 +13,7 @@ use crate::storage::ConnectionFields;
 pub(crate) const BATCH: usize = 32;
 const PREFIX: usize = 1024;
 const ITEMS: usize = 4;
+const JSON_DOCUMENT: u64 = 64 * 1024;
 
 #[derive(Deserialize)]
 pub(crate) struct Input {
@@ -171,6 +172,7 @@ async fn strings(
                     "zset" => Some("zset"),
                     "set" => Some("set"),
                     "stream" => Some("stream"),
+                    redis::JSON => Some(redis::JSON),
                     _ => None,
                 };
                 if let Some(kind) = kind {
@@ -203,6 +205,27 @@ async fn strings(
 
 fn collection(socket: &mut resp::Connection, key: &[u8], kind: &'static str) -> resp::Result<Preview> {
     use resp::{Failure, Reply};
+
+    if kind == redis::JSON {
+        // The server serializes the whole document, so ask only for small ones.
+        match socket.query(::redis::cmd("MEMORY").arg("USAGE").arg(key), 64)? {
+            Reply::Nil => return Ok(Preview::Gone),
+            size => {
+                if size.nonnegative()? > JSON_DOCUMENT {
+                    return Ok(Preview::Large);
+                }
+            }
+        }
+        return Ok(match socket.query(::redis::cmd("JSON.GET").arg(key), JSON_DOCUMENT as usize)? {
+            Reply::Bytes(bytes) => {
+                let mut value = Single::new(&bytes[..bytes.len().min(PREFIX)]);
+                value.truncated = bytes.len() > PREFIX;
+                Preview::Single { value }
+            }
+            Reply::Nil => Preview::Gone,
+            _ => Preview::Large,
+        });
+    }
 
     let command = match kind {
         "hash" | "set" => ::redis::cmd(if kind == "hash" { "HSCAN" } else { "SSCAN" })

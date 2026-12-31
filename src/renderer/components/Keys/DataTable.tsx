@@ -7,7 +7,7 @@ const minWidth = 88;
 const maxWidth = 960;
 
 export type TableSort<C extends string> = { column: C; direction: 'ascending' | 'descending' };
-export type TableColumn<C extends string> = { id: C; title: string; width: number; hint?: string };
+export type TableColumn<C extends string> = { id: C; title: string; width: number; hint?: string; field?: boolean };
 
 interface Props<Row, C extends string> {
   label: string;
@@ -132,7 +132,7 @@ export function DataTable<Row, C extends string>({
             const { id: key, title } = column;
             const direction = sort?.column === key ? sort.direction : undefined;
             return <th key={key} scope="col" aria-sort={direction}>
-              <button type="button" className="keys-sort-button" title={column.hint}
+              <button type="button" className={column.field ? "keys-sort-button keys-table-field" : "keys-sort-button"} title={column.hint}
                 onClick={() => onSort({ column: key, direction: direction === 'ascending' ? 'descending' : 'ascending' })}>
                 {title}{direction && <span aria-hidden="true">{direction === 'ascending' ? ' ↑' : ' ↓'}</span>}
               </button>

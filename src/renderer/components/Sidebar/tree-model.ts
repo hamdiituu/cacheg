@@ -1,5 +1,5 @@
 import type { HTMLAttributes, ReactNode } from 'react';
-import type { KeyScope } from '../../../shared/domain/index.js';
+import type { KeyMetadata, KeyScope } from '../../../shared/domain/index.js';
 import type { keyRows, KeyRow, KeyEntry } from '../Keys/key-names.js';
 
 export type TreeNode = {
@@ -13,7 +13,7 @@ export type TreeNode = {
   children?: TreeChild[];
   activate?(): void;
   toggle?(): void;
-  content(active: boolean): ReactNode;
+  content(active: boolean, metadata?: KeyMetadata | null): ReactNode;
   props?: HTMLAttributes<HTMLDivElement>;
 };
 
@@ -63,6 +63,11 @@ export function flattenTree(roots: TreeChild[]) {
 
   return {
     length,
+    indexOfKey(range: string, entry: KeyEntry) {
+      const segment = ranges.get(range);
+      const index = segment?.range.keys.indexOf({ id: 'key:' + entry.binary, depth: 0, offset: 0, parent: -1, entry }) ?? -1;
+      return index < 0 || !segment ? -1 : segment.start + index;
+    },
     indexOf(row: FlatRow) {
       if (!row.range || !row.key) return nodes.get(row.node.id) ?? -1;
       const segment = ranges.get(row.range);

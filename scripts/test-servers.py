@@ -158,6 +158,23 @@ def redis_fixtures(binary, label, work, env, add):
     return plain_server
 
 
+def json_stand_in(binary, work, env, add):
+    """Load a small test module that acts like the JSON module on this Valkey build."""
+    compiler = shutil.which("cc")
+    headers = Path(binary).parent
+    if not compiler or not (headers / "valkeymodule.h").is_file():
+        print("SKIP json stand-in: needs a C compiler and a Valkey source build", flush=True)
+        return
+    module = work / "json.so"
+    linker = ["-undefined", "dynamic_lookup"] if sys.platform == "darwin" else []
+    subprocess.run([compiler, "-shared", "-fPIC", "-fno-common", *linker, "-I", str(headers), "-o", str(module),
+                    str(BACKEND / "tests/c/json_stand_in.c")], check=True)
+    port, = free_ports(1)
+    add("valkey-json", [binary, "--bind", "127.0.0.1", "--protected-mode", "yes", "--save", "", "--appendonly", "no",
+                        "--dir", str(work), "--port", str(port), "--loadmodule", str(module)], [port])
+    env["CACHEG_TEST_JSON"] = f"127.0.0.1:{port}"
+
+
 def hazelcast_fixtures(jar, work, env, add):
     java = shutil.which("java")
     if not java:
@@ -301,6 +318,8 @@ def main(work):
                            CACHEG_TEST_MEMCACHED_REFUSED=f"127.0.0.1:{refused}")
             else:
                 plain = redis_fixtures(binary, label, work, env, add)
+                if label == "valkey":
+                    json_stand_in(binary, work, env, add)
                 if restart is None:
                     restart = plain
                     env.update(CACHEG_TEST_RESTART=work.joinpath("redis-control").as_posix(),

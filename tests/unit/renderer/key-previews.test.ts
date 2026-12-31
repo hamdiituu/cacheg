@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { KeyPreview } from '../../../src/shared/domain/index.js';
-import { KeyPreviewCache, previewLabel, projectPreviews } from '../../../src/renderer/components/Keys/key-previews.js';
+import { KeyPreviewCache, previewColumn, previewLabel, projectPreviews } from '../../../src/renderer/components/Keys/key-previews.js';
 import { checkValue, formatDraft, initialExpiry, initialValue, savedDraft, ttlDuration, ttlUnits } from '../../../src/renderer/components/Keys/value-edit.js';
 
 const single = (text: string, truncated = false): KeyPreview => ({
@@ -64,4 +64,24 @@ it('uses the current remaining TTL and converts accepted units exactly', () => {
   expect(ttlDuration('1.005', 'seconds', 'memcached')).toBeUndefined();
   expect(ttlDuration('0.1', 'minutes', 'memcached')).toBe('6');
   expect(ttlDuration('36500000', 'days', 'redis')).toBeUndefined();
+});
+
+it('leaves a field cell blank when the checked key has no JSON object', () => {
+  const cache = new KeyPreviewCache();
+  const column = '["field",1]';
+  for (const [key, text] of [['text', 'plain'], ['number', '123'], ['array', '[{"field":1}]'], ['null', 'null'], ['empty', '{"field":""}']]) {
+    cache.add(key!, single(text!), []);
+  }
+  cache.add('collection', { status: 'collection', kind: 'list', rows: [[{ kind: 'text', value: 'row' }]] }, []);
+  expect(['text', 'number', 'array', 'null', 'collection'].map((key) => previewLabel(cache.records.get(key), column)))
+    .toEqual(['', '', '', '', '']);
+  expect(previewLabel(cache.records.get('empty'), column)).toBe('Empty');
+  expect(projectPreviews(['text', 'empty'].map((binary) => ({ binary })), cache, new Map([[column, { mode: 'equals', text: '' }]])))
+    .toEqual([{ binary: 'empty' }]);
+});
+
+it('labels raw serializer bytes as hexadecimal even when the bytes are printable', () => {
+  const cache = new KeyPreviewCache();
+  cache.add('opaque', { status: 'single', value: { rawOnly: true, bytes: btoa('Ab'), truncated: false } }, []);
+  expect(previewLabel(cache.records.get('opaque'), previewColumn)).toBe('Hex 41 62');
 });

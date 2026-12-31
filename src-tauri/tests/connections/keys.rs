@@ -181,7 +181,7 @@ async fn mock_redis(listener: TcpListener, scans: mpsc::UnboundedSender<Scan>) {
             while let Ok(Some(args)) = command(&mut socket).await {
                 let response = match args[0].as_slice() {
                     b"PING" => b"+PONG\r\n".to_vec(),
-                    b"HELLO" | b"INFO" => b"-NOPERM fixture\r\n".to_vec(),
+                    b"HELLO" | b"INFO" | b"COMMAND" => b"-NOPERM fixture\r\n".to_vec(),
                     b"SCAN" => {
                         let (response, on_response) = oneshot::channel();
                         let (closed, on_close) = oneshot::channel();
@@ -735,7 +735,7 @@ async fn stop_closes_an_in_flight_value_transport() {
                 while let Ok(Some(args)) = command(&mut socket).await {
                     let response: &[u8] = match args[0].as_slice() {
                         b"PING" => b"+PONG\r\n",
-                        b"HELLO" | b"INFO" => b"-NOPERM fixture\r\n",
+                        b"HELLO" | b"INFO" | b"COMMAND" => b"-NOPERM fixture\r\n",
                         b"CLIENT" => b"+OK\r\n",
                         b"TYPE" => b"+string\r\n",
                         b"PTTL" => b":-1\r\n",

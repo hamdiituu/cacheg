@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { JSON_KEY_TYPE } from '../../../shared/domain/index.js';
 import { durationUnits, sizeUnits, type KeyColumn, type KeyFilters } from './key-table.js';
 
 const defaultTypes = ['string', 'hash', 'list', 'set', 'zset', 'stream', 'vectorset'];
@@ -45,7 +46,7 @@ export function KeyFilterEditor({ id, column, title, filters, types, redis, onCh
     </label> : column === 'type' ? <label className="form-field">{title} is
       <select className="form-input" name="value" defaultValue={filters.type ?? ''} autoFocus>
         <option value="">Any type</option>
-        {options.map((type) => <option key={type}>{type}</option>)}
+        {options.map((type) => <option key={type} value={type}>{type === JSON_KEY_TYPE ? 'JSON' : type}</option>)}
       </select>
     </label> : <>
       <label className="form-field">{title}
