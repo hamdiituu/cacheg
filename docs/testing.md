@@ -135,7 +135,11 @@ Memcached CAS, client flags, exact expiry, binary data and an oversized replace.
 Hazelcast writes cover each editable serializer, conditional replacement and
 removal, and lease-protected expiry changes. A loopback relay cuts connections
 after write dispatch to verify the unknown result and absence of automatic
-retries. An ACL fixture checks Redis and Valkey server-side permission denial.
+retries. The runner creates every Redis and Valkey collection and stream with
+several items and checks refused batches leave no key. JSON documents run on a
+stand-in module (`src-tauri/tests/c`) compiled with `cc` and loaded into the
+local Valkey build, because neither server includes the JSON type. The real
+RedisJSON module and Redis 8 builds with JSON are untested. An ACL fixture checks Redis and Valkey server-side permission denial.
 The Hazelcast Community fixture and unauthenticated Memcached fixture do not
 provide a server ACL mode for equivalent permission tests.
 
@@ -169,3 +173,15 @@ A separate Chromium benchmark pages through 100,000 real Redis keys, then
 filters their JSON field using the table. It samples JavaScript heap and
 backing storage before, during and after the sweep. The real-server runner
 measures IPC and server RSS and the wait observed by another Redis client.
+
+The key colour unit tests check source-preserving tokenization, incomplete and
+invalid JSON, escapes, large numeric tokens, table kinds and 4.5:1 contrast on
+both themes' default, hovered and selected surfaces. The Chromium tests
+exercise both palettes, native draft undo and IME, blank preview fields and
+sidebar selection. They open, scroll and edit a 2 MiB Redis JSON document.
+The browser reports phase wall time and long tasks starting at 50 ms, with
+an upper bound of 120 ms per measured task. Creation coverage includes the
+server, database and map rows, the Keys toolbar and empty state, a 180 px
+sidebar, the new key selection and read-only gating. Hazelcast destination
+selection uses controlled IPC replies. The installed-server runner separately
+checks the real Hazelcast writes.

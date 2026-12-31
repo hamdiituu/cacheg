@@ -1,4 +1,4 @@
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Read as _};
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -19,7 +19,7 @@ pub(crate) enum Reply {
     Binary(String),
     Number(String),
     Boolean(bool),
-    Error(&'static str),
+    Error(String),
     Array(Vec<Reply>),
     Map(Vec<(Reply, Reply)>),
     Set(Vec<Reply>),
@@ -45,7 +45,9 @@ impl Reply {
     pub(crate) fn pairs(&self) -> Option<Vec<(&Self, &Self)>> {
         match self {
             Self::Map(pairs) => Some(pairs.iter().map(|(key, value)| (key, value)).collect()),
-            Self::Array(items) if items.len() % 2 == 0 => Some(items.chunks_exact(2).map(|pair| (&pair[0], &pair[1])).collect()),
+            Self::Array(items) if items.len() % 2 == 0 => {
+                Some(items.as_chunks::<2>().0.iter().map(|[key, value]| (key, value)).collect())
+            }
             _ => None,
         }
     }
@@ -93,7 +95,7 @@ impl Reader<'_> {
     pub(super) fn header(&mut self) -> ReadResult<Vec<u8>> {
         let limit = HEADER.min(self.bytes);
         let mut line = Vec::new();
-        let len = self.input.take(limit as u64 + 1).read_until(b'\n', &mut line)?;
+        let len = (&mut *self.input).take(limit as u64 + 1).read_until(b'\n', &mut line)?;
         self.charge_bytes(len)?;
         if len > HEADER {
             return Err(Problem::Limit);
@@ -172,17 +174,20 @@ impl Reader<'_> {
     }
 }
 
+/// Known refusals get advice. Others keep the server's words: a reply only ever
+/// reaches the console that asked for it.
 pub(super) fn error(body: &[u8]) -> Reply {
-    Reply::Error(match body.split(|&byte| byte == b' ').next().unwrap_or_default() {
-        b"NOPERM" => "Permission denied (NOPERM).",
+    let advice = match body.split(|&byte| byte == b' ').next().unwrap_or_default() {
         b"NOAUTH" => "Authentication required. Change the login in the connection profile.",
-        b"WRONGTYPE" => "This command does not support the key's value type (WRONGTYPE).",
-        b"OOM" => "The server rejected the command because it is out of memory (OOM).",
         b"MOVED" | b"ASK" => "The key is on another cluster node. The console does not follow redirects.",
-        b"CROSSSLOT" => "The keys are in different cluster slots (CROSSSLOT).",
-        b"READONLY" => "This server refused a write (READONLY).",
-        _ => "The server refused the command.",
-    })
+        _ => return Reply::Error(clean(body)),
+    };
+    Reply::Error(advice.into())
+}
+
+pub(super) fn clean(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    text.chars().filter(|ch| !ch.is_control()).take(1024).collect()
 }
 
 pub(super) fn number<T: std::str::FromStr>(bytes: &[u8]) -> ReadResult<T> {
@@ -196,9 +201,7 @@ pub(super) fn exchange<T>(
     budget: (usize, usize),
     parse: impl FnOnce(&mut Reader<'_>) -> ReadResult<T>,
 ) -> ReadResult<T> {
-    connection.exchange(bytes, timeout, |input| {
-        parse(&mut Reader { input, bytes: budget.0, nodes: budget.1 })
-    })?
+    connection.exchange(bytes, timeout, |input| parse(&mut Reader { input, bytes: budget.0, nodes: budget.1 }))?
 }
 
 pub(crate) fn redis(connection: &mut Connection, command: &redis::Cmd, timeout: Duration) -> ReadResult<Reply> {
@@ -206,13 +209,18 @@ pub(crate) fn redis(connection: &mut Connection, command: &redis::Cmd, timeout: 
 }
 
 pub(super) fn redis_with_budget(
-    connection: &mut Connection, command: &redis::Cmd, timeout: Duration, budget: (usize, usize),
+    connection: &mut Connection,
+    command: &redis::Cmd,
+    timeout: Duration,
+    budget: (usize, usize),
 ) -> ReadResult<Reply> {
     exchange(connection, &command.get_packed_command(), timeout, budget, |reader| reader.resp(0))
 }
 
 pub(crate) fn memcached(
-    connection: &mut Connection, request: &[u8], timeout: Duration,
+    connection: &mut Connection,
+    request: &[u8],
+    timeout: Duration,
     parse: impl FnOnce(&mut Reader<'_>) -> ReadResult<Reply>,
 ) -> ReadResult<Reply> {
     exchange(connection, request, timeout, (BYTES, NODES), parse)
@@ -227,11 +235,12 @@ mod tests {
     }
 
     #[test]
-    fn decodes_nested_resp3_and_sanitizes_errors() {
-        let result = read(b"%1\r\n+k\r\n~2\r\n*3\r\n$3\r\n\0\xffx\r\n_\r\n,1.2\r\n-NOPERM private-key\r\n").ok().unwrap();
+    fn decodes_nested_resp3_and_keeps_errors_apart() {
+        let result =
+            read(b"%1\r\n+k\r\n~2\r\n*3\r\n$3\r\n\0\xffx\r\n_\r\n,1.2\r\n-NOPERM private-key\r\n").ok().unwrap();
         assert!(result.failed());
         assert_eq!(serde_json::to_value(result).unwrap()["value"][0][1]["value"][0]["value"][0]["value"], "AP94");
-        assert!(matches!(read(b"!13\r\nERR raw-value\r\n"), Ok(Reply::Error("The server refused the command."))));
+        assert!(matches!(read(b"!13\r\nERR raw\x1bvalue\r\n"), Ok(Reply::Error(text)) if text == "ERR rawvalue"));
     }
 
     #[test]

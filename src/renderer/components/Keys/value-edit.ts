@@ -1,12 +1,19 @@
 import type { EditableKind, EncodedValue, KeyScope, KeyTtl, ValueCell } from '../../../shared/domain/index.js';
-import { VALUE_MAX_BYTES } from '../../../shared/domain/index.js';
+import { JSON_KEY_TYPE, VALUE_MAX_BYTES } from '../../../shared/domain/index.js';
 import { decodeValueBytes } from './value-table.js';
 import { parseValueJson, valueJsonText } from './value-json.js';
 
-export const redisKinds = ['string', 'hash', 'list', 'set', 'zset'] as const;
+export const emptyValue: EncodedValue = { format: 'text', text: '' };
+export const redisKinds = ['string', 'hash', 'list', 'set', 'zset', 'stream'] as const;
 export const hazelcastKinds = ['string', 'byte', 'short', 'integer', 'long', 'float', 'double', 'biginteger', 'bigdecimal', 'boolean', 'json'] as const;
 
+export function createKinds(scope: KeyScope['kind'], json: boolean): readonly EditableKind[] {
+  if (scope === 'memcached') return ['item'];
+  return scope === 'hazelcast' ? hazelcastKinds : json ? [...redisKinds, 'json'] : redisKinds;
+}
+
 export function editableKind(scope: KeyScope, kind?: string): EditableKind | undefined {
+  if (scope.kind === 'redis' && kind === JSON_KEY_TYPE) return 'json';
   const candidate = kind?.toLowerCase();
   const kinds: readonly string[] = scope.kind === 'redis' ? redisKinds : scope.kind === 'hazelcast' ? hazelcastKinds : ['item'];
   return candidate && kinds.includes(candidate) ? candidate as EditableKind : undefined;
@@ -63,6 +70,13 @@ const integerLimits = { byte: 128n, short: 32768n, integer: 2147483648n, long: 9
 
 export function validScore(value: string) {
   return ['inf', '+inf', '-inf'].includes(value) || (decimal.test(value) && Number.isFinite(Number(value)));
+}
+
+export function validStreamId(value: string) {
+  const parts = /^(\d{1,20})(?:-(\d{1,20}))?$/.exec(value);
+  if (!parts) return false;
+  const [ms, seq] = [BigInt(parts[1]!), BigInt(parts[2] ?? 0)];
+  return ms < 2n ** 64n && seq < 2n ** 64n && (ms > 0n || seq > 0n);
 }
 
 export function validHazelcastValue(kind: EditableKind, value: string) {
@@ -124,8 +138,4 @@ export function ttlNote(scope: KeyScope['kind']) {
   return 'The server sets expiry in milliseconds.';
 }
 
-export const kindNames: Record<EditableKind, string> = {
-  string: 'String', hash: 'Hash', list: 'List', set: 'Set', zset: 'Sorted set', item: 'Item',
-  byte: 'Byte', short: 'Short', integer: 'Integer', long: 'Long', float: 'Float', double: 'Double',
-  biginteger: 'BigInteger', bigdecimal: 'BigDecimal', boolean: 'Boolean', json: 'JSON',
-};
+export { keyTypeLabels as kindNames } from './value-kinds.js';

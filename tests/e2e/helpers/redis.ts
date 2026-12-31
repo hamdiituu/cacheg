@@ -1,13 +1,19 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { connect, createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test } from '@playwright/test';
 
-export async function startRedis() {
-  const executable = process.env.CACHEG_REDIS_SERVER || 'redis-server';
+/** `json` runs the local Valkey build with the JSON stand-in from src-tauri/tests/c. */
+export async function startRedis({ json = false } = {}) {
+  const backend = resolve('src-tauri');
+  const valkey = process.env.CACHEG_VALKEY_SERVER || join(backend, '.server/valkey-src/src/valkey-server');
+  const headers = dirname(valkey);
+  test.skip(json && !existsSync(join(headers, 'valkeymodule.h')), 'A Valkey source build was not found');
+  const executable = json ? valkey : process.env.CACHEG_REDIS_SERVER || 'redis-server';
   try {
     execFileSync(executable, ['--version'], { stdio: 'ignore' });
   } catch (error) {
@@ -24,9 +30,16 @@ export async function startRedis() {
   const { port } = reservation.address() as AddressInfo;
   await new Promise<void>((resolve, reject) => reservation.close((error) => error ? reject(error) : resolve()));
   const directory = await mkdtemp(join(tmpdir(), 'cacheg-e2e-redis-'));
+  const modules: string[] = [];
+  if (json) {
+    const file = join(directory, 'json.so');
+    execFileSync('cc', ['-shared', '-fPIC', '-fno-common', ...(process.platform === 'darwin' ? ['-undefined', 'dynamic_lookup'] : []),
+      '-I', headers, '-o', file, join(backend, 'tests/c/json_stand_in.c')]);
+    modules.push('--loadmodule', file);
+  }
   const server = spawn(executable, [
     '--bind', '127.0.0.1', '--protected-mode', 'yes', '--port', String(port),
-    '--dir', directory, '--save', '', '--appendonly', 'no', '--daemonize', 'no',
+    '--dir', directory, '--save', '', '--appendonly', 'no', '--daemonize', 'no', ...modules,
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = new Promise<void>((resolve) => server.once('close', () => resolve()));
   const ready = new Promise<void>((resolve, reject) => {

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { ColouredCell } from './KeyColours.js';
 import { formatNumber } from '../../format-number.js';
 import { DataTable, type TableSort } from './DataTable.js';
 import { compareValueNumbers, isNumericFilter, numberComparisons, projectValues, textComparisons, type ValueFilter, type ValueRow, type ValueTableData } from './value-table.js';
@@ -14,8 +15,7 @@ export function ValueTable({ active, table, selected, onOpen }: {
     renderCell={(row, column, text) => {
       const kind = row.cellKind?.(column);
       if (!row.columns.has(column)) return <span className="value-cell-muted" aria-label="Missing value">—</span>;
-      if (text === '') return <span className="value-cell-muted">Empty</span>;
-      return <span className={`value-cell-${kind ?? 'text'}`}>{text}</span>;
+      return <ColouredCell kind={kind ?? 'text'} text={text} />;
     }}
     selected={selected} onOpen={onOpen} sort={sort} onSort={setSort}
     hint="Filters and sort apply to loaded items only."

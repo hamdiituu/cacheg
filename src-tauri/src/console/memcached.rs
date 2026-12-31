@@ -26,11 +26,7 @@ impl Request {
             }
             Response::Meta => {
                 let header = reader.header()?;
-                if header.starts_with(b"VA ") {
-                    item(reader, header, 1)
-                } else {
-                    Ok(one(header))
-                }
+                if header.starts_with(b"VA ") { item(reader, header, 1) } else { Ok(one(header)) }
             }
             Response::Values | Response::Stats => {
                 let mut items = Vec::new();
@@ -52,7 +48,8 @@ impl Request {
                         }
                         Response::Stats => {
                             let mut parts = header.splitn(3, |&byte| byte == b' ');
-                            if let (Some(b"STAT"), Some(key), Some(value)) = (parts.next(), parts.next(), parts.next()) {
+                            if let (Some(b"STAT"), Some(key), Some(value)) = (parts.next(), parts.next(), parts.next())
+                            {
                                 reader.charge_nodes(2)?;
                                 stats.push((Reply::data(key.to_vec()), scalar(value)));
                             } else {
@@ -87,10 +84,10 @@ fn scalar(bytes: &[u8]) -> Reply {
 
 fn error(header: &[u8]) -> Option<Reply> {
     match header.split(|&byte| byte == b' ').next()? {
-        b"CLIENT_ERROR" | b"SERVER_ERROR" | b"ERROR" => Some(Reply::Error("Memcached refused the command.")),
-        b"NOT_STORED" => Some(Reply::Error("Memcached did not store the item (NOT_STORED).")),
-        b"EXISTS" => Some(Reply::Error("The item's CAS token changed (EXISTS).")),
-        b"NOT_FOUND" => Some(Reply::Error("The item was not found (NOT_FOUND).")),
+        b"CLIENT_ERROR" | b"SERVER_ERROR" | b"ERROR" => Some(Reply::Error(reply::clean(header))),
+        b"NOT_STORED" => Some(Reply::Error("Memcached did not store the item (NOT_STORED).".into())),
+        b"EXISTS" => Some(Reply::Error("The item's CAS token changed (EXISTS).".into())),
+        b"NOT_FOUND" => Some(Reply::Error("The item was not found (NOT_FOUND).".into())),
         _ => None,
     }
 }
@@ -100,7 +97,11 @@ fn one(header: Vec<u8>) -> Reply {
 }
 
 pub(crate) fn request(args: &[Vec<u8>]) -> Result<Request> {
-    let invalid = || AppError::validation("Invalid Memcached arguments. Keys and protocol arguments cannot contain spaces or control bytes.");
+    let invalid = || {
+        AppError::validation(
+            "Invalid Memcached arguments. Keys and protocol arguments cannot contain spaces or control bytes.",
+        )
+    };
     let command = args.first().and_then(|arg| rules::name(arg)).ok_or_else(invalid)?.to_ascii_lowercase();
     let params = &args[1..];
     let mut body = None;
@@ -146,8 +147,8 @@ pub(crate) fn request(args: &[Vec<u8>]) -> Result<Request> {
             if !key(name) {
                 return Err(invalid());
             }
-            let (empty, numeric, opaque) = match command.as_str() {
-                "mg" => (b"bctvslhufk".as_slice(), b"NRT".as_slice(), b"O".as_slice()),
+            let (empty, numeric, opaque): (&[u8], &[u8], &[u8]) = match command.as_str() {
+                "mg" => (b"bctvslhufk", b"NRT", b"O"),
                 "md" => (b"bIk", b"CTx", b"O"),
                 "ma" => (b"bkv", b"CDJNT", b"MO"),
                 _ => (b"bkcs", b"CFT", b"MO"),
@@ -155,11 +156,16 @@ pub(crate) fn request(args: &[Vec<u8>]) -> Result<Request> {
             let mut seen = [false; 128];
             for flag in flags {
                 let Some((&kind, rest)) = flag.split_first() else { return Err(invalid()) };
-                if !argument(flag) || kind >= 128 || seen[kind as usize]
-                    || !(empty.contains(&kind) && rest.is_empty() || numeric.contains(&kind) && uint::<u64>(rest)
+                if !argument(flag)
+                    || kind >= 128
+                    || seen[kind as usize]
+                    || !(empty.contains(&kind) && rest.is_empty()
+                        || numeric.contains(&kind) && uint::<u64>(rest)
                         || opaque.contains(&kind) && !rest.is_empty())
                 {
-                    return Err(AppError::validation("This meta flag is unavailable or has invalid arguments. Quiet replies are disabled."));
+                    return Err(AppError::validation(
+                        "This meta flag is unavailable or has invalid arguments. Quiet replies are disabled.",
+                    ));
                 }
                 seen[kind as usize] = true;
             }
@@ -171,8 +177,12 @@ pub(crate) fn request(args: &[Vec<u8>]) -> Result<Request> {
             }
             Response::Meta
         }
-        "quit" | "watch" | "shutdown" => return Err(AppError::validation("This command closes or takes over the connection.")),
-        _ if rules::contains(MEMCACHED_READ, &command) || rules::contains(MEMCACHED_WRITE, &command) => return Err(invalid()),
+        "quit" | "watch" | "shutdown" => {
+            return Err(AppError::validation("This command closes or takes over the connection."));
+        }
+        _ if rules::contains(MEMCACHED_READ, &command) || rules::contains(MEMCACHED_WRITE, &command) => {
+            return Err(invalid());
+        }
         _ => return Err(AppError::validation("This command is outside the Memcached console's supported list.")),
     };
 
@@ -221,7 +231,9 @@ fn uint<T: std::str::FromStr>(bytes: &[u8]) -> bool {
 }
 
 fn storage_syntax() -> AppError {
-    AppError::validation("Use set/add/replace/append/prepend key flags expiry value, cas key flags expiry token value, or ms key [flags] value.")
+    AppError::validation(
+        "Use set/add/replace/append/prepend key flags expiry value, cas key flags expiry token value, or ms key [flags] value.",
+    )
 }
 
 #[cfg(test)]
@@ -231,12 +243,16 @@ mod tests {
 
     #[test]
     fn length_is_derived_and_header_tokens_cannot_add_commands() {
-        let build = |text| request(&parse::line(text).unwrap());
-        assert_eq!(build(r#"SeT key 0 0 "a\x00\x0d\x0aflush_all""#).unwrap().bytes,
-            b"set key 0 0 13\r\na\0\r\nflush_all\r\n");
+        let build = |text: &str| request(&parse::line(text).unwrap());
+        assert_eq!(
+            build(r#"SeT key 0 0 "a\x00\x0d\x0aflush_all""#).unwrap().bytes,
+            b"set key 0 0 13\r\na\0\r\nflush_all\r\n"
+        );
         assert_eq!(build("cas key 7 0 9 abc").unwrap().bytes, b"cas key 7 0 3 9\r\nabc\r\n");
         assert_eq!(build(r#"ms key F2 """#).unwrap().bytes, b"ms key 0 F2\r\n\r\n");
-        for bad in [r#"get "a\x0d\x0aflush_all""#, "set key 0 0 2 hi", "delete key noreply", "md key q", r#"mg key "O\x0a""#] {
+        for bad in
+            [r#"get "a\x0d\x0aflush_all""#, "set key 0 0 2 hi", "delete key noreply", "md key q", r#"mg key "O\x0a""#]
+        {
             assert!(build(bad).is_err(), "{bad}");
         }
         assert!(build("mg key u v").unwrap().read);

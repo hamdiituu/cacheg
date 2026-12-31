@@ -1,13 +1,14 @@
 use super::reply::Reply;
 use crate::error::{AppError, Result};
 
-const READS: &str = "BITCOUNT BITPOS DBSIZE DUMP ECHO EXISTS EXPIRETIME GEODIST GEOHASH GEOPOS GEOSEARCH GET GETBIT GETRANGE HEXISTS HGET HGETALL HKEYS HLEN HMGET HRANDFIELD HSCAN HSTRLEN HVALS KEYS LINDEX LLEN LPOS LRANGE MGET PEXPIRETIME PTTL RANDOMKEY SCAN SCARD SDIFF SINTER SINTERCARD SISMEMBER SMEMBERS SMISMEMBER SORT_RO SRANDMEMBER SSCAN STRLEN SUNION TIME TTL TYPE XINFO XLEN XPENDING XRANGE XREAD XREVRANGE ZCARD ZCOUNT ZDIFF ZINTER ZINTERCARD ZLEXCOUNT ZMSCORE ZRANDMEMBER ZRANGE ZRANGEBYLEX ZRANGEBYSCORE ZRANK ZREVRANGE ZREVRANGEBYLEX ZREVRANGEBYSCORE ZREVRANK ZSCAN ZSCORE ZUNION";
-const WRITES: &str = "APPEND BITFIELD BITFIELD_RO BITOP BLMOVE BLMPOP BLPOP BRPOP BRPOPLPUSH BZMPOP BZPOPMAX BZPOPMIN COPY DECR DECRBY DEL EXPIRE EXPIREAT GEOADD GEOSEARCHSTORE GETDEL GETEX GETSET HDEL HEXPIRE HEXPIREAT HEXPIRETIME HGETDEL HGETEX HINCRBY HINCRBYFLOAT HMSET HPERSIST HPEXPIRE HPEXPIREAT HPEXPIRETIME HPTTL HSET HSETEX HSETNX HTTL INCR INCRBY INCRBYFLOAT LINSERT LMOVE LMPOP LPOP LPUSH LPUSHX LREM LSET LTRIM MOVE MSET MSETNX PERSIST PEXPIRE PEXPIREAT PFADD PFCOUNT PFMERGE PSETEX RENAME RENAMENX RPOP RPOPLPUSH RPUSH RPUSHX SADD SDIFFSTORE SET SETBIT SETEX SETNX SETRANGE SINTERSTORE SMOVE SORT SPOP SREM SUNIONSTORE TOUCH UNLINK XACK XADD XAUTOCLAIM XCLAIM XDEL XGROUP XREADGROUP XSETID XTRIM ZADD ZDIFFSTORE ZINCRBY ZINTERSTORE ZMPOP ZPOPMAX ZPOPMIN ZRANGESTORE ZREM ZREMRANGEBYLEX ZREMRANGEBYRANK ZREMRANGEBYSCORE ZUNIONSTORE";
+const READS: &str = "HEXPIRETIME HPEXPIRETIME HPTTL HTTL JSON.ARRLEN JSON.GET JSON.MGET JSON.OBJKEYS JSON.OBJLEN JSON.STRLEN JSON.TYPE LASTSAVE LCS ROLE VCARD VDIM VEMB VGETATTR VINFO VISMEMBER VLINKS VRANDMEMBER VSIM BITCOUNT BITPOS DBSIZE DUMP ECHO EXISTS EXPIRETIME GEODIST GEOHASH GEOPOS GEOSEARCH GET GETBIT GETRANGE HEXISTS HGET HGETALL HKEYS HLEN HMGET HRANDFIELD HSCAN HSTRLEN HVALS KEYS LINDEX LLEN LPOS LRANGE MGET PEXPIRETIME PTTL RANDOMKEY SCAN SCARD SDIFF SINTER SINTERCARD SISMEMBER SMEMBERS SMISMEMBER SORT_RO SRANDMEMBER SSCAN STRLEN SUNION TIME TTL TYPE XINFO XLEN XPENDING XRANGE XREAD XREVRANGE ZCARD ZCOUNT ZDIFF ZINTER ZINTERCARD ZLEXCOUNT ZMSCORE ZRANDMEMBER ZRANGE ZRANGEBYLEX ZRANGEBYSCORE ZRANK ZREVRANGE ZREVRANGEBYLEX ZREVRANGEBYSCORE ZREVRANK ZSCAN ZSCORE ZUNION";
+const WRITES: &str = "JSON.ARRAPPEND JSON.ARRINSERT JSON.ARRPOP JSON.ARRTRIM JSON.CLEAR JSON.DEL JSON.MERGE JSON.MSET JSON.NUMINCRBY JSON.SET JSON.STRAPPEND JSON.TOGGLE PUBLISH SPUBLISH VADD VREM VSETATTR WAIT APPEND BITFIELD BITFIELD_RO BITOP BLMOVE BLMPOP BLPOP BRPOP BRPOPLPUSH BZMPOP BZPOPMAX BZPOPMIN COPY DECR DECRBY DEL EXPIRE EXPIREAT GEOADD GEOSEARCHSTORE GETDEL GETEX GETSET HDEL HEXPIRE HEXPIREAT HGETDEL HGETEX HINCRBY HINCRBYFLOAT HMSET HPERSIST HPEXPIRE HPEXPIREAT HSET HSETEX HSETNX INCR INCRBY INCRBYFLOAT LINSERT LMOVE LMPOP LPOP LPUSH LPUSHX LREM LSET LTRIM MOVE MSET MSETNX PERSIST PEXPIRE PEXPIREAT PFADD PFCOUNT PFMERGE PSETEX RENAME RENAMENX RPOP RPOPLPUSH RPUSH RPUSHX SADD SDIFFSTORE SET SETBIT SETEX SETNX SETRANGE SINTERSTORE SMOVE SORT SPOP SREM SUNIONSTORE TOUCH UNLINK XACK XADD XAUTOCLAIM XCLAIM XDEL XGROUP XREADGROUP XSETID XTRIM ZADD ZDIFFSTORE ZINCRBY ZINTERSTORE ZMPOP ZPOPMAX ZPOPMIN ZRANGESTORE ZREM ZREMRANGEBYLEX ZREMRANGEBYRANK ZREMRANGEBYSCORE ZUNIONSTORE";
 const ADMIN: &str = "BGREWRITEAOF BGSAVE FAILOVER FLUSHALL FLUSHDB REPLICAOF SAVE SHUTDOWN SLAVEOF SWAPDB";
 const TRANSACTION: &str = "MULTI EXEC DISCARD WATCH UNWATCH";
 const TAKEOVER: &str = "MONITOR SUBSCRIBE PSUBSCRIBE SSUBSCRIBE UNSUBSCRIBE PUNSUBSCRIBE SUNSUBSCRIBE SYNC PSYNC HELLO RESET QUIT REPLCONF";
 const SCRIPTS: &str = "EVAL EVAL_RO EVALSHA EVALSHA_RO FCALL FCALL_RO";
-const FAMILY: &str = "ACL CLIENT CLUSTER COMMAND CONFIG DEBUG FUNCTION OBJECT MEMORY PUBSUB SCRIPT XGROUP XINFO";
+const FAMILY: &str =
+    "ACL CLIENT CLUSTER COMMAND CONFIG DEBUG FUNCTION OBJECT MEMORY PUBSUB SCRIPT SLOWLOG XGROUP XINFO";
 const REDIS_FIXED: &str = "PING INFO SELECT";
 pub(super) const MEMCACHED_READ: &str = "get gets mg me stats version";
 pub(super) const MEMCACHED_WRITE: &str = "set add replace append prepend cas delete incr decr touch ms md ma flush_all";
@@ -17,8 +18,10 @@ pub(super) fn contains(words: &str, name: &str) -> bool {
 }
 
 pub(super) fn name(bytes: &[u8]) -> Option<String> {
-    (!bytes.is_empty() && bytes.len() <= 48 && bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(byte)))
-        .then(|| bytes.iter().map(|byte| byte.to_ascii_uppercase() as char).collect())
+    (!bytes.is_empty()
+        && bytes.len() <= 48
+        && bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(byte)))
+    .then(|| bytes.iter().map(|byte| byte.to_ascii_uppercase() as char).collect())
 }
 
 pub(super) struct RedisRule {
@@ -47,9 +50,14 @@ pub(super) fn redis(args: &[Vec<u8>]) -> Result<RedisRule> {
 
     match command.as_str() {
         "AUTH" => return refused("Change the login in the connection profile. AUTH is disabled in the console."),
-        "MODULE" | "SENTINEL" | "MIGRATE" => return refused("This server administration command is unavailable in the console."),
+        "MODULE" | "SENTINEL" | "MIGRATE" => {
+            return refused("This server administration command is unavailable in the console.");
+        }
         "SELECT" => {
-            select = args.get(1).and_then(|bytes| std::str::from_utf8(bytes).ok()).and_then(|text| text.parse::<i32>().ok())
+            select = args
+                .get(1)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .and_then(|text| text.parse::<i32>().ok())
                 .filter(|db| *db >= 0 && args.len() == 2);
             if select.is_none() {
                 return refused("Use SELECT with one nonnegative database number.");
@@ -58,7 +66,9 @@ pub(super) fn redis(args: &[Vec<u8>]) -> Result<RedisRule> {
         "CLIENT" => match sub {
             "ID" | "INFO" | "LIST" | "GETNAME" | "HELP" => read = true,
             "KILL" | "UNBLOCK" | "PAUSE" | "UNPAUSE" => confirm = true,
-            _ => return refused("This CLIENT operation can change connection behavior and is disabled in the console."),
+            _ => {
+                return refused("This CLIENT operation can change connection behavior and is disabled in the console.");
+            }
         },
         "ACL" => match sub {
             "CAT" | "USERS" | "WHOAMI" | "HELP" => read = true,
@@ -68,17 +78,42 @@ pub(super) fn redis(args: &[Vec<u8>]) -> Result<RedisRule> {
         },
         "CONFIG" => match sub {
             "SET" | "REWRITE" | "RESETSTAT" => confirm = true,
-            "GET" if args.len() >= 3 && args[2..].iter().all(|word| {
-                name(word).is_some_and(|value| contains("MAXMEMORY MAXMEMORY-POLICY DATABASES TIMEOUT TCP-KEEPALIVE", &value))
-            }) => read = true,
+            "GET"
+                if args.len() >= 3
+                    && args[2..].iter().all(|word| {
+                        name(word).is_some_and(|value| {
+                            contains("MAXMEMORY MAXMEMORY-POLICY DATABASES TIMEOUT TCP-KEEPALIVE", &value)
+                        })
+                    }) =>
+            {
+                read = true
+            }
             "HELP" => read = true,
-            _ => return refused("CONFIG GET supports maxmemory, maxmemory-policy, databases, timeout and tcp-keepalive."),
+            _ => {
+                return refused(
+                    "CONFIG GET supports maxmemory, maxmemory-policy, databases, timeout and tcp-keepalive.",
+                );
+            }
         },
         "CLUSTER" => match sub {
-            "INFO" | "NODES" | "SHARDS" | "SLOTS" | "MYID" | "MYSHARDID" | "KEYSLOT" | "COUNTKEYSINSLOT" | "GETKEYSINSLOT"
-                | "COUNT-FAILURE-REPORTS" | "REPLICAS" | "SLAVES" | "LINKS" | "HELP" => read = true,
+            "INFO"
+            | "NODES"
+            | "SHARDS"
+            | "SLOTS"
+            | "MYID"
+            | "MYSHARDID"
+            | "KEYSLOT"
+            | "COUNTKEYSINSLOT"
+            | "GETKEYSINSLOT"
+            | "COUNT-FAILURE-REPORTS"
+            | "REPLICAS"
+            | "SLAVES"
+            | "LINKS"
+            | "HELP" => read = true,
             "ADDSLOTS" | "ADDSLOTSRANGE" | "BUMPEPOCH" | "DELSLOTS" | "DELSLOTSRANGE" | "FAILOVER" | "FLUSHSLOTS"
-                | "FORGET" | "MEET" | "REPLICATE" | "RESET" | "SAVECONFIG" | "SET-CONFIG-EPOCH" | "SETSLOT" => confirm = true,
+            | "FORGET" | "MEET" | "REPLICATE" | "RESET" | "SAVECONFIG" | "SET-CONFIG-EPOCH" | "SETSLOT" => {
+                confirm = true
+            }
             _ => return refused("This CLUSTER operation is unavailable in the console."),
         },
         "SCRIPT" => match sub {
@@ -96,7 +131,14 @@ pub(super) fn redis(args: &[Vec<u8>]) -> Result<RedisRule> {
             _ => return refused("Only DEBUG OBJECT, SDSLEN, DIGEST and HTSTATS are available in the console."),
         },
         "COMMAND" if args.len() == 1 => {
-            return Ok(RedisRule { label: command.clone(), lookup: command, fixed_read: false, may_write: false, confirm: false, select });
+            return Ok(RedisRule {
+                label: command.clone(),
+                lookup: command,
+                fixed_read: false,
+                may_write: false,
+                confirm: false,
+                select,
+            });
         }
         "COMMAND" => match sub {
             "INFO" | "DOCS" | "LIST" | "COUNT" | "HELP" => read = true,
@@ -115,6 +157,11 @@ pub(super) fn redis(args: &[Vec<u8>]) -> Result<RedisRule> {
             "CHANNELS" | "NUMPAT" | "NUMSUB" | "SHARDCHANNELS" | "SHARDNUMSUB" | "HELP" => read = true,
             _ => return refused("This PUBSUB operation is unavailable in the console."),
         },
+        "SLOWLOG" => match sub {
+            "GET" | "LEN" | "HELP" => read = true,
+            "RESET" => confirm = true,
+            _ => return refused("This SLOWLOG operation is unavailable in the console."),
+        },
         "XGROUP" => match sub {
             "DESTROY" | "DELCONSUMER" | "SETID" => confirm = true,
             "CREATE" | "CREATECONSUMER" => {}
@@ -124,9 +171,15 @@ pub(super) fn redis(args: &[Vec<u8>]) -> Result<RedisRule> {
             "CONSUMERS" | "GROUPS" | "STREAM" | "HELP" => read = true,
             _ => return refused("This XINFO operation is unavailable in the console."),
         },
-        _ if contains(TAKEOVER, &command) => return refused("This command takes over or changes the connection protocol."),
-        _ if contains(TRANSACTION, &command) => return refused("Transactions and WATCH are disabled. Each console command runs on its own."),
-        _ if contains(SCRIPTS, &command) => return refused("Scripts and functions can hide commands. Execution is disabled in the console."),
+        _ if contains(TAKEOVER, &command) => {
+            return refused("This command takes over or changes the connection protocol.");
+        }
+        _ if contains(TRANSACTION, &command) => {
+            return refused("Transactions and WATCH are disabled. Each console command runs on its own.");
+        }
+        _ if contains(SCRIPTS, &command) => {
+            return refused("Scripts and functions can hide commands. Execution is disabled in the console.");
+        }
         _ if read || confirm || fixed_read || contains(WRITES, &command) => {}
         _ => return refused("This command is outside the console's supported command list."),
     }
@@ -138,7 +191,8 @@ pub(super) fn marked_readonly(reply: &Reply, lookup: &str) -> bool {
     let Some(info) = info.items() else { return false };
     let matches = info.first().and_then(Reply::text).is_some_and(|name| name.eq_ignore_ascii_case(lookup));
     let Some(flags) = info.get(2).and_then(Reply::items) else { return false };
-    matches && flags.iter().all(|flag| flag.text().is_some_and(|flag| flag != "write" && flag != "module"))
+    matches
+        && flags.iter().all(|flag| flag.text().is_some_and(|flag| flag != "write" && flag != "module"))
         && flags.iter().any(|flag| flag.text() == Some("readonly"))
 }
 
@@ -193,14 +247,26 @@ mod tests {
         assert_eq!(rule.label, "CONFIG SET");
         assert!(rule.confirm);
         assert!(redis(&args("GET FLUSHALL")).is_ok_and(|rule| !rule.confirm));
-        for line in ["AUTH secret", "EVAL_RO run 0", "FCALL foo 0", "MONITOR", "CLIENT REPLY OFF", "WATCH key", "MULTI", "CONFIG GET *"] {
+        for line in [
+            "AUTH secret",
+            "EVAL_RO run 0",
+            "FCALL foo 0",
+            "MONITOR",
+            "CLIENT REPLY OFF",
+            "WATCH key",
+            "MULTI",
+            "CONFIG GET *",
+        ] {
             assert!(redis(&args(line)).is_err(), "{line}");
             assert!(!remember(&args(line), false), "{line}");
         }
         assert!(!remember(&args("ACL SETUSER u >secret"), false));
         assert!(remember(&args("GET hello"), false));
-        let info = Reply::Array(vec![Reply::Array(vec![Reply::Text("object|encoding".into()), Reply::Number("3".into()),
-            Reply::Array(vec![Reply::Text("readonly".into())])])]);
+        let info = Reply::Array(vec![Reply::Array(vec![
+            Reply::Text("object|encoding".into()),
+            Reply::Number("3".into()),
+            Reply::Array(vec![Reply::Text("readonly".into())]),
+        ])]);
         assert!(marked_readonly(&info, "OBJECT|ENCODING"));
         assert!(!marked_readonly(&info, "OBJECT|FREQ"));
         assert!(!marked_readonly(&Reply::Array(vec![Reply::Nil]), "GET"));

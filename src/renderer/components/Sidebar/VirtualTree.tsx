@@ -1,15 +1,19 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { KeyScope } from '../../../shared/domain/index.js';
-import { observeKeyMetadata } from '../../stores/key-listings.js';
+import type { KeyMetadata, KeyScope } from '../../../shared/domain/index.js';
+import { observeKeyMetadata, scopeKey } from '../../stores/key-listings.js';
 import { resolveFocus, treeDestination, type FlatTree } from './tree-model.js';
 
 const height = 28;
 const overscan = 6;
 
-export function VirtualTree({ tree }: { tree: FlatTree }) {
+const metadataKey = (id: string, scope: KeyScope, name: string) => JSON.stringify([id, scopeKey(scope), name]);
+
+export function VirtualTree({ tree, reveal }: { tree: FlatTree; reveal?: { index: number; request: object } }) {
   const id = useId();
   const viewport = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ top: 0, height: 480 });
+  const [details, setDetails] = useState<Map<string, KeyMetadata | null>>();
+  const lastReveal = useRef<object>(null);
   const [focus, setFocus] = useState({ tree, index: 0 });
   const index = focus.tree === tree ? focus.index : resolveFocus(tree, focus.tree, focus.index);
   const first = Math.max(0, Math.floor(box.top / height) - overscan);
@@ -35,12 +39,19 @@ export function VirtualTree({ tree }: { tree: FlatTree }) {
       requests.set(key, request);
     }
     let current = true;
+    const found = new Map<string, KeyMetadata | null>();
     const timer = window.setTimeout(() => {
       for (const { id, scope, names } of requests.values()) {
         for (let i = 0; i < names.length; i += 64) {
           const batch = names.slice(i, i + 64);
           void window.cacheg.keys.inspect(id, scope, batch, false).then((metadata) => {
-            if (current) metadata.forEach((value, index) => observeKeyMetadata(id, scope, { binary: atob(batch[index]!) }, value));
+            if (!current) return;
+            metadata.forEach((value, index) => {
+              const name = batch[index]!;
+              found.set(metadataKey(id, scope, name), value);
+              observeKeyMetadata(id, scope, { binary: atob(name) }, value);
+            });
+            setDetails(new Map(found));
           }, () => {});
         }
       }
@@ -57,6 +68,18 @@ export function VirtualTree({ tree }: { tree: FlatTree }) {
   useLayoutEffect(() => {
     if (focus.tree !== tree) setFocus({ tree, index });
   }, [focus.tree, tree, index]);
+
+  const revealIndex = reveal?.index;
+  const revealRequest = reveal?.request;
+  useLayoutEffect(() => {
+    if (!revealRequest || revealRequest === lastReveal.current || revealIndex === undefined || revealIndex < 0) return;
+    lastReveal.current = revealRequest;
+    const element = viewport.current!;
+    const top = revealIndex * height;
+    if (top < element.scrollTop) element.scrollTop = top;
+    else if (top + height > element.scrollTop + element.clientHeight) element.scrollTop = top + height - element.clientHeight;
+    setBox({ top: element.scrollTop, height: element.clientHeight });
+  }, [revealIndex, revealRequest]);
 
   function move(next: number) {
     if (!tree.at(next)) return;
@@ -88,6 +111,9 @@ export function VirtualTree({ tree }: { tree: FlatTree }) {
     <div role="presentation" style={{ position: 'relative', height: tree.length * height }}>
       {visible.map(({ position, row }) => {
         const { node } = row;
+        const watch = node.observe;
+        const metadata = watch && watch.scope.kind === 'redis' && watch.entry.binary.length <= 4096
+          ? details?.get(metadataKey(watch.id, watch.scope, btoa(watch.entry.binary))) : undefined;
         return <div {...node.props} key={node.id} id={`${id}-${position}`} className="explorer-tree-item"
           role="treeitem" tabIndex={-1} aria-label={node.label} aria-description={node.description} aria-selected={node.selected}
           aria-expanded={node.expanded} aria-level={row.level} aria-posinset={row.position} aria-setsize={row.setSize}
@@ -100,7 +126,7 @@ export function VirtualTree({ tree }: { tree: FlatTree }) {
             viewport.current?.focus({ preventScroll: true });
             node.activate?.();
           }}>
-          {node.content(position === index)}
+          {node.content(position === index, metadata)}
         </div>;
       })}
     </div>

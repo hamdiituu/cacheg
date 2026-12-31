@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   VALUE_COLLECTION_BYTES, VALUE_MAX_BYTES, VALUE_MAX_ROWS, VALUE_PREVIEW, VALUE_ROW_BYTES, VALUE_VIEWS,
   type EncodedValue, type KeyScope, type KeyWrite, type SingleValue, type ValueCell, type ValuePage, type ValueView,
@@ -6,7 +6,11 @@ import {
 import { errorMessage } from '../../../shared/errors/index.js';
 import { formatByteSize, formatNumber } from '../../format-number.js';
 import { displayName, type KeyEntry } from './key-names.js';
-import { formatKeyTtl, localExpiry } from './key-ttl.js';
+import { KeyTypeBadge, KeyTtlText } from './KeyColours.js';
+import { JsonTokens, longLineMessage } from './JsonSyntax.js';
+import { LargeValueText, loadLargeValueText } from './large-value.js';
+import { hasUncolouredLine, jsonColours } from './json-syntax.js';
+import { localExpiry } from './key-ttl.js';
 import { ValueTable } from './ValueTable.js';
 import { parseValueJson, valueJsonText, type JsonNode } from './value-json.js';
 import { canLeaveValueTabs, hasValueDraft, registerValueDraft } from './value-drafts.js';
@@ -85,7 +89,11 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
   const single = page?.status === 'ready' ? page.single : null;
   const text = useMemo(() => single ? singleText(single) : undefined, [single]);
   const json = useMemo(() => text === undefined || single?.truncated ? undefined : parseValueJson(text), [text, single?.truncated]);
-  const format = chosenFormat ?? (json ? 'json' : text !== undefined ? 'text' : 'hex');
+  const jsonPrefix = !!single?.truncated && text !== undefined && /^\s*(?:\{|\[)/.test(text);
+  const format = chosenFormat ?? (json || jsonPrefix ? 'json' : text !== undefined ? 'text' : 'hex');
+  useEffect(() => {
+    if (jsonPrefix) void loadLargeValueText().catch(() => {});
+  }, [jsonPrefix]);
   const collection = useMemo(() => kind ? collectionTable(kind, state.rows) : undefined, [kind, state.rows]);
   const table = useMemo(() => collection ?? (text !== undefined && json ? jsonTable(text, json) : undefined), [collection, text, json]);
   const largeName = entry.binary.length > 4096;
@@ -145,8 +153,10 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
   function begin(mode: EditMode, cells?: ValueCell[]) {
     setWriteError(undefined);
     setReview(false);
-    const initial = single && (scope.kind === 'hazelcast' && text !== undefined
-      ? textValue(text, editable === 'string' || editable === 'json') : initialValue({ kind: 'bytes', value: single.bytes }));
+    const initial = single && (text !== undefined && json && (scope.kind !== 'hazelcast' || editable === 'json' || editable === 'string')
+      ? { format: 'json' as const, text }
+      : scope.kind === 'hazelcast' && text !== undefined ? textValue(text, false)
+        : initialValue({ kind: 'bytes', value: single.bytes }));
     if (editable) setDraft({ mode, kind: editable, target: cells, single: initial || undefined });
   }
 
@@ -178,7 +188,7 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
         <div className="keys-value-actions">
           {canWrite && !writeError && !draft && <>
             {!collection && <button className="btn" type="button" onClick={() => begin('save')}>Edit value</button>}
-            {collection && <button className="btn" type="button" onClick={() => begin('addItem')}>Add item</button>}
+            {collection && <button className="btn" type="button" onClick={() => begin('addItem')}>{kind === 'stream' ? 'Add entry' : 'Add item'}</button>}
             <button className="btn" type="button" onClick={() => begin('ttl')}>Edit TTL</button>
             <button className="btn" type="button" onClick={() => setDeleteTarget({ title: 'Delete key', label: '' })}>Delete key</button>
           </>}
@@ -192,8 +202,8 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
           {readOnly && <span>Read-only connection</span>}
           {entry.keyType && <span title="Key type">{entry.keyType}</span>}
           {metadata?.exists && <>
-            <span title="Value type">{metadata.kind}</span>
-            <span>{ttl && formatKeyTtl(ttl)}{deadline && <> · {ttl?.state === 'estimatedAt' && 'about '}<time dateTime={when && Number.isFinite(when.getTime()) ? when.toISOString() : undefined}>{deadline}</time></>}</span>
+            <KeyTypeBadge type={metadata.kind} />
+            {ttl && <KeyTtlText ttl={ttl}>{deadline && <> · {ttl.state === 'estimatedAt' && 'about '}<time dateTime={when && Number.isFinite(when.getTime()) ? when.toISOString() : undefined}>{deadline}</time></>}</KeyTtlText>}
             <span>{metadata.size === null ? '—' : `${formatByteSize(metadata.size, true)} · ${metadata.sizeKind}`}</span>
           </>}
           {single?.typeId !== undefined && !kind?.startsWith('Raw bytes') && <span>Type ID {single.typeId}</span>}
@@ -204,7 +214,7 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
             {VALUE_VIEWS.map((option) => <button key={option} className="btn" type="button" aria-pressed={view === option}
               onClick={() => onView(option)}>{option === 'plain' ? 'Plain' : 'Table'}</button>)}
           </div>}
-          {!draft && (!table || view === 'plain') && single && <FormatSwitch format={format} choose={chooseFormat} text={text} json={json} />}
+          {!draft && (!table || view === 'plain') && single && <FormatSwitch format={format} choose={chooseFormat} text={text} json={!!json || jsonPrefix} />}
           <details className="keys-value-disclosure">
             <summary>Exact bytes (Base64)</summary>
             <div><textarea className="form-input" aria-label="Exact bytes (Base64)" readOnly value={bytes} rows={3} /></div>
@@ -252,7 +262,7 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
     {page?.single?.flags && page.single.flags !== '0' ? <p className="keys-message">Non-zero client flags may indicate compression or serialization. Hex shows the stored bytes.</p> : null}
     {page?.status === 'missing' && <p role="status">This key is no longer present. It may have expired or been deleted.</p>}
     {page?.status === 'changed' && <p role="status">This key changed type. Reload to read the new value.</p>}
-    {page?.status === 'unsupported' && <p role="status">This type cannot be shown yet.</p>}
+    {page?.status === 'unsupported' && <p role="status">CacheG cannot show or edit this type yet.</p>}
     {page?.status === 'large' && <p role="status">
       {metadata?.size != null && formatByteSize(metadata.size, true)} value exceeds the {previewLabel} automatic read limit.
       {metadata?.size != null && metadata.size > VALUE_MAX_BYTES ? ` The maximum is ${maxLabel}.` : ''}
@@ -285,7 +295,7 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
     {!draft && selected && <section className="keys-value-item" aria-label="Selected item">
       <div className="keys-value-actions">
         <strong>Selected item</strong>
-        {canWrite && !writeError && selectedCells && !draft && <>
+        {canWrite && !writeError && selectedCells && !draft && kind !== 'stream' && <>
           <button className="btn" type="button" onClick={() => begin('saveItem', selectedCells)}>Edit item</button>
           <button className="btn" type="button" onClick={() => setDeleteTarget({ title: 'Delete item', row: selected.id,
             label: `${kind === 'hash' ? 'field' : kind === 'list' ? 'list item at index' : 'member'} ${selected.columnValue('0') ?? ''}` })}>Delete item</button>
@@ -298,7 +308,7 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
 }
 
 type Format = 'text' | 'json' | 'hex';
-function FormatSwitch({ format, choose, text, json }: { format: Format; choose(format: Format): void; text?: string; json?: JsonNode }) {
+function FormatSwitch({ format, choose, text, json }: { format: Format; choose(format: Format): void; text?: string; json: boolean }) {
   return <div className="keys-view-switch" role="group" aria-label="Value format">
     {text !== undefined && <button className="btn" type="button" aria-pressed={format === 'text'} onClick={() => choose('text')}>Text</button>}
     {json && <button className="btn" type="button" aria-pressed={format === 'json'} onClick={() => choose('json')}>JSON</button>}
@@ -311,9 +321,15 @@ function SingleViewer({ value, text, json, format }: { value: SingleValue; text?
     if (format === 'json' && json && text !== undefined) return valueJsonText(text, json);
     return text;
   }, [format, value.bytes, text, json]);
+  const shown = content ?? text ?? '';
+  const tokens = useMemo(() => format === 'json' ? jsonColours(shown) : undefined, [format, shown]);
+  const large = format === 'json' && !tokens;
   return <>
+    {large && hasUncolouredLine(shown) && <p className="keys-write-note" role="status">{longLineMessage}</p>}
     {content === undefined && <p role="status">Formatted JSON exceeds the display limit. Showing the original text.</p>}
-    <pre className="keys-value-content" aria-label={`${format.toUpperCase()} value`} tabIndex={0}>{content ?? text}</pre>
+    {large ? <Suspense fallback={<p role="status">Opening value…</p>}>
+      <LargeValueText label="JSON value" value={shown} />
+    </Suspense> : <pre className="keys-value-content" aria-label={`${format.toUpperCase()} value`} tabIndex={0}>{tokens ? <JsonTokens tokens={tokens} /> : shown}</pre>}
   </>;
 }
 

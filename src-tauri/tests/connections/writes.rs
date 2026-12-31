@@ -650,3 +650,162 @@ async fn redis_62_acl_check_stand_in_applies_all_changes_or_leaves_the_key_intac
         }
     }
 }
+
+#[tokio::test]
+async fn real_redis_and_valkey_create_several_items_together_and_append_stream_entries() {
+    for (kind, setting) in [("redis", "CACHEG_TEST_REDIS"), ("valkey", "CACHEG_TEST_VALKEY")] {
+        let Some(address) = server(setting) else { continue };
+        let fixture = Fixture::new();
+        let id = fixture.create(draft(kind, &address)).await;
+        fixture.ok(CONNECT, id.clone()).await;
+        let mut other = redis_client(&address).await;
+        redis::cmd("SELECT").arg(8).exec_async(&mut other).await.unwrap();
+        redis::cmd("FLUSHDB").exec_async(&mut other).await.unwrap();
+        let scope = json!({"kind":"redis","database":8});
+        let one = hex("ff 00 0d 0a");
+        for (ty, items, check, expected) in [
+            ("hash", json!([{"member":text("a"),"value":one},{"member":one,"value":text("")}]), vec!["HLEN"], 2),
+            ("list", json!([{"value":text("same")},{"value":one},{"value":text("same")}]), vec!["LLEN"], 3),
+            ("set", json!([{"member":text("a")},{"member":one}]), vec!["SCARD"], 2),
+            ("zset", json!([{"member":text("a"),"score":"-inf"},{"member":one,"score":"1.5"}]), vec!["ZCARD"], 2),
+            (
+                "stream",
+                json!([
+                    {"id":"5-1","member":text("a"),"value":one}, {"member":text("a"),"value":text("twice")},
+                    {"id":"5-2","member":one,"value":text("")},
+                ]),
+                vec!["XLEN"],
+                2,
+            ),
+        ] {
+            let key = format!("items-{ty}");
+            let input = json!({"kind":ty,"items":items,"ttl":"240000"});
+            ok(create_key(&fixture, &id, &scope, key.as_bytes(), input.clone()).await);
+            expect_error(&create_key(&fixture, &id, &scope, key.as_bytes(), input).await, "Conflict");
+            let count: i64 = redis::cmd(check[0]).arg(&key).query_async(&mut other).await.unwrap();
+            assert_eq!(count, expected, "{ty}");
+            let left: i64 = redis::cmd("PTTL").arg(&key).query_async(&mut other).await.unwrap();
+            assert!((1..=240_000).contains(&left));
+            let (_, page) = read(&fixture, &id, &scope, key.as_bytes()).await;
+            assert_eq!(page["writable"], true);
+            assert_eq!(page["rows"].as_array().unwrap().len() as i64, expected);
+        }
+
+        let (_, page) = read(&fixture, &id, &scope, b"items-list").await;
+        assert_eq!(from_base64(&page["rows"][1][1]["value"]), b"\xff\0\r\n");
+        let (_, page) = read(&fixture, &id, &scope, b"items-stream").await;
+        assert_eq!(from_base64(&page["rows"][0][0]["value"]), b"5-1");
+        assert_eq!(page["rows"][0][1]["value"].as_array().unwrap().len(), 2);
+
+        // An append neither conflicts with a busy stream nor accepts an old ID.
+        let entry =
+            |id: &str| json!({"kind":"stream","action":"addItem","items":[{"id":id,"member":text("f"),"value":one}]});
+        for (id_text, error) in [("*", None), ("5-2", Some("Validation")), ("18446744073709551615-3", None)] {
+            let (session, _) = read(&fixture, &id, &scope, b"items-stream").await;
+            redis::cmd("XADD").arg("items-stream").arg("*").arg("x").arg("y").exec_async(&mut other).await.unwrap();
+            let result = write(&fixture, &session, entry(id_text)).await;
+            match error {
+                Some(category) => expect_error(&result, category),
+                None => drop(ok(result)),
+            }
+        }
+        let count: i64 = redis::cmd("XLEN").arg("items-stream").query_async(&mut other).await.unwrap();
+        assert_eq!(count, 7);
+        for refused in [
+            json!({"kind":"stream","action":"saveItem","target":"0","value":text("no")}),
+            json!({"kind":"stream","action":"deleteItem","target":"0"}),
+        ] {
+            let (session, _) = read(&fixture, &id, &scope, b"items-stream").await;
+            assert_eq!(write(&fixture, &session, refused).await["ok"], false);
+        }
+        let (session, _) = read(&fixture, &id, &scope, b"items-stream").await;
+        ok(write(&fixture, &session, json!({"kind":"stream","action":"ttl","ttl":"persist"})).await);
+        let (session, _) = read(&fixture, &id, &scope, b"items-stream").await;
+        ok(write(&fixture, &session, json!({"kind":"stream","action":"delete"})).await);
+
+        let many = |count| (0..count).map(|index| json!({"value":text(&index.to_string())})).collect::<Vec<_>>();
+        ok(create_key(&fixture, &id, &scope, b"full", json!({"kind":"list","items":many(200)})).await);
+        for (ty, items) in [
+            ("list", json!(many(201))),
+            ("hash", json!([{"member":text("a"),"value":one},{"member":hex("61"),"value":text("b")}])),
+            ("set", json!([{"member":text("a")},{"member":text("a")}])),
+            ("zset", json!([{"member":text("a"),"score":"1"},{"member":text("b"),"score":"nan"}])),
+            ("stream", json!([{"member":text("a"),"value":one}])),
+            (
+                "stream",
+                json!([{"id":"5-1","member":text("a"),"value":one},{"id":"5-1","member":text("a"),"value":one}]),
+            ),
+            ("stream", json!([{"id":"*","member":text("a"),"value":one},{"id":"5-1","member":text("a"),"value":one}])),
+            ("stream", json!([{"id":"0-0","member":text("a"),"value":one}])),
+            ("stream", json!([{"id":"5-+1","member":text("a"),"value":one}])),
+            ("list", json!([{"id":"5-1","value":one}])),
+            ("string", json!([{"value":one}])),
+        ] {
+            let result = create_key(&fixture, &id, &scope, b"refused", json!({"kind":ty,"items":items})).await;
+            expect_error(&result, "Validation");
+        }
+        let exists: i64 = redis::cmd("EXISTS").arg("refused").query_async(&mut other).await.unwrap();
+        assert_eq!(exists, 0);
+
+        // Neither server has the JSON type here, so a request for it leaves nothing behind.
+        let result = create_key(&fixture, &id, &scope, b"refused", json!({"kind":"json","value":text("{}")})).await;
+        assert_eq!(result["ok"], false);
+        let exists: i64 = redis::cmd("EXISTS").arg("refused").query_async(&mut other).await.unwrap();
+        assert_eq!(exists, 0);
+        redis::cmd("FLUSHDB").exec_async(&mut other).await.unwrap();
+    }
+}
+
+/// The JSON commands come from tests/c/json_stand_in.c, not from the real module.
+#[tokio::test]
+async fn json_documents_keep_their_text_type_and_expiry_on_a_stand_in() {
+    let Some(address) = server("CACHEG_TEST_JSON") else { return };
+    let fixture = Fixture::new();
+    let id = fixture.create(draft("valkey", &address)).await;
+    let connected = fixture.ok(CONNECT, id.clone()).await;
+    assert_eq!(connected["json"], true);
+    let mut other = redis_client(&address).await;
+    let scope = json!({"kind":"redis","database":0});
+    let source = r#"{ "id": 9007199254740993, "name": "Kapıda", "id": 1e400 }"#;
+    let input = json!({"kind":"json","value":text(source),"ttl":"240000"});
+    ok(create_key(&fixture, &id, &scope, b"doc", input.clone()).await);
+    expect_error(&create_key(&fixture, &id, &scope, b"doc", input).await, "Conflict");
+    expect_error(
+        &create_key(&fixture, &id, &scope, b"broken", json!({"kind":"json","value":text("{")})).await,
+        "Validation",
+    );
+    let at: i64 = redis::cmd("PEXPIRETIME").arg("doc").query_async(&mut other).await.unwrap();
+    let (session, page) = read(&fixture, &id, &scope, b"doc").await;
+    assert_eq!(page["metadata"]["kind"], "ReJSON-RL");
+    assert_eq!(page["metadata"]["size"], source.len());
+    assert_eq!(from_base64(&page["single"]["bytes"]), source.as_bytes());
+    ok(write(&fixture, &session, json!({"kind":"json","action":"save","value":text("[1,2]")})).await);
+    let kept: i64 = redis::cmd("PEXPIRETIME").arg("doc").query_async(&mut other).await.unwrap();
+    assert!(kept.abs_diff(at) <= 5, "the document expiry moved from {at} to {kept}");
+    let (session, page) = read(&fixture, &id, &scope, b"doc").await;
+    assert_eq!(from_base64(&page["single"]["bytes"]), b"[1,2]");
+    redis::cmd("JSON.SET").arg("doc").arg("$").arg("{}").exec_async(&mut other).await.unwrap();
+    expect_error(
+        &write(&fixture, &session, json!({"kind":"json","action":"save","value":text("null")})).await,
+        "Conflict",
+    );
+
+    let large = format!("[\"{}\"]", "x".repeat(100_000));
+    redis::cmd("JSON.SET").arg("large").arg("$").arg(&large).exec_async(&mut other).await.unwrap();
+    let session = start(&fixture, &id, scope.clone(), b"large", false, None).await;
+    let page = fixture.ok(NEXT, session).await;
+    assert_eq!(page["single"]["truncated"], true);
+    assert_eq!(page["writable"], false);
+    assert_eq!(from_base64(&page["single"]["bytes"]).len(), 65_536);
+    let huge = format!("[\"{}\"]", "x".repeat(3 * 1024 * 1024));
+    redis::cmd("JSON.SET").arg("huge").arg("$").arg(&huge).exec_async(&mut other).await.unwrap();
+    assert_eq!(read(&fixture, &id, &scope, b"huge").await.1["status"], "large");
+
+    let mut names = json!({"scope":scope,"names":[STANDARD.encode("doc"), STANDARD.encode("large")]});
+    names["id"] = id["id"].clone();
+    let previews = fixture.ok("cacheg:keys:preview", names).await;
+    assert_eq!(from_base64(&previews[0]["value"]["bytes"]), b"{}");
+    assert_eq!(previews[1]["status"], "large");
+    let (session, _) = read(&fixture, &id, &scope, b"doc").await;
+    ok(write(&fixture, &session, json!({"kind":"json","action":"delete"})).await);
+}

@@ -2,6 +2,7 @@ import type { KeyPreview, ValueCell } from '../../../shared/domain/index.js';
 import { formatByteSize } from '../../format-number.js';
 import type { TableSort } from './DataTable.js';
 import type { KeyEntry } from './key-names.js';
+import { jsonCellKind, textCellKind, type CellKind } from './value-kinds.js';
 import { parseValueJson } from './value-json.js';
 import { compareValueNumbers, decodeValueBytes, matchesValue, type ValueFilter } from './value-table.js';
 
@@ -12,8 +13,7 @@ export const fieldSelectionLimit = 16;
 const fieldNameLimit = 256;
 
 export type FieldColumn = { id: string; title: string };
-type Cell = { text: string; numeric?: boolean; blank?: boolean };
-const blankField: Cell = { text: '', blank: true };
+type Cell = { text: string; kind: CellKind };
 type Sample = {
   state: 'complete' | 'prefix' | 'collection';
   value: Cell;
@@ -22,9 +22,13 @@ type Sample = {
 };
 export type PreviewRecord = Sample | { state: 'gone' | 'large' | 'unavailable' | 'budget' };
 
+function bytesInHex(bytes: Uint8Array) {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(' ');
+}
+
 function byteText(bytes: string) {
   const decoded = decodeValueBytes(bytes);
-  return decoded.text ?? Array.from(decoded.bytes, (byte) => byte.toString(16).padStart(2, '0')).join(' ');
+  return decoded.text ?? bytesInHex(decoded.bytes);
 }
 
 function itemText(cell: ValueCell): string {
@@ -67,8 +71,9 @@ export class KeyPreviewCache {
     const found = new Map<string, FieldColumn>();
     if (reply.status === 'single') {
       const { value } = reply;
-      const decoded = value.decoded ?? (value.rawOnly ? undefined : decodeValueBytes(value.bytes).text);
-      const text = decoded ?? byteText(value.bytes);
+      const bytes = value.decoded === undefined ? decodeValueBytes(value.bytes) : undefined;
+      const decoded = value.decoded ?? (value.rawOnly ? undefined : bytes?.text);
+      const text = decoded ?? `Hex ${bytesInHex(bytes!.bytes)}`;
       const json = value.truncated || decoded === undefined ? undefined : parseValueJson(text);
       const fields = new Map<string, Cell>();
       cost = 112 + text.length * 2;
@@ -82,22 +87,24 @@ export class KeyPreviewCache {
         const known = this.fields.get(id) ?? found.get(id) ?? remembered;
         if (!known && this.fields.size + found.size >= fieldLimit) continue;
         const token = text.slice(field.value.start, field.value.end);
-        const numeric = field.value.kind === 'scalar' && /^[-0-9]/.test(token);
-        const content = token.startsWith('"') ? JSON.parse(token) as string : token;
+        const kind = jsonCellKind(text, field.value);
+        const content = kind === 'text' ? JSON.parse(token) as string : token;
         if (!this.fields.has(id) && this.fields.size + found.size < fieldLimit) {
           const label = field.key.trim() ? field.key : JSON.stringify(field.key);
           found.set(id, known ?? { id, title: occurrence === 1 ? label : `${label} (occurrence ${occurrence})` });
         }
-        fields.set(known?.id ?? id, { text: content, numeric });
+        fields.set(known?.id ?? id, { text: content, kind: kind === 'text' ? textCellKind(content) : kind });
         cost += 80 + 2 * (content.length + id.length);
       }
+      const kind = decoded === undefined ? 'binary' : json ? jsonCellKind(text, json)
+        : value.truncated && /^\s*(?:\{|\[)/.test(text) ? 'json' : textCellKind(text);
       record = { state: value.truncated ? 'prefix' : 'complete',
-        value: { text, numeric: json?.kind === 'scalar' && /^\s*[-0-9]/.test(text) },
+        value: { text, kind: json && kind === 'text' ? 'json' : kind },
         fields: fields.size ? fields : undefined,
         fieldState: value.truncated || json?.kind === 'unformatted' ? 'unknown' : json?.kind === 'object' ? 'object' : 'blank' };
     } else if (reply.status === 'collection') {
       const text = reply.rows.map((row) => row.map(itemText).join(' · ')).join(' | ').slice(0, 1024);
-      record = { state: 'collection', value: { text }, fieldState: 'blank' };
+      record = { state: 'collection', value: { text, kind: 'text' }, fieldState: 'blank' };
       cost = 112 + text.length * 2;
     } else {
       record = { state: reply.status };
@@ -121,24 +128,23 @@ export class KeyPreviewCache {
 export function previewCell(record: PreviewRecord | undefined, column: string) {
   if (!record || !('value' in record)) return undefined;
   if (column === previewColumn) return record.value;
-  return record.fieldState === 'blank' ? blankField : record.fields?.get(column);
+  return record.fields?.get(column);
 }
 
 export function previewLabel(record: PreviewRecord | undefined, column: string) {
   const cell = previewCell(record, column);
   if (cell) {
-    if (cell.blank) return '';
     const text = cell.text === '' ? 'Empty' : cell.text;
     return column === previewColumn && record?.state === 'prefix' ? `Prefix · ${text}…`
       : column === previewColumn && record?.state === 'collection' ? `Sample · ${text}` : text;
   }
-  if (record?.state === 'gone') return 'Gone';
-  if (column !== previewColumn) return record && 'value' in record && record.fieldState === 'object' ? 'Missing' : 'Unknown';
   if (!record) return 'Pending';
+  if (record.state === 'gone') return 'Gone';
   if (record.state === 'large') return 'Skipped: size limit';
   if (record.state === 'budget') return 'Skipped: memory limit';
   if (record.state === 'unavailable') return 'Unavailable';
-  return 'Unknown';
+  if (column === previewColumn || !('value' in record) || record.fieldState === 'unknown') return 'Unknown';
+  return record.fieldState === 'object' ? 'Missing' : '';
 }
 
 export function projectPreviews(
@@ -147,15 +153,15 @@ export function projectPreviews(
   const criteria = [...filters];
   const filtered = criteria.length ? rows.filter(({ binary }) => criteria.every(([column, filter]) => {
     const cell = previewCell(cache.records.get(binary), column);
-    return matchesValue(cell?.numeric ? cell.text.trim() : cell?.text, !!cell?.numeric, filter);
+    return matchesValue(cell?.kind === 'number' ? cell.text.trim() : cell?.text, cell?.kind === 'number', filter);
   })) : rows;
   if (!sort) return filtered;
   const direction = sort.direction === 'ascending' ? 1 : -1;
   return filtered.map((row) => ({ row, cell: previewCell(cache.records.get(row.binary), sort.column) })).sort((a, b) => {
     if (!a.cell) return b.cell ? 1 : 0;
     if (!b.cell) return -1;
-    if (a.cell.numeric && b.cell.numeric) return direction * (compareValueNumbers(a.cell.text.trim(), b.cell.text.trim()) ?? 0);
-    if (!!a.cell.numeric !== !!b.cell.numeric) return direction * (a.cell.numeric ? -1 : 1);
+    if (a.cell.kind === 'number' && b.cell.kind === 'number') return direction * (compareValueNumbers(a.cell.text.trim(), b.cell.text.trim()) ?? 0);
+    if ((a.cell.kind === 'number') !== (b.cell.kind === 'number')) return direction * (a.cell.kind === 'number' ? -1 : 1);
     return direction * a.cell.text.localeCompare(b.cell.text);
   }).map(({ row }) => row);
 }

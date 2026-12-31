@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 
-use crate::{console, servers, summary};
 use crate::error::{AppError, Category, Result};
 use crate::keys::{self, KeyMetadata, Scope, Search};
 use crate::redaction::contains_known_secret_material;
@@ -11,6 +10,7 @@ use crate::storage::{ConnectionFields, ConnectionGroup, ConnectionProfile, Datab
 use crate::supervisor::{self, Supervisor};
 use crate::util::{new_id, now_ms};
 use crate::vault::SecretVault;
+use crate::{console, servers, summary};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
@@ -109,7 +109,12 @@ impl Connections {
         self.supervisor.open_console(id, session_id, console::Session::new(fields.server_type, database)?)
     }
 
-    pub(crate) async fn run_console(&self, id: &str, session_id: &str, input: console::Input) -> Result<console::Output> {
+    pub(crate) async fn run_console(
+        &self,
+        id: &str,
+        session_id: &str,
+        input: console::Input,
+    ) -> Result<console::Output> {
         let (job, key) = {
             let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
             let profile = self.key_profile(id)?;

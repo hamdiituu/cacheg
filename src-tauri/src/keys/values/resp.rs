@@ -182,7 +182,11 @@ impl TransportFactory {
         Ok(connection)
     }
     pub(crate) fn open(
-        &self, address: &str, tls_enabled: bool, insecure: bool, ca_file: Option<&str>,
+        &self,
+        address: &str,
+        tls_enabled: bool,
+        insecure: bool,
+        ca_file: Option<&str>,
     ) -> crate::error::Result<Connection> {
         let deadline = NextTimeout { after: servers::CONNECT_TIMEOUT.into(), ..NextTimeout::default() };
         let uri = format!("{}://{}", if tls_enabled { "https" } else { "http" }, address)
@@ -238,7 +242,6 @@ impl TransportFactory {
         let transport = connector.connect(&details, None).map_err(connection_error)?.ok_or_else(servers::dropped)?;
         Ok(Connection(io::BufReader::new(TransportAdapter::new(transport.boxed(), details.current_time))))
     }
-
 }
 
 fn ca_error() -> AppError {
@@ -257,7 +260,9 @@ fn connection_error(error: ureq::Error) -> AppError {
 
 impl Connection {
     pub(crate) fn exchange<T>(
-        &mut self, request: &[u8], deadline: std::time::Duration,
+        &mut self,
+        request: &[u8],
+        deadline: std::time::Duration,
         read: impl FnOnce(&mut dyn BufRead) -> T,
     ) -> io::Result<T> {
         self.0.get_mut().set_timeout(NextTimeout { after: deadline.into(), ..NextTimeout::default() });

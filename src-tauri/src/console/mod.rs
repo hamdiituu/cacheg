@@ -51,7 +51,10 @@ struct Confirmation {
 
 impl Confirmation {
     fn matches(&self, input: Option<&str>, args: &[Vec<u8>], database: Option<i32>) -> bool {
-        Some(self.token.as_str()) == input && self.args == args && self.database == database && self.until > Instant::now()
+        Some(self.token.as_str()) == input
+            && self.args == args
+            && self.database == database
+            && self.until > Instant::now()
     }
 }
 
@@ -109,7 +112,8 @@ impl Session {
     pub(crate) fn prepare(&self, input: Input, mut fields: ConnectionFields, address: String) -> Prepared {
         let mut state = self.0.lock().unwrap();
         let database = state.database;
-        let failure = |message: &str, remember| Prepared::Output(Output::Failure { database, message: message.into(), remember });
+        let failure =
+            |message: &str, remember| Prepared::Output(Output::Failure { database, message: message.into(), remember });
         if state.closed || input.sequence <= state.last_sequence {
             return failure("Command stopped.", false);
         }
@@ -142,13 +146,19 @@ impl Session {
             return failure("This command is disabled on a read-only connection.", remember);
         }
         if input.confirmation.is_some() {
-            if !confirm || !confirmation.is_some_and(|proof| proof.matches(input.confirmation.as_deref(), &args, database)) {
-                return failure("The confirmation expired or does not match this exact command and connection.", remember);
+            if !confirm
+                || !confirmation.is_some_and(|proof| proof.matches(input.confirmation.as_deref(), &args, database))
+            {
+                return failure(
+                    "The confirmation expired or does not match this exact command and connection.",
+                    remember,
+                );
             }
         } else if confirm {
             let token = new_id();
             let command = label.clone();
-            state.confirmation = Some(Confirmation { token: token.clone(), args, database, until: Instant::now() + CONFIRM_TIMEOUT });
+            state.confirmation =
+                Some(Confirmation { token: token.clone(), args, database, until: Instant::now() + CONFIRM_TIMEOUT });
             return Prepared::Output(Output::Confirmation { token, command, connection: fields.name });
         }
 
@@ -157,7 +167,15 @@ impl Session {
         let cancel = socket.as_ref().map(|socket| socket.cancel.clone()).unwrap_or_default();
         state.busy = Some(cancel.clone());
         Prepared::Job(Box::new(Job {
-            state: self.0.clone(), socket, cancel, command, fields, address, args, database, remember,
+            state: self.0.clone(),
+            socket,
+            cancel,
+            command,
+            fields,
+            address,
+            args,
+            database,
+            remember,
         }))
     }
 }
@@ -197,7 +215,10 @@ pub(crate) struct Job {
 }
 
 impl Job {
-    pub(crate) async fn run(self: Box<Self>, credential: impl Future<Output = Result<Option<String>>>) -> Result<Output> {
+    pub(crate) async fn run(
+        self: Box<Self>,
+        credential: impl Future<Output = Result<Option<String>>>,
+    ) -> Result<Output> {
         let secret = if self.socket.is_none() && !self.cancel.is_closed() { credential.await } else { Ok(None) };
         tokio::task::spawn_blocking(move || self.execute(secret)).await.map_err(|_| servers::dropped())
     }
@@ -235,15 +256,20 @@ impl Job {
             Command::Redis(rule) => {
                 may_write = rule.may_write;
                 if self.fields.read_only && !rule.fixed_read {
-                    let metadata = reply::redis(socket, redis::cmd("COMMAND").arg("INFO").arg(&rule.lookup), CONNECT_TIMEOUT);
+                    let metadata =
+                        reply::redis(socket, redis::cmd("COMMAND").arg("INFO").arg(&rule.lookup), CONNECT_TIMEOUT);
                     match metadata {
                         Ok(ref metadata) if rules::marked_readonly(metadata, &rule.lookup) => may_write = false,
-                        metadata => return (
-                            self.failure(if self.cancel.is_closed() { "Command stopped." } else {
-                                "The server did not identify this command as read-only. It was not sent."
-                            }),
-                            metadata.is_ok(),
-                        ),
+                        metadata => {
+                            return (
+                                self.failure(if self.cancel.is_closed() {
+                                    "Command stopped."
+                                } else {
+                                    "The server did not identify this command as read-only. It was not sent."
+                                }),
+                                metadata.is_ok(),
+                            );
+                        }
                     }
                 }
                 if self.cancel.is_closed() {
@@ -265,7 +291,10 @@ impl Job {
                 if reply.text() == Some("OK") && selected.is_some() {
                     self.database = selected;
                 }
-                (Output::Reply { database: self.database, failed: reply.failed(), reply, remember: self.remember }, true)
+                (
+                    Output::Reply { database: self.database, failed: reply.failed(), reply, remember: self.remember },
+                    true,
+                )
             }
             Err(problem) => {
                 let cut = matches!(problem, Problem::Limit);
@@ -288,7 +317,12 @@ impl Job {
     }
 }
 
-fn connect(cancel: &CancelSocket, fields: &ConnectionFields, address: &str, secret: Option<&str>) -> Result<Connection> {
+fn connect(
+    cancel: &CancelSocket,
+    fields: &ConnectionFields,
+    address: &str,
+    secret: Option<&str>,
+) -> Result<Connection> {
     let factory = cancel.factory();
     if fields.server_type == ServerType::Memcached {
         return factory.open(address, false, false, None);
@@ -300,10 +334,17 @@ fn connect(cancel: &CancelSocket, fields: &ConnectionFields, address: &str, secr
 }
 
 pub(crate) async fn suggestions(
-    mut fields: ConnectionFields, credential: impl Future<Output = Result<Option<String>>>,
+    mut fields: ConnectionFields,
+    credential: impl Future<Output = Result<Option<String>>>,
 ) -> Vec<Suggestion> {
-    let seed = if fields.server_type == ServerType::Memcached { rules::MEMCACHED_SUGGESTIONS } else { rules::REDIS_SUGGESTIONS };
-    let list = |seed: &[rules::SuggestionSeed]| seed.iter().map(|entry| Suggestion { name: entry.0, description: entry.1.into() }).collect();
+    let seed = if fields.server_type == ServerType::Memcached {
+        rules::MEMCACHED_SUGGESTIONS
+    } else {
+        rules::REDIS_SUGGESTIONS
+    };
+    let list = |seed: &[rules::SuggestionSeed]| {
+        seed.iter().map(|entry| Suggestion { name: entry.0, description: entry.1.into() }).collect()
+    };
     if !fields.server_type.supports_password() {
         return list(seed);
     }
@@ -321,16 +362,28 @@ pub(crate) async fn suggestions(
             && let Some(entries) = reply.pairs()
         {
             for (name, fields) in entries {
-                let Some(item) = fallback.iter_mut().find(|item| name.text().is_some_and(|name| name.eq_ignore_ascii_case(item.name))) else { continue };
-                let Some(summary) = fields.pairs().and_then(|pairs| pairs.into_iter().find(|(key, _)| key.text() == Some("summary")))
-                    .and_then(|(_, summary)| summary.text()) else { continue };
+                let Some(item) = fallback
+                    .iter_mut()
+                    .find(|item| name.text().is_some_and(|name| name.eq_ignore_ascii_case(item.name)))
+                else {
+                    continue;
+                };
+                let Some(summary) = fields
+                    .pairs()
+                    .and_then(|pairs| pairs.into_iter().find(|(key, _)| key.text() == Some("summary")))
+                    .and_then(|(_, summary)| summary.text())
+                else {
+                    continue;
+                };
                 if !summary.is_empty() && summary.len() <= 240 && !summary.chars().any(char::is_control) {
                     item.description = summary.to_owned();
                 }
             }
         }
         fallback
-    }).await.unwrap_or_else(|_| list(seed))
+    })
+    .await
+    .unwrap_or_else(|_| list(seed))
 }
 
 #[cfg(test)]
@@ -341,7 +394,8 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "name":"Fixture","groupId":null,"color":null,"serverType":"redis","host":"127.0.0.1","port":6379,
             "username":"","tls":false,"caFile":null,"tlsInsecure":false,"database":0,"clusterName":"","readOnly":false,
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -360,7 +414,10 @@ mod tests {
         };
         let token = challenge(1);
         assert!(matches!(prepare(&other, 1, "FLUSHDB", Some(token.clone())), Prepared::Output(Output::Failure { .. })));
-        assert!(matches!(prepare(&session, 2, "FLUSHDB ASYNC", Some(token.clone())), Prepared::Output(Output::Failure { .. })));
+        assert!(matches!(
+            prepare(&session, 2, "FLUSHDB ASYNC", Some(token.clone())),
+            Prepared::Output(Output::Failure { .. })
+        ));
         assert!(matches!(prepare(&session, 3, "FLUSHDB", Some(token)), Prepared::Output(Output::Failure { .. })));
         let token = challenge(4);
         assert!(matches!(prepare(&session, 5, "FLUSHDB", Some(token)), Prepared::Job(_)));
@@ -372,7 +429,10 @@ mod tests {
         session.stop(2);
         for sequence in [1, 2] {
             let input = Input { sequence, line: "SET key abc".into(), confirmation: None };
-            assert!(matches!(session.prepare(input, fields(), String::new()), Prepared::Output(Output::Failure { remember: false, .. })));
+            assert!(matches!(
+                session.prepare(input, fields(), String::new()),
+                Prepared::Output(Output::Failure { remember: false, .. })
+            ));
         }
     }
 }

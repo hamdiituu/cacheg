@@ -1958,7 +1958,8 @@
               "set",
               "zset",
               "stream",
-              "vectorset"
+              "vectorset",
+              "ReJSON-RL"
             ]
           },
           {
@@ -2185,6 +2186,7 @@
           "list",
           "set",
           "zset",
+          "stream",
           "item",
           "boolean",
           "byte",
@@ -2249,6 +2251,69 @@
       "score": {
         "type": "string",
         "maxLength": 128
+      },
+      "items": {
+        "minItems": 1,
+        "maxItems": 200,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "member": {
+              "type": "object",
+              "properties": {
+                "format": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "json",
+                    "hex"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 6291456
+                }
+              },
+              "required": [
+                "format",
+                "text"
+              ],
+              "additionalProperties": false
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "format": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "json",
+                    "hex"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 6291456
+                }
+              },
+              "required": [
+                "format",
+                "text"
+              ],
+              "additionalProperties": false
+            },
+            "score": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "id": {
+              "type": "string",
+              "maxLength": 41
+            }
+          },
+          "additionalProperties": false
+        }
       },
       "ttl": {
         "type": "string",

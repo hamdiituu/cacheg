@@ -6,8 +6,8 @@ use serde::Serialize;
 
 use crate::console::{memcached, reply};
 use crate::error::Result;
-use crate::keys::{DatabaseInfo, parse_keyspace};
 use crate::keys::values::resp::CancelSocket;
+use crate::keys::{DatabaseInfo, parse_keyspace};
 use crate::servers::{self, CONNECT_TIMEOUT, ServerDetails};
 use crate::storage::{ConnectionFields, ServerType};
 
@@ -46,8 +46,12 @@ pub(crate) async fn read(
 ) -> Result<Summary> {
     if fields.server_type == ServerType::Hazelcast {
         let mut client = crate::hazelcast::Client::connect_with_timeout(
-            &details.address, &fields.cluster_name, servers::PROBE_TIMEOUT,
-        ).await.map_err(|_| servers::dropped())?;
+            &details.address,
+            &fields.cluster_name,
+            servers::PROBE_TIMEOUT,
+        )
+        .await
+        .map_err(|_| servers::dropped())?;
         client.disable_read_retries();
         let listed = client.list_maps().await.ok();
         let versions = servers::safe_version(client.server_version(), None).or(details.version);
@@ -82,16 +86,20 @@ pub(crate) async fn read(
         if fields.server_type == ServerType::Memcached {
             let mut connection = factory.open(&details.address, false, false, None)?;
             let request = memcached::request(&[b"stats".to_vec()])?;
-            let reply = reply::memcached(&mut connection, &request.bytes, CONNECT_TIMEOUT, |reader| request.response(reader))
-                .map_err(|_| servers::dropped())?;
+            let reply =
+                reply::memcached(&mut connection, &request.bytes, CONNECT_TIMEOUT, |reader| request.response(reader))
+                    .map_err(|_| servers::dropped())?;
             let raw = reply.pairs().unwrap_or_default();
-            let stats: HashMap<_, _> = raw.into_iter().filter_map(|(key, value)| {
-                let value = match value {
-                    reply::Reply::Number(number) => number,
-                    _ => value.text()?,
-                };
-                Some((key.text()?, value))
-            }).collect();
+            let stats: HashMap<_, _> = raw
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    let value = match value {
+                        reply::Reply::Number(number) => number,
+                        _ => value.text()?,
+                    };
+                    Some((key.text()?, value))
+                })
+                .collect();
             let count = |name| stats.get(name).and_then(|value| value.parse::<u64>().ok());
             Ok(Summary {
                 version: stats.get("version").and_then(|value| servers::safe_version(value, None)).or(details.version),
@@ -106,17 +114,24 @@ pub(crate) async fn read(
             })
         } else {
             let mut connection = factory.connect(&fields, secret.as_deref())?;
-            let reply = reply::redis(&mut connection, &redis::cmd("INFO"), CONNECT_TIMEOUT).map_err(|_| servers::dropped())?;
+            let reply =
+                reply::redis(&mut connection, &redis::cmd("INFO"), CONNECT_TIMEOUT).map_err(|_| servers::dropped())?;
             Ok(redis_summary(reply.text(), details, secret.as_deref()))
         }
     });
-    tokio::time::timeout(SUMMARY_TIMEOUT, task).await.map_err(|_| servers::timeout())?.map_err(|_| servers::dropped())?
+    tokio::time::timeout(SUMMARY_TIMEOUT, task)
+        .await
+        .map_err(|_| servers::timeout())?
+        .map_err(|_| servers::dropped())?
 }
 
 fn redis_summary(info: Option<&str>, details: ServerDetails, secret: Option<&str>) -> Summary {
-    let fields: HashMap<&str, &str> = info.unwrap_or_default().lines().filter_map(|line| line.split_once(':')).collect();
+    let fields: HashMap<&str, &str> =
+        info.unwrap_or_default().lines().filter_map(|line| line.split_once(':')).collect();
     let count = |name| fields.get(name).and_then(|value| value.parse::<u64>().ok());
-    let version = fields.get("valkey_version").or_else(|| (details.server_type != ServerType::Valkey).then(|| fields.get("redis_version")).flatten())
+    let version = fields
+        .get("valkey_version")
+        .or_else(|| (details.server_type != ServerType::Valkey).then(|| fields.get("redis_version")).flatten())
         .and_then(|value| servers::safe_version(value, secret));
     Summary {
         version: version.or(details.version),
@@ -146,7 +161,14 @@ mod tests {
         assert_eq!(hit_rate(Some(1), None), None);
         assert_eq!(hit_rate(Some(0), Some(0)), None);
         assert_eq!(hit_rate(Some(0), Some(8)), Some(0.0));
-        let details = ServerDetails { server_type: ServerType::Redis, version: None, address: String::new(), mode: None, duration_ms: 0 };
+        let details = ServerDetails {
+            server_type: ServerType::Redis,
+            version: None,
+            address: String::new(),
+            mode: None,
+            json: false,
+            duration_ms: 0,
+        };
         let summary = redis_summary(Some("used_memory:0\r\nmaxmemory:not-a-number\r\n"), details, None);
         assert_eq!(summary.memory_bytes, Some(0));
         assert_eq!(summary.memory_limit_bytes, None);

@@ -249,7 +249,8 @@ impl Supervisor {
         let mut slots = self.slots.lock().unwrap();
         let Some(slot) = slots.connections.get(id).filter(|slot| slot.generation == generation) else { return true };
         let seconds = self.idle_seconds.load(Ordering::Relaxed);
-        if seconds != 0 && slot.last_used.elapsed() >= Duration::from_secs(seconds)
+        if seconds != 0
+            && slot.last_used.elapsed() >= Duration::from_secs(seconds)
             && !slot.consoles.values().any(console::Session::busy)
         {
             slots.connections.remove(id);
@@ -345,7 +346,11 @@ impl Supervisor {
     }
 
     pub(crate) fn prepare_console(
-        &self, id: &str, session_id: &str, input: console::Input, fields: ConnectionFields,
+        &self,
+        id: &str,
+        session_id: &str,
+        input: console::Input,
+        fields: ConnectionFields,
     ) -> Result<console::Prepared> {
         let mut slots = self.slots.lock().unwrap();
         let (slot, address) = key_slot(&mut slots, id)?;
@@ -375,7 +380,12 @@ impl Supervisor {
     pub(crate) fn live_details(&self, id: &str) -> Result<(ServerDetails, watch::Receiver<()>)> {
         let mut slots = self.slots.lock().unwrap();
         let (slot, _) = key_slot(&mut slots, id)?;
-        let details = slot.outcome.borrow().as_ref().and_then(|outcome| outcome.as_ref().ok()).cloned()
+        let details = slot
+            .outcome
+            .borrow()
+            .as_ref()
+            .and_then(|outcome| outcome.as_ref().ok())
+            .cloned()
             .ok_or_else(servers::dropped)?;
         Ok((details, slot.cancel.subscribe()))
     }

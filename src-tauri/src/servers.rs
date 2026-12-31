@@ -21,6 +21,8 @@ pub struct ServerDetails {
     pub version: Option<String>,
     pub address: String,
     pub mode: Option<&'static str>,
+    /// Whether the server offers the JSON document type.
+    pub json: bool,
     pub duration_ms: u64,
 }
 
@@ -37,6 +39,7 @@ pub async fn open(fields: &ConnectionFields, password: Option<String>) -> Result
         address: fields.address(),
         version: None,
         mode: None,
+        json: false,
         duration_ms: 0,
     };
     let client = match fields.server_type {
@@ -140,7 +143,10 @@ async fn open_redis(
         details.mode = mode(get("redis_mode")).or(details.mode);
     }
     // ACLs can deny both metadata commands. A transport failure during either still fails the handshake.
-    for result in [hello.err(), info.err()].into_iter().flatten() {
+    let json =
+        redis::cmd("COMMAND").arg("INFO").arg("JSON.SET").query_async::<Vec<redis::Value>>(&mut connection).await;
+    details.json = matches!(json.as_deref(), Ok([command]) if *command != redis::Value::Nil);
+    for result in [hello.err(), info.err(), json.err()].into_iter().flatten() {
         if result.is_io_error() || result.is_timeout() {
             return Err(redis_request_error(&result));
         }

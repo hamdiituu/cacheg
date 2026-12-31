@@ -3,6 +3,7 @@
 local key = KEYS[1]
 local action, kind, member, value, score, ttl, old, expected, marker = unpack(ARGV)
 local actual = redis.call('TYPE', key).ok
+local json = 'ReJSON-RL'
 
 local acl_check = redis.acl_check_cmd
 local function allowed(command, args, noop)
@@ -14,8 +15,37 @@ local function allowed(command, args, noop)
     return true
 end
 
+-- Several items follow the fixed arguments as first, second and entry ID.
+local fixed = 9
+local function add_items()
+    if kind == 'stream' then
+        local entry
+        for at = fixed + 1, #ARGV, 3 do
+            if ARGV[at + 2] ~= '' then
+                if entry then redis.call('XADD', key, unpack(entry)) end
+                entry = {ARGV[at + 2]}
+            end
+            entry[#entry + 1] = ARGV[at]
+            entry[#entry + 1] = ARGV[at + 1]
+        end
+        -- New streams get increasing IDs, so only an append can be too old.
+        local added = redis.pcall('XADD', key, unpack(entry))
+        if type(added) == 'table' and added.err and string.find(added.err, 'equal or smaller', 1, true) then return -3 end
+        return added
+    end
+    for at = fixed + 1, #ARGV, 3 do
+        if kind == 'hash' then redis.call('HSET', key, ARGV[at], ARGV[at + 1])
+        elseif kind == 'list' then redis.call('RPUSH', key, ARGV[at + 1])
+        elseif kind == 'set' then redis.call('SADD', key, ARGV[at])
+        elseif kind == 'zset' then redis.call('ZADD', key, ARGV[at + 1], ARGV[at])
+        end
+    end
+end
+
 local function create_or_add()
-    if kind == 'string' then
+    if #ARGV > fixed then return add_items()
+    elseif kind == json then redis.call('JSON.SET', key, '$', value)
+    elseif kind == 'string' then
         if ttl ~= '0' then redis.call('SET', key, value, 'PX', ttl)
         else redis.call('SET', key, value) end
     elseif kind == 'hash' then redis.call('HSET', key, member, value)
@@ -25,10 +55,16 @@ local function create_or_add()
     end
 end
 
+-- Items that refuse the write return a number or an error in place of their ID.
+local function refusal(result)
+    if type(result) == 'number' or (type(result) == 'table' and result.err) then return result end
+end
+
 if action == 'create' then
     if actual ~= 'none' then return 0 end
     if kind ~= 'string' and ttl ~= '0' and not allowed('PEXPIRE', {ttl}) then return -1 end
-    create_or_add()
+    local refused = refusal(create_or_add())
+    if refused then return refused end
     if kind ~= 'string' and ttl ~= '0' then redis.call('PEXPIRE', key, ttl) end
     return 1
 end
@@ -44,12 +80,19 @@ if action == 'save' and kind == 'string' then
     redis.call('SET', key, value, 'KEEPTTL')
     return 1
 end
-if action == 'add' and kind ~= 'string' then
+if action == 'save' and kind == json then
+    -- Replacing the root document clears its expiry. Time stands still in a script.
+    local remaining = redis.call('PTTL', key)
+    if remaining > 0 and not allowed('PEXPIRE', {remaining}) then return -1 end
+    redis.call('JSON.SET', key, '$', value)
+    if remaining > 0 then redis.call('PEXPIRE', key, remaining) end
+    return 1
+end
+if action == 'add' and kind ~= 'string' and kind ~= json then
     if (kind == 'hash' and redis.call('HEXISTS', key, member) == 1)
         or (kind == 'set' and redis.call('SISMEMBER', key, member) == 1)
         or (kind == 'zset' and redis.call('ZSCORE', key, member)) then return 0 end
-    create_or_add()
-    return 1
+    return refusal(create_or_add()) or 1
 end
 if kind == 'hash' then
     if redis.call('HGET', key, old) ~= expected then return 0 end
