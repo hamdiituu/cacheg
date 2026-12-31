@@ -287,6 +287,13 @@ function KeyListing({ retryError, tab, profile, connectedAt, search, visible, vi
   const [refreshed, setRefreshed] = useState<{ entry: KeyEntry }>();
   const orderedEntries = result.prefixOrder ?? result.entries;
   const grouped = result.prefixOrder !== null;
+  const tabId = tab.id;
+  useLayoutEffect(() => {
+    const { updateTab } = useWorkspaceStore.getState();
+    if (!selected) return;
+    updateTab(tabId, { inlineKey: { scope: search.scope, entry: selected } });
+    return () => updateTab(tabId, { inlineKey: undefined });
+  }, [tabId, search.scope, selected]);
   const rows = useMemo(() => view === 'list' ? keyRows(orderedEntries, grouped, expanded) : emptyRows,
     [orderedEntries, grouped, expanded, view]);
 
@@ -402,6 +409,8 @@ function KeyListing({ retryError, tab, profile, connectedAt, search, visible, vi
         {noFilterMatches && <button className="btn" type="button" onClick={onClearSearch}>Clear search filters</button>}
         {searchControls && <p className="keys-snapshot">Memcached lists a snapshot that may be incomplete on a busy server.</p>}
       </div>
+      {search.scope.kind !== 'hazelcast' && <button className="btn" type="button" disabled={connectedAt === undefined}
+        onClick={() => useWorkspaceStore.getState().openConsole(id, search.scope)}>Open Console</button>}
       <button className="btn" type="button"
         disabled={connectedAt === undefined || !page?.hasMore || stopped || !!error || loading}
         onClick={() => void active.current?.next()}>Load more</button>

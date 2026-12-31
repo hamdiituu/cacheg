@@ -3,7 +3,7 @@ import type { LiveTab } from './stores/workspace.js';
 import type { PersistedWorkspace } from '../shared/domain/index.js';
 
 export function workspaceSnapshot({ tabs, activeTabId, groups, sidebarWidth }: Omit<PersistedWorkspace, 'tabs'> & { tabs: LiveTab[] }): PersistedWorkspace {
-  const saved = tabs.filter((tab) => !tab.keyTarget);
+  const saved = tabs.filter((tab) => !tab.keyTarget && tab.kind !== 'console' && tab.kind !== 'server-summary');
   const ids = new Set(saved.map((tab) => tab.id));
   const keptGroups = groups.map((group) => {
     const remaining = group.ids.filter((id) => ids.has(id));
@@ -12,7 +12,7 @@ export function workspaceSnapshot({ tabs, activeTabId, groups, sidebarWidth }: O
   const total = keptGroups.reduce((sum, group) => sum + group.weight, 0);
   const layout = keptGroups.map((group) => ({ ...group, weight: group.weight / total }));
   return {
-    tabs: saved.map(({ keyAction: _keyAction, ...tab }) => ({
+    tabs: saved.map(({ keyAction: _keyAction, inlineKey: _inlineKey, ...tab }) => ({
       ...tab,
       title: redactText(tab.title),
       editorContent: containsKnownSecretMaterial(tab.editorContent) ? undefined : tab.editorContent,

@@ -1,6 +1,7 @@
 import type { KeyScope, KeyView, ValueView } from './keys.js';
 
-export const TAB_KINDS = ['welcome', 'note', 'connections', 'settings', 'activity', 'release-notes', 'updates', 'keys'] as const;
+export const PERSISTED_TAB_KINDS = ['welcome', 'note', 'connections', 'settings', 'activity', 'release-notes', 'updates', 'keys'] as const;
+export const TAB_KINDS = [...PERSISTED_TAB_KINDS, 'console', 'server-summary'] as const;
 export type TabKind = typeof TAB_KINDS[number];
 
 export interface WorkspaceTab {

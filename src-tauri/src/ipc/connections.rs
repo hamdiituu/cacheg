@@ -50,6 +50,7 @@ impl Ipc {
                 connections.supervisor.cancel_test(payload.text("requestId"));
                 Ok(Value::Null)
             }
+            "summary" => connections.server_summary(id).await.map(|summary| json!(summary)),
             "list-groups" => self.db.groups().map(|groups| json!(groups)),
             "list-profiles" => self.db.profiles().map(|profiles| json!(profiles)),
             "create-group" => self.audit.run(context("group.create", "Create connection group", None), || {

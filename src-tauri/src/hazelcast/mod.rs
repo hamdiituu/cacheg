@@ -37,6 +37,7 @@ const MAP_TRY_LOCK: i32 = 0x011100;
 const MAP_UNLOCK: i32 = 0x011300;
 const MAP_DELETE: i32 = 0x010900;
 const MAP_SET: i32 = 0x010f00;
+const MAP_SIZE: i32 = 0x012a00;
 const MAP_ENTRY_VIEW: i32 = 0x011d00;
 const MAP_FETCH_KEYS: i32 = 0x013700;
 const MAP_SET_TTL: i32 = 0x014300;
@@ -360,6 +361,18 @@ impl Client {
     /// Latest partition view received during a request, indexed by partition number.
     pub fn partition_owners(&self) -> &[Option<MemberId>] {
         &self.owners
+    }
+
+    pub(crate) fn member_count(&self) -> Option<usize> {
+        self.member_version.map(|_| self.members.len())
+    }
+
+    pub(crate) async fn map_size(&mut self, map: &str) -> Result<u32> {
+        let response = self.call(MAP_SIZE, ANY_MEMBER, vec![], &[(0, map.as_bytes())]).await?;
+        let size = u32::try_from(int(&response.initial.bytes, RESPONSE_HEADER)?)
+            .map_err(|_| Error::Protocol("negative map size"))?;
+        response.finish()?;
+        Ok(size)
     }
 
     pub async fn list_maps(&mut self) -> Result<Vec<String>> {

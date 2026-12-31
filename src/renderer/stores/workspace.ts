@@ -7,14 +7,16 @@ import { displayName, type KeyEntry } from '../components/Keys/key-names.js';
 import { scopeKey } from './key-listings.js';
 export const TAB_TITLES: Record<TabKind, string> = {
   welcome: 'Welcome', note: 'Untitled', connections: 'Connections', settings: 'Settings',
-  activity: 'Activity Log', 'release-notes': 'Release Notes', updates: 'Updates', keys: 'Keys',
+  activity: 'Activity Log', 'release-notes': 'Release Notes', updates: 'Updates', keys: 'Keys', console: 'Console', 'server-summary': 'Server Summary',
 };
 
 interface WorkspaceState extends PersistedWorkspace {
   recent: string[];
-  openView(kind: Exclude<TabKind, 'note' | 'keys'>): string;
+  openView(kind: Exclude<TabKind, 'note' | 'keys' | 'console' | 'server-summary'>): string;
   tabs: LiveTab[];
   openKeys(connectionId: string, scope?: KeyScope, action?: 'create', defaultScope?: KeyScope): string;
+  openConsole(connectionId: string, scope: KeyScope): void;
+  openSummary(connectionId: string): void;
   openValue(connectionId: string, target: ValueTarget): string;
   openNote(): string;
   openSavedItem(item: SavedItem): string;
@@ -32,7 +34,7 @@ interface WorkspaceState extends PersistedWorkspace {
 }
 
 export interface ValueTarget { scope: KeyScope; entry: KeyEntry; action?: 'delete' }
-export interface LiveTab extends WorkspaceTab { keyTarget?: ValueTarget; keyAction?: 'create' }
+export interface LiveTab extends WorkspaceTab { keyTarget?: ValueTarget; inlineKey?: ValueTarget; keyAction?: 'create' }
 
 const welcome: WorkspaceTab = { id: 'welcome', kind: 'welcome', title: 'Welcome', connectionId: null };
 
@@ -76,6 +78,16 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       const title = keyScope?.kind === 'redis' ? `Keys · DB ${keyScope.database}`
         : keyScope?.kind === 'hazelcast' ? `Keys · ${keyScope.map}`.slice(0, 120) : TAB_TITLES.keys;
       return open({ id: crypto.randomUUID(), kind: 'keys', title, connectionId, keyScope, keyAction });
+    },
+    openConsole: (connectionId, scope) => {
+      if (scope.kind === 'hazelcast') return;
+      const title = scope.kind === 'redis' ? `Console · DB ${scope.database}` : 'Console';
+      open({ id: crypto.randomUUID(), kind: 'console', title, connectionId, keyScope: scope });
+    },
+    openSummary: (connectionId) => {
+      const existing = get().tabs.find((tab) => tab.kind === 'server-summary' && tab.connectionId === connectionId);
+      if (existing) get().setActiveTab(existing.id);
+      else open({ id: crypto.randomUUID(), kind: 'server-summary', title: TAB_TITLES['server-summary'], connectionId });
     },
     openValue: (connectionId, keyTarget) => {
       const state = get();
@@ -153,6 +165,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       const singleton = new Set<TabKind>();
       const keyConnections = new Set<string>();
       const accepted = snapshot.tabs.filter((tab) => {
+        if (tab.kind === 'console' || tab.kind === 'server-summary') return false;
         if (ids.has(tab.id) || (tab.kind === 'updates' && !updatesConfigured) || singleton.has(tab.kind)) return false;
         ids.add(tab.id);
         if (tab.kind === 'keys') {

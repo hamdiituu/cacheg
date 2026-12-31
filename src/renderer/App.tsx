@@ -5,6 +5,8 @@ import { errorMessage } from '../shared/errors/index.js';
 import type { MenuAction } from '../shared/ipc/index.js';
 import { ActivityLogView } from './components/Activity/ActivityLogView.js';
 import { CommandPalette } from './components/CommandPalette/CommandPalette.js';
+import { ConsoleView } from './components/Console/ConsoleView.js';
+import { ServerSummaryView } from './components/Console/ServerSummaryView.js';
 import { KeysView } from './components/Keys/KeysView.js';
 import { ConnectionsView } from './components/Connections/ConnectionsView.js';
 import { ReleaseNotesView } from './components/ReleaseNotes/ReleaseNotesView.js';
@@ -184,6 +186,8 @@ export default function App() {
       case 'note': return <Suspense fallback={<p role="status">Loading editor…</p>}><NoteView tab={tab} /></Suspense>;
       case 'connections': return <ConnectionsView target={profileTarget} onRequest={openProfile}
         onSelect={(id) => setProfileTarget((previous) => ({ id, creating: false, revision: previous.revision + 1 }))} />;
+      case 'console': return <ConsoleView tab={tab} />;
+      case 'server-summary': return <ServerSummaryView tab={tab} />;
       case 'keys': return <KeysView tab={tab} visible={visible} />;
       case 'settings': return <SettingsView updatesConfigured={updatesConfigured} />;
       case 'activity': return <ActivityLogView />;

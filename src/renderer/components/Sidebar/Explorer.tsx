@@ -15,7 +15,7 @@ import { SERVER_LABELS } from '../../../shared/domain/index.js';
 import { profileEndpoint, profileFields } from '../Connections/connection-draft.js';
 import { ProfileDot } from '../Connections/ProfileDot.js';
 import { useSavedTree } from './SavedTree.js';
-import { emptyListing, listingKey, profileDatabases, unfiltered } from '../../stores/key-listings.js';
+import { emptyListing, listingKey, profileDatabases, scopeKey, unfiltered } from '../../stores/key-listings.js';
 import { useToastStore } from '../../stores/toasts.js';
 import { byteName, displayName, toggleKeyGroup, type KeyEntry } from '../Keys/key-names.js';
 import { formatNumber } from '../../format-number.js';
@@ -38,6 +38,8 @@ export function Explorer({ onProfile, updatesConfigured }: {
 }) {
   const { groups, profiles, updateGroup, createGroup, deleteGroup, saveProfile, deleteProfile, loading, error: loadError } = useConnectionStore();
   const open = useWorkspaceStore((state) => state.openView);
+  const activeTab = useWorkspaceStore((state) => state.tabs.find((tab) => tab.id === state.activeTabId));
+  const selectedKey = activeTab?.keyTarget ?? activeTab?.inlineKey;
   const { states: connectionStates, selectedProfileId, selectProfile, draftDirty, draftBusy } = useConnectionStore();
   const sidebarWidth = useWorkspaceStore((state) => state.sidebarWidth);
   const setSidebarWidth = useWorkspaceStore((state) => state.setSidebarWidth);
@@ -277,6 +279,7 @@ export function Explorer({ onProfile, updatesConfigured }: {
   function scopeMenu(profile: ConnectionProfile, scope: KeyScope, refresh: () => void): ContextMenuItem[] {
     return [
       { label: 'Open Keys', onSelect: () => openKeys(profile, scope) },
+      ...(scope.kind === 'hazelcast' ? [] : [{ label: 'Open Console', onSelect: () => useWorkspaceStore.getState().openConsole(profile.id, scope) }]),
       { label: 'Refresh', onSelect: refresh },
       ...(!profile.readOnly ? [{ label: 'New key', onSelect: () => openKeys(profile, scope, 'create') }] : []),
     ];
@@ -347,6 +350,7 @@ export function Explorer({ onProfile, updatesConfigured }: {
         onContextMenu: (event) => showMenu(event, [
           { label: actionLabel, disabled: connectDisabled, onSelect: connect },
           ...(status === 'connected' ? [
+            { label: 'Server Summary', onSelect: () => useWorkspaceStore.getState().openSummary(profile.id) },
             ...(toolbarScope ? scopeMenu(profile, toolbarScope, refresh) : [
               { label: 'Open Keys', onSelect: () => openKeys(profile) }, { label: 'Refresh', onSelect: refresh },
             ]),
@@ -430,7 +434,9 @@ export function Explorer({ onProfile, updatesConfigured }: {
       const name = displayName(row.entry, row.offset, true);
       const fullName = displayName(row.entry, 0, true);
       const openValue = (action?: 'delete') => useWorkspaceStore.getState().openValue(profile.id, { scope, entry: row.entry, action });
-      return { id, label: name, title: fullName, observe: { id: profile.id, scope, entry: row.entry }, activate: () => { openValue(); },
+      const selected = activeTab?.connectionId === profile.id && selectedKey?.entry.binary === row.entry.binary
+        && scopeKey(selectedKey.scope) === scopeKey(scope);
+      return { id, label: name, title: fullName, selected, observe: { id: profile.id, scope, entry: row.entry }, activate: () => { openValue(); },
         props: { onContextMenu: (event) => showMenu(event, [
           { label: 'Open Key', onSelect: () => openValue() },
           { label: 'Copy name', onSelect: () => run(() => copyName(row.entry, scope)) },

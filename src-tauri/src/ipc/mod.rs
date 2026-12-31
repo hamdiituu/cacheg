@@ -1,5 +1,6 @@
 //! Validated desktop request routing.
 mod connections;
+mod console;
 mod keys;
 mod local;
 pub mod schema;
@@ -92,6 +93,8 @@ impl Ipc {
                     self.connection_request(name, &payload).await
                 } else if let Some(name) = channel.strip_prefix("cacheg:keys:") {
                     self.key_request(name, &payload).await
+                } else if let Some(name) = channel.strip_prefix("cacheg:console:") {
+                    self.console_request(name, &payload).await
                 } else {
                     self.local_request(channel.trim_start_matches("cacheg:"), &payload).await
                 }

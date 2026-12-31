@@ -12,12 +12,13 @@ export const fieldSelectionLimit = 16;
 const fieldNameLimit = 256;
 
 export type FieldColumn = { id: string; title: string };
-type Cell = { text: string; numeric?: boolean };
+type Cell = { text: string; numeric?: boolean; blank?: boolean };
+const blankField: Cell = { text: '', blank: true };
 type Sample = {
   state: 'complete' | 'prefix' | 'collection';
   value: Cell;
   fields?: Map<string, Cell>;
-  fieldsUnknown?: boolean;
+  fieldState: 'object' | 'blank' | 'unknown';
 };
 export type PreviewRecord = Sample | { state: 'gone' | 'large' | 'unavailable' | 'budget' };
 
@@ -92,10 +93,11 @@ export class KeyPreviewCache {
       }
       record = { state: value.truncated ? 'prefix' : 'complete',
         value: { text, numeric: json?.kind === 'scalar' && /^\s*[-0-9]/.test(text) },
-        fields: fields.size ? fields : undefined, fieldsUnknown: json?.kind === 'unformatted' };
+        fields: fields.size ? fields : undefined,
+        fieldState: value.truncated || json?.kind === 'unformatted' ? 'unknown' : json?.kind === 'object' ? 'object' : 'blank' };
     } else if (reply.status === 'collection') {
       const text = reply.rows.map((row) => row.map(itemText).join(' · ')).join(' | ').slice(0, 1024);
-      record = { state: 'collection', value: { text } };
+      record = { state: 'collection', value: { text }, fieldState: 'blank' };
       cost = 112 + text.length * 2;
     } else {
       record = { state: reply.status };
@@ -118,23 +120,25 @@ export class KeyPreviewCache {
 
 export function previewCell(record: PreviewRecord | undefined, column: string) {
   if (!record || !('value' in record)) return undefined;
-  return column === previewColumn ? record.value : record.fields?.get(column);
+  if (column === previewColumn) return record.value;
+  return record.fieldState === 'blank' ? blankField : record.fields?.get(column);
 }
 
 export function previewLabel(record: PreviewRecord | undefined, column: string) {
   const cell = previewCell(record, column);
   if (cell) {
+    if (cell.blank) return '';
     const text = cell.text === '' ? 'Empty' : cell.text;
     return column === previewColumn && record?.state === 'prefix' ? `Prefix · ${text}…`
       : column === previewColumn && record?.state === 'collection' ? `Sample · ${text}` : text;
   }
+  if (record?.state === 'gone') return 'Gone';
+  if (column !== previewColumn) return record && 'value' in record && record.fieldState === 'object' ? 'Missing' : 'Unknown';
   if (!record) return 'Pending';
-  if (record.state === 'gone') return 'Gone';
   if (record.state === 'large') return 'Skipped: size limit';
   if (record.state === 'budget') return 'Skipped: memory limit';
   if (record.state === 'unavailable') return 'Unavailable';
-  if (record.state !== 'complete' || record.fieldsUnknown) return 'Unknown';
-  return 'Missing';
+  return 'Unknown';
 }
 
 export function projectPreviews(

@@ -11,6 +11,7 @@ use serde_json::json;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 
 use crate::audit::{AuditContext, AuditService};
+use crate::console;
 use crate::error::{AppError, Category, Result};
 use crate::ipc::Emit;
 use crate::keys::{Listing, ListingHandle, Page, ReadClient, Search, paged, values};
@@ -50,6 +51,7 @@ struct Slot {
     generation: u64,
     cancel: Cancel,
     listings: HashMap<String, ListingHandle>,
+    consoles: HashMap<String, console::Session>,
     values: HashMap<String, (values::Handle, values::write::Snapshot)>,
     write_transport: Arc<AsyncMutex<()>>,
     key_requests: Arc<AsyncMutex<Option<ReadClient>>>,
@@ -124,6 +126,7 @@ impl Supervisor {
                 outcome,
                 last_used: Instant::now(),
                 listings: HashMap::new(),
+                consoles: HashMap::new(),
                 values: HashMap::new(),
                 write_transport: Arc::default(),
                 key_requests: Arc::default(),
@@ -214,6 +217,7 @@ impl Supervisor {
         } else {
             slot.listings.clear();
             slot.values.clear();
+            slot.consoles.clear();
             slot.key_requests = Arc::default();
         }
         self.emit(id, state);
@@ -245,7 +249,9 @@ impl Supervisor {
         let mut slots = self.slots.lock().unwrap();
         let Some(slot) = slots.connections.get(id).filter(|slot| slot.generation == generation) else { return true };
         let seconds = self.idle_seconds.load(Ordering::Relaxed);
-        if seconds != 0 && slot.last_used.elapsed() >= Duration::from_secs(seconds) {
+        if seconds != 0 && slot.last_used.elapsed() >= Duration::from_secs(seconds)
+            && !slot.consoles.values().any(console::Session::busy)
+        {
             slots.connections.remove(id);
             self.emit(id, State::Disconnected { idle_seconds: Some(seconds) });
             drop(slots);
@@ -323,6 +329,55 @@ impl Supervisor {
             error.duration_ms = Some(servers::elapsed_ms(started));
             error
         })
+    }
+
+    pub(crate) fn open_console(&self, id: &str, session_id: String, session: console::Session) -> Result<()> {
+        let mut slots = self.slots.lock().unwrap();
+        let (slot, _) = key_slot(&mut slots, id)?;
+        if slot.consoles.contains_key(&session_id) {
+            return Err(AppError::validation("This console is already open."));
+        }
+        if slot.consoles.len() >= console::SESSION_LIMIT {
+            return Err(AppError::validation("Close a console tab before opening another for this connection."));
+        }
+        slot.consoles.insert(session_id, session);
+        Ok(())
+    }
+
+    pub(crate) fn prepare_console(
+        &self, id: &str, session_id: &str, input: console::Input, fields: ConnectionFields,
+    ) -> Result<console::Prepared> {
+        let mut slots = self.slots.lock().unwrap();
+        let (slot, address) = key_slot(&mut slots, id)?;
+        let session = slot.consoles.get(session_id).ok_or_else(servers::cancelled)?;
+        Ok(session.prepare(input, fields, address))
+    }
+
+    pub(crate) fn stop_console(&self, id: &str, session_id: &str, sequence: u32) {
+        let slots = self.slots.lock().unwrap();
+        if let Some(session) = slots.connections.get(id).and_then(|slot| slot.consoles.get(session_id)) {
+            session.stop(sequence);
+        }
+    }
+
+    pub(crate) fn close_console(&self, id: &str, session_id: &str) {
+        if let Some(slot) = self.slots.lock().unwrap().connections.get_mut(id) {
+            slot.consoles.remove(session_id);
+        }
+    }
+
+    pub(crate) fn clear_consoles(&self, id: &str) {
+        if let Some(slot) = self.slots.lock().unwrap().connections.get_mut(id) {
+            slot.consoles.clear();
+        }
+    }
+
+    pub(crate) fn live_details(&self, id: &str) -> Result<(ServerDetails, watch::Receiver<()>)> {
+        let mut slots = self.slots.lock().unwrap();
+        let (slot, _) = key_slot(&mut slots, id)?;
+        let details = slot.outcome.borrow().as_ref().and_then(|outcome| outcome.as_ref().ok()).cloned()
+            .ok_or_else(servers::dropped)?;
+        Ok((details, slot.cancel.subscribe()))
     }
 
     pub(crate) fn start_keys(
