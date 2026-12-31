@@ -178,7 +178,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(SCHEMAS.len(), 36);
+        assert_eq!(SCHEMAS.len(), 42);
         SCHEMAS.values().for_each(visit);
     }
 
@@ -209,6 +209,12 @@ mod tests {
             "names": ["AA=="], "includeSize": true,
         });
         assert!(check("keys:inspect", invalid_scope).is_err());
+        let preview =
+            json!({ "id": "profile", "scope": { "kind": "redis", "database": 0 }, "names": vec!["AA=="; 32] });
+        assert_eq!(check("keys:preview", preview.clone()).unwrap(), preview);
+        let mut oversized = preview;
+        oversized["names"] = json!(vec!["AA=="; 33]);
+        assert!(check("keys:preview", oversized).is_err());
         let mut settings = crate::settings::normalize_settings(&Value::Null);
         assert!(check("settings:save", json!({ "settings": settings })).is_ok());
         settings["editor"]["fontSize"] = 200.into();

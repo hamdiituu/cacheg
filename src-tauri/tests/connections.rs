@@ -85,6 +85,7 @@ impl Fixture {
     }
 }
 
+#[track_caller]
 fn ok(result: Value) -> Value {
     assert_eq!(result["ok"], true, "{result}");
     result["value"].clone()
@@ -289,6 +290,10 @@ async fn real_connection_limit_edit_delete_idle_and_restart() {
     settings["connections"]["idleSeconds"] = json!(1);
     fixture.ok("cacheg:settings:save", json!({ "settings": settings })).await;
     fixture.wait_state(&id, "disconnected").await;
+    assert!(fixture.events.lock().unwrap().iter().any(|entry| {
+        entry["payload"]["id"] == id["id"]
+            && entry["payload"]["state"] == json!({ "status": "disconnected", "idleSeconds": 1 })
+    }));
     let id = ids.pop().unwrap();
     fixture.ok(CONNECT, id.clone()).await;
     fixture.ipc.close_connections();
@@ -403,3 +408,9 @@ async fn per_type_validation_clears_old_password_and_read_only_gates_writes() {
 
 #[path = "connections/keys.rs"]
 mod keys;
+
+#[path = "connections/values.rs"]
+mod values;
+
+#[path = "connections/writes.rs"]
+mod writes;

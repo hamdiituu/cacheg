@@ -48,7 +48,7 @@ for (const ending of endings) {
     }
     const html = page.locator('html');
     await expect(html).toHaveAttribute('data-sweep-calls', '1');
-    if (ending !== 'error') await page.getByRole('button', { name: ending, exact: true }).click();
+    if (ending !== 'error') await (ending === 'Disconnect' ? keys : page).getByRole('button', { name: ending, exact: true }).click();
     await page.evaluate((fail) => document.dispatchEvent(new CustomEvent('release-key-sweep', { detail: fail })), ending === 'error');
 
     if (ending === 'Stop details' || ending === 'error') {

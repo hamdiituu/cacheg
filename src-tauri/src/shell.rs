@@ -27,7 +27,6 @@ const WINDOW_SAVE_DELAY: Duration = Duration::from_millis(500);
 const CLOSING: &str = "cacheg:event:window-closing";
 /// A page that does not start must not keep the window hidden.
 const SHOW_LIMIT: Duration = Duration::from_secs(3);
-const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
 /// Whether to start again after closing.
 #[derive(Default)]
@@ -171,6 +170,7 @@ fn open_window(app: &AppHandle, db: Arc<Database>) -> SetupResult<()> {
     }
     let window = builder.build()?;
     let theme = &normalize_settings(&db.app_settings())["theme"];
+    let _ = window.set_theme(window_theme(theme));
     let _ = window.set_background_color(Some(background(theme, window.theme().ok())));
     let hidden = window.clone();
     async_runtime::spawn(async move {
@@ -183,20 +183,22 @@ fn open_window(app: &AppHandle, db: Arc<Database>) -> SetupResult<()> {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
             let window = closing.clone();
-            window.state::<Arc<Ipc>>().close_connections();
             if let Some(state) = window_state(&window) {
                 let _ = closing_db.set_setting(WINDOW_STATE, &state.to_string());
             }
             let _ = window.emit_to(WINDOW, CLOSING, ());
-            // A page that hangs must not keep the window open.
-            async_runtime::spawn(async move {
-                tokio::time::sleep(CLOSE_LIMIT).await;
-                let _ = window.destroy();
-            });
         }
     });
     save_window_state(window, db);
     Ok(())
+}
+
+fn window_theme(theme: &Value) -> Option<Theme> {
+    match theme.as_str() {
+        Some("light") => Some(Theme::Light),
+        Some("dark") => Some(Theme::Dark),
+        _ => None,
+    }
 }
 
 /// `--color-app` of the interface, which shows until the page has painted.
@@ -275,7 +277,14 @@ async fn ipc(
     payload: Value,
 ) -> Result<Value, String> {
     assert_own_page(&window)?;
-    Ok(ipc.call(&channel, payload).await)
+    let appearance = (channel == "cacheg:settings:save").then(|| window_theme(&payload["settings"]["theme"]));
+    let reply = ipc.call(&channel, payload).await;
+    if reply["ok"] == true
+        && let Some(theme) = appearance
+    {
+        let _ = window.set_theme(theme);
+    }
+    Ok(reply)
 }
 
 #[tauri::command]

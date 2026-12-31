@@ -14,3 +14,8 @@ CacheG. The shell has no shared single-instance lock.
 
 Run `npm run tauri dev` for development. See [packaging](packaging.md) and
 [testing](testing.md) for the build and test commands.
+
+
+The shell applies the stored appearance when it creates the window and
+updates the native window appearance after a successful settings save. System
+clears the native override so the title bar follows OS appearance changes.

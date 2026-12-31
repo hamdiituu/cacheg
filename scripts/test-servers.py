@@ -138,7 +138,10 @@ def redis_fixtures(binary, label, work, env, add):
     acl = work / f"{label}.acl"
     acl.write_text(
         f"user default on >{PASSWORD} ~* +@all\n"
-        f"user operator on >{ACL_PASSWORD} ~* +ping +hello +select -info\n",
+        f"user operator on >{ACL_PASSWORD} ~* +ping +hello +select -info\n"
+        f"user browse-reader on >{ACL_PASSWORD} ~* +ping +hello +select +scan -info\n"
+        f"user value-reader on >{ACL_PASSWORD} ~* +ping +hello +select +type +pttl +strlen -getrange\n"
+        f"user write-reader on >{ACL_PASSWORD} ~* +ping +hello +select +type +pttl +strlen +getrange +watch +multi +exec +eval -set\n",
     )
     base = [binary, "--bind", "127.0.0.1", "--protected-mode", "yes", "--save", "", "--appendonly", "no",
             "--dir", str(work), "--daemonize", "no"]
@@ -227,25 +230,27 @@ class BenchmarkMemory:
 
     def sample(self, servers):
         try:
-            active = self.marker.read_text().split()
+            active = self.marker.read_text().strip().split(maxsplit=2)
         except FileNotFoundError:
             active = []
         if active != self.active:
             self.finish()
             self.active = active
         if active:
-            label, pid = active
+            label, pid, *_ = active
             server = next(server for server in servers if server.label == label)
             self.client_peak = max(self.client_peak, resident_kib(int(pid)))
             self.server_peak = max(self.server_peak, resident_kib(server.process.pid))
 
     def finish(self):
         if self.active:
+            label, _, *scenario = self.active
+            workload = scenario[0] if scenario else "million-key"
             if self.client_peak and self.server_peak:
-                print(f"{self.active[0]} million-key sampled peak RSS: "
+                print(f"{label} {workload} sampled peak RSS: "
                       f"CacheG IPC test {self.client_peak:,} KiB, server {self.server_peak:,} KiB", flush=True)
             else:
-                print(f"{self.active[0]} million-key peak RSS unavailable on this host", flush=True)
+                print(f"{label} {workload} peak RSS unavailable on this host", flush=True)
         self.active = None
         self.client_peak = 0
         self.server_peak = 0
@@ -285,12 +290,14 @@ def main(work):
                 continue
             binary = str(Path(binary).resolve())
             if label == "memcached":
-                port, refused = free_ports(2)
+                port, refused, ascii_port = free_ports(3)
                 base = [binary, "-l", "127.0.0.1", "-U", "0", "-t", "2"]
                 add(label, base + ["-m", "256", "-o", "hashpower=20,lru_crawler_sleep=1000",
                                   "-p", str(port)], [port])
                 add("memcached-no-dump", base + ["-X", "-p", str(refused)], [refused])
-                env.update(CACHEG_TEST_MEMCACHED=f"127.0.0.1:{port}",
+                add("memcached-ascii", base + ["-B", "ascii", "-p", str(ascii_port)], [ascii_port])
+                env.update(CACHEG_TEST_MEMCACHED_ASCII=f"127.0.0.1:{ascii_port}",
+                           CACHEG_TEST_MEMCACHED=f"127.0.0.1:{port}",
                            CACHEG_TEST_MEMCACHED_REFUSED=f"127.0.0.1:{refused}")
             else:
                 plain = redis_fixtures(binary, label, work, env, add)
@@ -317,7 +324,10 @@ def main(work):
             )
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, old)
+        deadline = time.monotonic() + 900
         while cargo.poll() is None:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Real-server tests exceeded 15 minutes")
             relay_commands(servers)
             memory.sample(servers)
             for command in ("stop", "start"):

@@ -148,9 +148,11 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
   const [passwordEntered, setPasswordEntered] = useState(false);
   const [busy, setBusy] = useState<'save' | 'test' | 'other' | null>(null);
   const [testId, setTestId] = useState<string>();
+  const [connectionError, setConnectionError] = useState('');
   const [notice, setNotice] = useState<{ error: boolean; text: string }>();
   const password = useRef<HTMLInputElement>(null);
   const groupFieldId = useId();
+  const connectHelpId = useId();
   const baseline = useRef(profileFields(profile));
   const portEdited = useRef(fields.port !== DEFAULT_PORTS[fields.serverType]);
   const live = useConnectionStore((store) => profile ? store.states[profile.id] : undefined);
@@ -176,6 +178,7 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
   const set = <K extends keyof ConnectionFields>(key: K, value: ConnectionFields[K]) => {
     setFields((previous) => ({ ...previous, [key]: value }));
     setNotice(undefined);
+    setConnectionError('');
   };
   const reset = (values: ConnectionFields) => {
     setFields(values);
@@ -188,6 +191,7 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
     setNotice(undefined);
     setBusy(kind);
     try { await operation(); } catch (caught) {
+      if (caught && typeof caught === 'object' && 'category' in caught && caught.category === 'Cancelled') return;
       const ms = caught && typeof caught === 'object' && 'durationMs' in caught ? caught.durationMs : undefined;
       setNotice({ error: true, text: errorMessage(caught) + (typeof ms === 'number' ? ` (${formatNumber(ms)} ms)` : '') });
     } finally { setBusy(null); }
@@ -207,6 +211,7 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
   const toggleConnection = async () => {
     if (!profile) return;
     setNotice(undefined);
+    setConnectionError('');
     try {
       if (active) await disconnect(profile.id);
       else {
@@ -216,10 +221,12 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
     } catch (caught) {
       if (caught && typeof caught === 'object' && 'category' in caught && caught.category === 'Cancelled') return;
       if (useConnectionStore.getState().states[profile.id]?.status !== 'error') {
-        setNotice({ error: true, text: errorMessage(caught) });
+        setConnectionError(errorMessage(caught));
       }
     }
   };
+  const failure = live?.status === 'error' && live.error.category !== 'Cancelled' ? live : undefined;
+  const connectHelp = !active && dirty ? 'Save or discard profile changes to connect.' : undefined;
   return (
     <form className="connection-form" onSubmit={(event) => {
       event.preventDefault();
@@ -238,6 +245,25 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
         {onDelete && <button className="btn btn-quiet connection-delete" type="button" disabled={busy !== null}
           onClick={() => void run(onDelete)}>Delete Profile</button>}
       </header>
+      {profile && <section className="profile-fieldset" aria-label="Connection status">
+        {live?.status === 'connected' ? <div role="status">
+          <strong>Connected · {SERVER_LABELS[live.server.serverType]} {live.server.version ?? '(version unavailable)'}</strong>
+          <div>{live.server.address}{live.server.mode ? ` · ${live.server.mode}` : ''} · {formatNumber(live.server.durationMs)} ms</div>
+          <div>Connected since {new Date(live.connectedAt).toLocaleString()}</div>
+        </div> : failure || connectionError ? <div role="alert" className="error-banner">
+          {failure ? `${failure.error.message} (${formatNumber(failure.durationMs)} ms)` : connectionError}
+        </div> : <div role="status">{live?.status === 'connecting' ? 'Connecting…' : 'Disconnected'}</div>}
+        <div className="profile-connect-actions">
+          <button type="button" className={active ? 'btn' : 'btn btn-primary'} disabled={!active && (dirty || busy !== null)}
+            aria-describedby={connectHelp ? connectHelpId : undefined} onClick={() => void toggleConnection()}>
+            {live?.status === 'connecting' ? 'Cancel Connection' : active ? 'Disconnect' : failure || connectionError ? 'Retry' : 'Connect'}
+          </button>
+          {connectHelp && <span id={connectHelpId}>{connectHelp}</span>}
+          {!active && !connectHelp && !failure && !connectionError && <span>Connect to browse keys.</span>}
+          {live?.status === 'connected' && <button type="button" className="btn"
+            onClick={() => useWorkspaceStore.getState().openKeys(profile.id)}>Open Keys</button>}
+        </div>
+      </section>}
       <fieldset className="profile-fieldset" disabled={busy !== null}>
         <legend>General</legend>
         <div className="form-grid">
@@ -317,20 +343,6 @@ function ProfileForm({ profile, groups, onSave, onDelete }: {
             }} /> Remove stored password</label>}
         </div>
       </fieldset>}
-      {profile && <section className="profile-fieldset" aria-label="Connection status">
-        {live?.status === 'connected' ? <div role="status">
-          <strong>Connected · {SERVER_LABELS[live.server.serverType]} {live.server.version ?? '(version unavailable)'}</strong>
-          <div>{live.server.address}{live.server.mode ? ` · ${live.server.mode}` : ''} · {formatNumber(live.server.durationMs)} ms</div>
-          <div>Connected since {new Date(live.connectedAt).toLocaleString()}</div>
-        </div> : live?.status === 'error' ? <div role="alert" className="error-banner">
-          Error · {live.error.message} ({formatNumber(live.durationMs)} ms)
-        </div> : <div role="status">{live?.status === 'connecting' ? 'Connecting…' : 'Disconnected'}</div>}
-        <button type="button" className="btn" disabled={!active && (dirty || busy !== null)} onClick={() => void toggleConnection()}>
-          {live?.status === 'connecting' ? 'Cancel Connection' : active ? 'Disconnect' : 'Connect'}
-        </button>
-        {live?.status === 'connected' && <button type="button" className="btn"
-          onClick={() => useWorkspaceStore.getState().openKeys(profile.id)}>Open Keys</button>}
-      </section>}
       {notice && <div role={notice.error ? 'alert' : 'status'} className={notice.error ? 'error-banner' : 'profile-success'}>{notice.text}</div>}
       <footer className="connection-form-footer">
         {dirty && <button type="button" className="btn" disabled={busy !== null} onClick={() => { reset(profileFields(profile)); setNotice(undefined); }}>Discard Changes</button>}

@@ -17,6 +17,7 @@ export function WelcomeView({ onProfile }: { onProfile(id: string | null, creati
   const openNote = useWorkspaceStore((state) => state.openNote);
   const search = useCommandPaletteStore((state) => state.open);
   const profiles = useConnectionStore((state) => state.profiles);
+  const draftPending = useConnectionStore((state) => state.draftDirty || state.draftBusy);
   const recent = [...profiles].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 6);
   const shortcuts: Array<{ name: string; icon: IconName; shortcut?: string; run(): void }> = [
     { name: 'New note', icon: 'notes', shortcut: 'Cmd/Ctrl+N', run: openNote },
@@ -42,7 +43,12 @@ export function WelcomeView({ onProfile }: { onProfile(id: string | null, creati
           {recent.length > 0 && (
             <div style={{ borderTop: `1px solid ${c.border}` }}>
               {recent.map((profile) => (
-                <button type="button" key={profile.id} className="row-button" onClick={() => onProfile(profile.id)} style={row}>
+                <button type="button" key={profile.id} className="row-button" disabled={draftPending}
+                  title={draftPending ? 'Save or discard profile changes to connect.' : undefined} onClick={() => {
+                  const store = useConnectionStore.getState();
+                  store.selectProfile(profile.id);
+                  void store.connect(profile.id).then(() => useWorkspaceStore.getState().openKeys(profile.id), () => {});
+                }} style={row}>
                   <span className="profile-row">
                     <span className="profile-dot" style={{ borderColor: profile.color ?? undefined }} />
                     <strong>{profile.name}</strong>

@@ -20,3 +20,18 @@ it('persists content, layout, pins and width while omitting ephemeral store fiel
   state.updateTab(note, { editorContent: 'redis://u:p@host' });
   expect(JSON.stringify(workspaceSnapshot(useWorkspaceStore.getState()))).not.toContain('u:p@');
 });
+
+it('persists scoped Keys tabs without sidebar value tabs or names', () => {
+  const state = useWorkspaceStore.getState();
+  const scope = { kind: 'redis' as const, database: 4 };
+  const browser = state.openKeys('profile', scope);
+  const value = state.openValue('profile', { scope, entry: { binary: 'transient:key' } });
+  state.setTabPinned(value, true);
+  state.moveTab(value, { group: 0, edge: 'right' });
+  const snapshot = workspaceSnapshot(useWorkspaceStore.getState());
+  expect(snapshot.tabs.find((tab) => tab.id === browser)?.keyScope).toEqual(scope);
+  expect(snapshot.tabs.some((tab) => tab.id === value)).toBe(false);
+  expect(JSON.stringify(snapshot)).not.toContain('transient:key');
+  expect(snapshot.groups.flatMap((group) => group.ids)).toEqual(snapshot.tabs.map((tab) => tab.id));
+  expect(ipcSchemas['cacheg:workspace:save'].parse({ state: snapshot }).state).toEqual(snapshot);
+});

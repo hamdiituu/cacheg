@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, KEY_VIEWS, SERVER_TYPES, TAB_KINDS } from '../domain/index.js';
+import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, KEY_VIEWS, VALUE_VIEWS, SERVER_TYPES, TAB_KINDS } from '../domain/index.js';
 
 const empty = z.strictObject({});
 const id = z.string().min(1).max(120);
@@ -39,6 +39,9 @@ const keyScope = z.union([
   z.strictObject({ kind: z.literal('memcached') }),
   z.strictObject({ kind: z.literal('hazelcast'), map: z.string().min(1).max(4_194_298) }),
 ]);
+const writeValue = z.strictObject({
+  format: z.enum(['text', 'json', 'hex']), text: z.string().max(6_291_456),
+});
 const listingFields = { id, requestId: id };
 const groupFields = { name, collapsed: z.boolean(), sortOrder: z.number().int().min(0).max(1_000_000) };
 const folderFields = { name, connectionId: id.nullable(), parentId: id.nullable() };
@@ -75,7 +78,7 @@ const settings = z.strictObject({
 const workspace = z.strictObject({
   tabs: z.array(z.strictObject({
     id, kind: z.enum(TAB_KINDS), title: name, connectionId: id.nullable(),
-    pinned: z.boolean().optional(), keyView: z.enum(KEY_VIEWS).optional(), editorContent: text.optional(),
+    pinned: z.boolean().optional(), keyView: z.enum(KEY_VIEWS).optional(), keyScope: keyScope.optional(), valueView: z.enum(VALUE_VIEWS).optional(), editorContent: text.optional(),
     savedItemId: id.optional(), dirty: z.boolean().optional(),
   })).max(500),
   groups: z.array(z.strictObject({
@@ -105,6 +108,24 @@ export const ipcSchemas = {
   }),
   'cacheg:keys:next': z.strictObject(listingFields),
   'cacheg:keys:stop': z.strictObject(listingFields),
+  'cacheg:keys:value-start': z.strictObject({
+    ...listingFields, scope: keyScope, name: z.string().max(22_369_624),
+    full: z.boolean(), expectedType: z.string().min(1).max(64).optional(),
+  }),
+  'cacheg:keys:value-next': z.strictObject(listingFields),
+  'cacheg:keys:value-stop': z.strictObject(listingFields),
+  'cacheg:keys:write': z.strictObject({
+    ...listingFields, action: z.enum(['create', 'save', 'addItem', 'saveItem', 'deleteItem', 'delete', 'ttl']),
+    kind: z.enum(['string', 'hash', 'list', 'set', 'zset', 'item', 'boolean', 'byte', 'short', 'integer', 'long',
+      'float', 'double', 'json', 'biginteger', 'bigdecimal']),
+    value: writeValue.optional(), member: writeValue.optional(), target: z.string().max(5).optional(),
+    score: z.string().max(128).optional(), ttl: z.string().max(32).optional(),
+    scope: keyScope.optional(), name: z.string().max(22_369_624).optional(),
+  }),
+  'cacheg:keys:preview': z.strictObject({
+    id, scope: keyScope, names: z.array(z.string().max(22_369_624)).min(1).max(32),
+  }),
+  'cacheg:keys:databases': byId,
   'cacheg:keys:maps': byId,
   'cacheg:keys:inspect': z.strictObject({
     id, scope: keyScope, names: z.array(z.string().max(22_369_624)).min(1).max(64), includeSize: z.boolean(),

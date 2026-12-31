@@ -72,6 +72,14 @@ public class Fixture {
                 }
             }
             seed(first.getMap(fixtureName));
+            var values = first.getMap(fixtureName + "-values");
+            values.set("raw", new byte[] { 0, -1, 13, 10 });
+            values.set("byte", (byte)-128);
+            values.set("short", (short)32767);
+            values.set("float", 1.25f);
+            values.set("char", 'é');
+            values.set("big-integer", new java.math.BigInteger("-900719925474099312345"));
+            values.set("big-decimal", new java.math.BigDecimal("0.12345678901234567890"));
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
             while (first.getCluster().getMembers().size() != ports.length
                     || !first.getPartitionService().isClusterSafe()) {

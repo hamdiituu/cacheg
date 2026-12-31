@@ -1,19 +1,19 @@
 //! Read-only, demand-driven key listings. Each listing owns its transport.
 mod memcached;
+pub(crate) mod paged;
+pub(crate) mod values;
 
 use std::collections::HashSet;
 use std::future::Future;
-use std::sync::Arc;
-use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, mpsc, oneshot};
-use tokio::time::timeout;
 
 use crate::error::{AppError, Category, Result};
 use crate::hazelcast;
-use crate::servers::{self, CONNECT_TIMEOUT};
+use crate::servers;
+
+use self::paged::PagedRead;
 use crate::storage::{ConnectionFields, ServerType};
 
 const MAX_KEYS: usize = 100_000;
@@ -22,9 +22,16 @@ const MAX_KEY_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_ENCODED_NAMES: usize = MAX_KEY_BYTES.div_ceil(3) * 4 + 64 * 4;
 const PAGE_SIZE: usize = 256;
 const DUMP_LINES_PER_PAGE: usize = 4096;
-const PAGE_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Deserialize)]
+fn redis_pattern(input: &str) -> String {
+    if input.is_empty() || input.contains(['*', '?', '[', ']']) {
+        input.to_owned()
+    } else {
+        format!("*{}*", input.replace('\\', "\\\\"))
+    }
+}
+
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum Scope {
     Redis { database: i32 },
@@ -65,7 +72,7 @@ impl Scope {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Page {
     keys: Vec<KeyName>,
-    has_more: bool,
+    pub(crate) has_more: bool,
     capped: bool,
     key_limit: usize,
     byte_limit: usize,
@@ -83,7 +90,7 @@ struct KeyName {
     snapshot: Option<KeyMetadata>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct KeyMetadata {
     kind: String,
@@ -99,15 +106,21 @@ impl KeyMetadata {
     }
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "state", content = "millis", rename_all = "camelCase")]
 enum Ttl {
     Unavailable,
     Persistent,
     ExpiresAt(u64),
+    EstimatedAt(u64),
+    DistantExpiry(String),
 }
 
 impl Ttl {
+    fn at(ms: u64) -> Self {
+        if ms <= 8_640_000_000_000_000 { Self::ExpiresAt(ms) } else { Self::DistantExpiry(ms.to_string()) }
+    }
+
     fn milliseconds(ms: i64) -> Self {
         match ms {
             -1 => Self::Persistent,
@@ -177,21 +190,22 @@ enum Source {
     Hazelcast(hazelcast::Client, hazelcast::KeyCursor),
 }
 
-struct Listing {
+pub(crate) struct Listing {
     source: Source,
     seen: Seen,
     search: Search,
 }
 
 impl Listing {
-    async fn open(
+    pub(crate) async fn open(
         mut fields: ConnectionFields,
         address: String,
-        search: Search,
+        mut search: Search,
         password: impl Future<Output = Result<Option<String>>>,
     ) -> Result<Self> {
         let source = match &search.scope {
             Scope::Redis { database } => {
+                search.pattern = redis_pattern(&search.pattern);
                 fields.database = *database;
                 let password = password.await?;
                 Source::Redis(servers::redis_connection(&fields, password.as_deref()).await?, 0)
@@ -207,7 +221,7 @@ impl Listing {
         Ok(Self { source, seen: Seen::default(), search })
     }
 
-    async fn page(&mut self) -> Result<Page> {
+    pub(crate) async fn page(&mut self) -> Result<Page> {
         let mut keys = Vec::new();
         let pattern = self.search.pattern.as_bytes();
         let has_more = match &mut self.source {
@@ -283,79 +297,7 @@ fn add(seen: &mut Seen, keys: &mut Vec<KeyName>, key: Candidate) {
     }
 }
 
-type PageReply = oneshot::Sender<Result<Page>>;
-
-pub(crate) struct ListingHandle {
-    pub(crate) id: String,
-    requests: mpsc::Sender<PageReply>,
-    cancel: oneshot::Sender<()>,
-    finished: oneshot::Receiver<()>,
-}
-
-impl ListingHandle {
-    pub(crate) fn spawn(
-        id: String,
-        fields: ConnectionFields,
-        address: String,
-        search: Search,
-        password: impl Future<Output = Result<Option<String>>> + Send + 'static,
-        transport: Arc<Mutex<()>>,
-    ) -> Self {
-        let (requests, mut pages) = mpsc::channel::<PageReply>(1);
-        let (cancel, mut stopped) = oneshot::channel();
-        let (done, finished) = oneshot::channel();
-        tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                _ = &mut stopped => {},
-                _ = async {
-                    let _transport = transport.lock().await;
-                    let Some(mut reply) = pages.recv().await else { return };
-                    let opened = timeout(CONNECT_TIMEOUT, Listing::open(fields, address, search, password)).await;
-                    let mut listing = match opened.unwrap_or_else(|_| Err(servers::timeout())) {
-                        Ok(listing) => listing,
-                        Err(error) => { let _ = reply.send(Err(error)); return; }
-                    };
-                    loop {
-                        let page = timeout(PAGE_TIMEOUT, listing.page()).await.unwrap_or_else(|_| Err(servers::timeout()));
-                        let finished = !page.as_ref().is_ok_and(|page| page.has_more);
-                        if finished {
-                            // Release the socket before confirming completion or the cap.
-                            drop(listing);
-                            let _ = reply.send(page);
-                            break;
-                        }
-                        if reply.send(page).is_err() {
-                            break;
-                        }
-                        let Some(next) = pages.recv().await else { break };
-                        reply = next;
-                    }
-                } => {},
-            }
-            drop(done);
-        });
-        Self { id, requests, cancel, finished }
-    }
-
-    pub(crate) fn next(&self) -> Result<oneshot::Receiver<Result<Page>>> {
-        let (reply, received) = oneshot::channel();
-        self.requests.try_send(reply).map_err(|error| match error {
-            mpsc::error::TrySendError::Full(_) => AppError::validation("A key page is already queued."),
-            mpsc::error::TrySendError::Closed(_) => listing_stopped(),
-        })?;
-        Ok(received)
-    }
-
-    pub(crate) async fn stop(self) {
-        drop(self.cancel);
-        let _ = self.finished.await;
-    }
-}
-
-pub(crate) fn listing_stopped() -> AppError {
-    AppError::new(Category::Cancelled, "Key listing stopped.")
-}
+pub(crate) type ListingHandle = PagedRead<Page>;
 
 pub(crate) enum ReadClient {
     Redis(redis::aio::MultiplexedConnection, i32),
@@ -363,6 +305,24 @@ pub(crate) enum ReadClient {
 }
 
 impl ReadClient {
+    async fn redis(
+        cached: &mut Option<Self>,
+        fields: ConnectionFields,
+        password: impl Future<Output = Result<Option<String>>>,
+    ) -> Result<&mut redis::aio::MultiplexedConnection> {
+        if cached.is_none() {
+            let secret = password.await?;
+            let client = servers::redis_connection(&fields, secret.as_deref()).await?;
+            *cached = Some(Self::Redis(client, fields.database));
+        }
+        let Some(Self::Redis(client, selected)) = cached else { return Err(invalid_reply()) };
+        if *selected != fields.database {
+            servers::select_database(client, fields.database).await?;
+            *selected = fields.database;
+        }
+        Ok(client)
+    }
+
     pub(crate) async fn hazelcast<'a>(
         cached: &'a mut Option<Self>,
         address: &str,
@@ -382,6 +342,47 @@ impl ReadClient {
 
 pub(crate) async fn maps(cached: &mut Option<ReadClient>, address: &str, cluster: &str) -> Result<Vec<String>> {
     ReadClient::hazelcast(cached, address, cluster).await?.list_maps().await.map_err(hazelcast_error)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DatabaseInfo {
+    database: i32,
+    keys: u64,
+}
+
+pub(crate) async fn databases(
+    cached: &mut Option<ReadClient>,
+    fields: ConnectionFields,
+    password: impl Future<Output = Result<Option<String>>>,
+) -> Result<Option<Vec<DatabaseInfo>>> {
+    if !matches!(fields.server_type, ServerType::Redis | ServerType::Valkey) {
+        return Ok(None);
+    }
+    let client = ReadClient::redis(cached, fields, password).await?;
+    match redis::cmd("INFO").arg("keyspace").query_async::<String>(client).await {
+        Ok(info) => Ok(parse_keyspace(&info)),
+        Err(error) if matches!(error.code(), Some("NOPERM" | "ERR")) => Ok(None),
+        Err(error) => Err(redis_error(error)),
+    }
+}
+
+fn parse_keyspace(info: &str) -> Option<Vec<DatabaseInfo>> {
+    if !info.lines().any(|line| line == "# Keyspace") {
+        return None;
+    }
+    let mut databases: Vec<_> = info
+        .lines()
+        .filter_map(|line| {
+            let (name, stats) = line.strip_prefix("db")?.split_once(':')?;
+            let database = name.parse::<i32>().ok().filter(|number| *number >= 0)?;
+            let keys = stats.split(',').find_map(|stat| stat.strip_prefix("keys="))?.parse().ok()?;
+            (keys > 0).then_some(DatabaseInfo { database, keys })
+        })
+        .collect();
+    databases.sort_unstable_by_key(|entry| entry.database);
+    databases.dedup_by_key(|entry| entry.database);
+    Some(databases)
 }
 
 pub(crate) async fn inspect(
@@ -406,17 +407,8 @@ pub(crate) async fn inspect(
     }
     match scope {
         Scope::Redis { database } => {
-            if cached.is_none() {
-                fields.database = database;
-                let password = password.await?;
-                let client = servers::redis_connection(&fields, password.as_deref()).await?;
-                *cached = Some(ReadClient::Redis(client, database));
-            }
-            let Some(ReadClient::Redis(client, selected)) = cached else { return Err(invalid_reply()) };
-            if *selected != database {
-                servers::select_database(client, database).await?;
-                *selected = database;
-            }
+            fields.database = database;
+            let client = ReadClient::redis(cached, fields, password).await?;
             redis_metadata(client, &keys, include_size).await
         }
         Scope::Memcached if keys.len() == 1 && include_size => {
@@ -429,7 +421,7 @@ pub(crate) async fn inspect(
             let entry = client.entry_view(&map, &key).await.map_err(hazelcast_error)?;
             Ok(vec![entry.map_or_else(KeyMetadata::missing, |entry| KeyMetadata {
                 kind: entry.value.data_type(),
-                ttl: entry.remaining_ttl.map_or(Ttl::Persistent, |ttl| Ttl::milliseconds(ttl.as_millis() as i64)),
+                ttl: entry.expiry_ms().map_or(Ttl::Persistent, Ttl::at),
                 size: Some(entry.value.as_bytes().len() as u64),
                 size_kind: "serialized value",
                 exists: true,

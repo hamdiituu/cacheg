@@ -1,5 +1,5 @@
+import { canLeaveValues } from './components/Keys/value-drafts.js';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import type { WorkspaceTab } from '../shared/domain/index.js';
 import { containsKnownSecretMaterial } from '../shared/redaction/index.js';
 import { errorMessage } from '../shared/errors/index.js';
 import type { MenuAction } from '../shared/ipc/index.js';
@@ -21,7 +21,7 @@ import { useSavedLibraryStore } from './stores/saved.js';
 import { useSettingsStore } from './stores/settings.js';
 import { useToastStore } from './stores/toasts.js';
 import { useUpdatesStore } from './stores/updates.js';
-import { useWorkspaceStore } from './stores/workspace.js';
+import { useWorkspaceStore, type LiveTab } from './stores/workspace.js';
 import { requestCloseTabs } from './workspace-actions.js';
 import { persistedWorkspaceFingerprint, workspaceSnapshot } from './workspace-persistence.js';
 
@@ -104,12 +104,20 @@ export default function App() {
         void persist().then(() => setSaveError(''), (error: unknown) => setSaveError(errorMessage(error)));
       }, 450);
     });
-    const close = window.cacheg.events.onClosing(() => {
-      window.clearTimeout(timer);
-      void Promise.allSettled([persist(), useSettingsStore.getState().flush()])
-        .then(() => window.cacheg.window.close());
+    return () => { window.clearTimeout(timer); remove(); };
+  }, [persist, ready, startupError]);
+
+  useEffect(() => {
+    let asking = false;
+    return window.cacheg.events.onClosing(() => {
+      if (asking) return;
+      asking = true;
+      void canLeaveValues().then(async (allowed) => {
+        if (!allowed) return;
+        if (ready && !startupError) await Promise.allSettled([persist(), useSettingsStore.getState().flush()]);
+        await window.cacheg.window.close();
+      }).finally(() => { asking = false; });
     });
-    return () => { window.clearTimeout(timer); remove(); close(); };
   }, [persist, ready, startupError]);
 
   useEffect(() => installSelectAll(), []);
@@ -117,6 +125,7 @@ export default function App() {
   const openProfile = useCallback((id: string | null, creating = false) => {
     void canDiscardProfileDraft().then((allowed) => {
       if (!allowed) return;
+      if (id) useConnectionStore.getState().selectProfile(id);
       setProfileTarget((previous) => ({ id, creating, revision: previous.revision + 1 }));
       useWorkspaceStore.getState().openView('connections');
     });
@@ -169,7 +178,7 @@ export default function App() {
     });
   }, [tabs, groups]);
 
-  const render = (tab: WorkspaceTab, visible: boolean) => {
+  const render = (tab: LiveTab, visible: boolean) => {
     switch (tab.kind) {
       case 'welcome': return <WelcomeView onProfile={openProfile} />;
       case 'note': return <Suspense fallback={<p role="status">Loading editor…</p>}><NoteView tab={tab} /></Suspense>;
@@ -192,7 +201,7 @@ export default function App() {
       )}
       {saveError && <div className="error-banner" role="alert">Workspace save failed. {saveError}</div>}
       <div className="app-main">
-        <Explorer onProfile={openProfile} selectedProfile={profileTarget.id} updatesConfigured={updatesConfigured} />
+        <Explorer onProfile={openProfile} updatesConfigured={updatesConfigured} />
         <EditorGrid>
           {tabs.length ? tabs.filter((tab) => groups.some((group) => group.active === tab.id) || visitedTabs.has(tab.id)).map((tab) => {
             const owner = groups.findIndex((group) => group.ids.includes(tab.id));

@@ -24,6 +24,35 @@ for names sent as Base64. Redis and Valkey requests carry the selected database.
 Hazelcast requests carry the complete map name and serialized key. Results
 preserve the byte sequence and contain metadata without key values.
 
+`cacheg:keys:databases` accepts a connected profile ID and returns the
+Redis or Valkey database numbers and key counts reported by `INFO keyspace`.
+An empty array means the snapshot reports zero populated databases. Null
+means database discovery is unavailable, for example under a restricted ACL.
+The result contains no raw server reply or key names.
+
 Redis and Valkey metadata inspection accepts a batch of visible key names with
 `includeSize` enabled. This returns sampled memory estimates where available.
-The Keys tab's `keyView` preference is an optional field in workspace state.
+The Keys tab's `keyView` and `valueView` preferences are optional fields in workspace state.
+
+`cacheg:keys:preview` reads a batch of up to 32 Base64 names in one scope and
+returns one bounded value or status per name in request order. The renderer
+passes only loaded names and ignores cancelled or invalidated results. Column
+choices and discovered field labels never enter workspace IPC.
+
+`cacheg:keys:value-start` registers a separate read session scoped to one
+profile, database or map, and Base64 key name. `cacheg:keys:value-next` requests
+one page in that session and `cacheg:keys:value-stop` drops it. An open or reload
+can supply the previous type and choose a deliberate full read. Pages carry a
+single byte payload or collection rows, metadata, and a read or limit status.
+Each session ID is unique to one open. The renderer discards replies after
+replacement or cancellation.
+
+
+`cacheg:keys:write` uses the read session ID for changes to an existing key.
+The session binds the operation to the key and holds the server guard. A
+collection item target is its original loaded row number, independent of any
+renderer filter or sort. Creation supplies its own scope and exact name.
+Hazelcast creation accepts a UTF-8 key name and returns the serialized key
+bytes in Base64, as other successful writes return their key identity.
+Validation covers action fields and value format. A conflict or an unconfirmed
+write requires a fresh read before the next mutation.

@@ -108,6 +108,7 @@ impl Frames {
 #[derive(Default)]
 pub(crate) struct Reader {
     pending: HashMap<i64, Frames>,
+    pub(crate) entry_limit: Option<(i32, i64, usize)>,
 }
 
 impl Reader {
@@ -118,7 +119,7 @@ impl Reader {
             if flags & WHOLE == WHOLE {
                 let mut complete = Frames::default();
                 complete.add(envelope)?;
-                read_tail(input, &mut complete, flags).await?;
+                read_tail(input, &mut complete, flags, self.entry_limit).await?;
                 return Message::new(complete.frames);
             }
             if flags & (FINAL | STRUCTURE) != 0 || envelope.bytes.len() != 8 {
@@ -136,7 +137,7 @@ impl Reader {
             } else {
                 self.pending.remove(&id).ok_or(Error::Protocol("missing first fragment"))?
             };
-            read_tail(input, &mut fragment, flags).await?;
+            read_tail(input, &mut fragment, flags, self.entry_limit).await?;
             if flags & END_FRAGMENT != 0 {
                 return Message::new(fragment.frames);
             }
@@ -145,9 +146,34 @@ impl Reader {
     }
 }
 
-async fn read_tail(input: &mut (impl AsyncRead + Unpin), frames: &mut Frames, mut flags: u16) -> Result<()> {
+async fn read_tail(
+    input: &mut (impl AsyncRead + Unpin),
+    frames: &mut Frames,
+    mut flags: u16,
+    entry_limit: Option<(i32, i64, usize)>,
+) -> Result<()> {
     while flags & FINAL == 0 {
-        let frame = read_frame(input).await?;
+        let (length, frame_flags) = read_frame_header(input).await?;
+        // EntryView consists of the response header, BEGIN, the fixed metadata, the
+        // echoed key, and the value. Stop at its announced size before allocating it.
+        if let Some((kind, correlation, limit)) = entry_limit
+            && let [initial, begin, fixed, _key] = frames.frames.as_slice()
+            && begin.flags & STRUCTURE == BEGIN
+            && initial.flags & EVENT == 0
+            && int(&initial.bytes, 0)? == kind
+            && long(&initial.bytes, 4)? == correlation
+            && frame_flags & STRUCTURE == 0
+            && length.saturating_sub(HEADER) > limit
+        {
+            let mut heap_header = [0; 8];
+            input.read_exact(&mut heap_header).await?;
+            return Err(Error::EntryTooLarge {
+                size: length - HEADER,
+                type_id: i32::from_be_bytes(field(&heap_header, 4)?),
+                observed: super::entry_revision(&fixed.bytes, &initial.bytes)?,
+            });
+        }
+        let frame = read_payload(input, length, frame_flags).await?;
         flags = frame.flags;
         frames.add(frame)?;
     }
@@ -155,10 +181,18 @@ async fn read_tail(input: &mut (impl AsyncRead + Unpin), frames: &mut Frames, mu
 }
 
 async fn read_frame(input: &mut (impl AsyncRead + Unpin)) -> Result<Frame> {
+    let (length, flags) = read_frame_header(input).await?;
+    read_payload(input, length, flags).await
+}
+
+async fn read_frame_header(input: &mut (impl AsyncRead + Unpin)) -> Result<(usize, u16)> {
     let mut header = [0; HEADER];
     input.read_exact(&mut header).await?;
-    let size = bounded_frame_size(u32::from_le_bytes(field(&header, 0)?) as usize)?;
-    let flags = u16::from_le_bytes(field(&header, 4)?);
+    Ok((u32::from_le_bytes(field(&header, 0)?) as usize, u16::from_le_bytes(field(&header, 4)?)))
+}
+
+async fn read_payload(input: &mut (impl AsyncRead + Unpin), length: usize, flags: u16) -> Result<Frame> {
+    let size = bounded_frame_size(length)?;
     let marker = flags & STRUCTURE;
     if marker.count_ones() > 1 || (marker & (END | NULL) != 0 && size != 0) {
         return Err(Error::Protocol("invalid structure frame"));

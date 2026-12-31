@@ -229,7 +229,7 @@ async fn scan_request(rx: &mut mpsc::UnboundedReceiver<Scan>) -> Scan {
 }
 
 #[tokio::test]
-async fn scan_dedupe_stop_replacement_disconnect_and_dropped_transport() {
+async fn scan_dedupe_independent_stop_disconnect_and_dropped_transport() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let (scans, mut received) = mpsc::unbounded_channel();
@@ -259,11 +259,13 @@ async fn scan_dedupe_stop_replacement_disconnect_and_dropped_transport() {
     let old_reply = pending(&fixture, &previous);
     let scan = scan_request(&mut received).await;
     let next = start(&fixture, &id, redis_db(0), "new*", None).await;
-    tokio::time::timeout(Duration::from_secs(2), scan.closed).await.unwrap().unwrap();
-    expect_error(&old_reply.await.unwrap(), "Cancelled");
-    fixture.ok(STOP, previous).await;
     let reply = pending(&fixture, &next);
-    scan_request(&mut received).await.response.send(None).unwrap();
+    let other_scan = scan_request(&mut received).await;
+    assert_eq!(other_scan.args.last().unwrap(), b"new*");
+    fixture.ok(STOP, previous).await;
+    tokio::time::timeout(Duration::from_secs(5), scan.closed).await.unwrap().unwrap();
+    expect_error(&old_reply.await.unwrap(), "Cancelled");
+    other_scan.response.send(None).unwrap();
     let dropped = reply.await.unwrap();
     expect_error(&dropped, "Disconnected");
     assert!(dropped["error"]["message"].as_str().unwrap().contains("connection was lost"));
@@ -396,7 +398,7 @@ async fn memcached_refuses_dump_and_still_opens_an_exact_name() {
     let opened = inspect(&fixture, &id, memcached(), b"typed").await;
     assert_eq!(opened["kind"], "item");
     assert_eq!(opened["size"], 3);
-    assert_eq!(opened["ttl"]["state"], "expiresAt");
+    assert_eq!(opened["ttl"]["state"], "estimatedAt");
     assert_eq!(inspect(&fixture, &id, memcached(), b"absent").await["exists"], false);
 }
 
@@ -406,7 +408,7 @@ const BATCH: usize = 4000;
 #[tokio::test]
 async fn million_redis_keys_full_cursor_and_cap() {
     let Some(address) = server("CACHEG_TEST_REDIS") else { return };
-    let Some(measure) = Measure::start("redis") else { return };
+    let Some(measure) = Measure::start("redis", "million-key") else { return };
     let mut client = redis_client(&address).await;
     redis::cmd("SELECT").arg(2).exec_async(&mut client).await.unwrap();
     let seed = Instant::now();
@@ -499,7 +501,7 @@ async fn million_memcached_keys_stream_stop_busy_exact_names_and_cap() {
     use std::io::Write as _;
 
     let Some(address) = server("CACHEG_TEST_MEMCACHED") else { return };
-    let Some(measure) = Measure::start("memcached") else { return };
+    let Some(measure) = Measure::start("memcached", "million-key") else { return };
     let mut socket = mem_send(&address, b"version\r\n").await;
     assert!(mem_line(&mut socket).await.starts_with("VERSION "));
     let seed = Instant::now();
@@ -602,12 +604,12 @@ fn large_key(index: usize) -> String {
 }
 
 /// Mark the interval in which the runner samples the test process and server.
-struct Measure(std::path::PathBuf);
+pub(super) struct Measure(std::path::PathBuf);
 
 impl Measure {
-    fn start(server_kind: &str) -> Option<Self> {
+    pub(super) fn start(server_kind: &str, workload: &str) -> Option<Self> {
         let path = std::path::PathBuf::from(server("CACHEG_TEST_BENCHMARK")?);
-        fs::write(path.with_extension("pending"), format!("{server_kind} {}", std::process::id())).unwrap();
+        fs::write(path.with_extension("pending"), format!("{server_kind} {} {workload}", std::process::id())).unwrap();
         fs::rename(path.with_extension("pending"), &path).unwrap();
         Some(Self(path))
     }
@@ -714,5 +716,335 @@ async fn metadata_reuses_one_socket_switches_database_and_recovers_on_the_next_r
             tokio::time::timeout(Duration::from_secs(3), socket.closed()).await.unwrap();
         }
         task.abort();
+    }
+}
+
+#[tokio::test]
+async fn stop_closes_an_in_flight_value_transport() {
+    let fixture = Fixture::new();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (opened, mut requests) = mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        let mut sockets = JoinSet::new();
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let opened = opened.clone();
+            sockets.spawn(async move {
+                let mut socket = BufReader::new(socket);
+                while let Ok(Some(args)) = command(&mut socket).await {
+                    let response: &[u8] = match args[0].as_slice() {
+                        b"PING" => b"+PONG\r\n",
+                        b"HELLO" | b"INFO" => b"-NOPERM fixture\r\n",
+                        b"CLIENT" => b"+OK\r\n",
+                        b"TYPE" => b"+string\r\n",
+                        b"PTTL" => b":-1\r\n",
+                        b"STRLEN" => b":20\r\n",
+                        b"GETRANGE" => {
+                            let (closed, receiver) = oneshot::channel();
+                            opened.send(receiver).unwrap();
+                            assert!(socket.fill_buf().await.is_ok_and(|bytes| bytes.is_empty()));
+                            let _ = closed.send(());
+                            break;
+                        }
+                        _ => panic!("Unexpected fixture command"),
+                    };
+                    if socket.get_mut().write_all(response).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let id = connected(&fixture, "redis", &address).await;
+    let input = request(json!({ "id": id, "scope": redis_db(0), "name": STANDARD.encode(b"value"), "full": false }));
+    let session = json!({ "id": id, "requestId": input["requestId"] });
+    fixture.ok("cacheg:keys:value-start", input).await;
+    let reading = tokio::spawn({
+        let ipc = fixture.ipc.clone();
+        let session = session.clone();
+        async move { ipc.call("cacheg:keys:value-next", session).await }
+    });
+    let closed = tokio::time::timeout(Duration::from_secs(5), requests.recv()).await.unwrap().unwrap();
+    fixture.ok("cacheg:keys:value-stop", session).await;
+    tokio::time::timeout(Duration::from_secs(5), closed).await.unwrap().unwrap();
+    expect_error(&reading.await.unwrap(), "Cancelled");
+    server.abort();
+    let _ = server.await;
+}
+
+const PREVIEW: &str = "cacheg:keys:preview";
+
+async fn previews(fixture: &Fixture, id: &Value, scope: Value, names: &[&[u8]]) -> Value {
+    let names = names.iter().map(|name| STANDARD.encode(name)).collect::<Vec<_>>();
+    fixture.ok(PREVIEW, json!({ "id": id, "scope": scope, "names": names })).await
+}
+
+#[tokio::test]
+async fn real_server_table_previews_bound_values_on_read_only_profiles() {
+    use cacheg_lib::hazelcast;
+    let fixture = Fixture::new();
+    let json = br#"{"n":9007199254740993}"#;
+    let large = "x".repeat(48 * 1024);
+    for (kind, prefix) in [("redis", "CACHEG_TEST_REDIS"), ("valkey", "CACHEG_TEST_VALKEY")] {
+        let Some(address) = server(prefix) else { continue };
+        let mut client = redis_client(&address).await;
+        redis::pipe()
+            .cmd("SET")
+            .arg("preview:json")
+            .arg(json.as_slice())
+            .ignore()
+            .cmd("SET")
+            .arg("preview:long")
+            .arg(&large)
+            .ignore()
+            .cmd("HSET")
+            .arg("preview:hash")
+            .arg("name")
+            .arg("value")
+            .ignore()
+            .cmd("RPUSH")
+            .arg("preview:list")
+            .arg(&["a", "b", "c", "d", "e"][..])
+            .ignore()
+            .cmd("SADD")
+            .arg("preview:set")
+            .arg("member")
+            .ignore()
+            .cmd("ZADD")
+            .arg("preview:zset")
+            .arg(9)
+            .arg("member")
+            .ignore()
+            .cmd("XADD")
+            .arg("preview:stream")
+            .arg("1-0")
+            .arg("field")
+            .arg("value")
+            .ignore()
+            .cmd("RPUSH")
+            .arg("preview:oversized")
+            .arg(&large)
+            .ignore()
+            .exec_async(&mut client)
+            .await
+            .unwrap();
+        let id = connected(&fixture, kind, &address).await;
+        let values = previews(
+            &fixture,
+            &id,
+            redis_db(0),
+            &[
+                b"preview:json",
+                b"preview:long",
+                b"preview:oversized",
+                b"preview:hash",
+                b"preview:list",
+                b"preview:set",
+                b"preview:zset",
+                b"preview:stream",
+                b"preview:empty",
+            ],
+        )
+        .await;
+        assert_eq!(super::values::from_base64(&values[0]["value"]["bytes"]), json);
+        assert_eq!(super::values::from_base64(&values[1]["value"]["bytes"]), &large.as_bytes()[..1024]);
+        assert_eq!(values[1]["value"]["truncated"], true);
+        assert_eq!(values[2]["status"], "large");
+        for (index, kind) in ["hash", "list", "set", "zset", "stream"].into_iter().enumerate() {
+            assert_eq!(values[index + 3]["status"], "collection");
+            assert_eq!(values[index + 3]["kind"], kind);
+            assert_eq!(values[index + 3]["rows"].as_array().unwrap().len(), if kind == "list" { 4 } else { 1 });
+        }
+        assert_eq!(values[8]["status"], "gone");
+        fixture.ok(DISCONNECT, json!({ "id": id })).await;
+    }
+    for setting in ["CACHEG_TEST_MEMCACHED", "CACHEG_TEST_MEMCACHED_ASCII"] {
+        let Some(address) = server(setting) else { continue };
+        let mut data = format!("set preview:json 0 0 {}\r\n", json.len()).into_bytes();
+        data.extend(json);
+        data.extend(format!("\r\nset preview:large 0 0 {}\r\n{large}\r\n", large.len()).as_bytes());
+        let mut setup = mem_send(&address, &data).await;
+        assert_eq!(mem_line(&mut setup).await, "STORED\r\n");
+        assert_eq!(mem_line(&mut setup).await, "STORED\r\n");
+        let id = connected(&fixture, "memcached", &address).await;
+        let values = previews(&fixture, &id, memcached(), &[b"preview:large", b"preview:json", b"preview:empty"]).await;
+        assert_eq!(values[0]["status"], "large");
+        assert_eq!(super::values::from_base64(&values[1]["value"]["bytes"]), json);
+        assert_eq!(values[2]["status"], "gone");
+        fixture.ok(DISCONNECT, json!({ "id": id })).await;
+    }
+    if let Some(address) = server("HAZELCAST_TEST_ADDRESS") {
+        let map = format!("preview-{}", uuid::Uuid::new_v4());
+        let mut member = hazelcast::Client::connect(&address, "dev").await.unwrap();
+        member.create_map(&map).await.unwrap();
+        let big = hazelcast::Value::String("large".into()).encode().unwrap();
+        let small = hazelcast::Value::String("small".into()).encode().unwrap();
+        let gone = hazelcast::Value::String("gone".into()).encode().unwrap();
+        member.set(&map, &big, &hazelcast::Value::String(large), Duration::from_secs(60)).await.unwrap();
+        let text = String::from_utf8(json.to_vec()).unwrap();
+        member.set(&map, &small, &hazelcast::Value::Json(text.clone()), Duration::from_secs(60)).await.unwrap();
+        let id = connected(&fixture, "hazelcast", &address).await;
+        let values = previews(
+            &fixture,
+            &id,
+            json!({ "kind": "hazelcast", "map": map }),
+            &[big.as_bytes(), small.as_bytes(), gone.as_bytes()],
+        )
+        .await;
+        assert_eq!(values[0]["status"], "large");
+        assert_eq!(values[1]["value"]["decoded"], text);
+        assert_eq!(values[2]["status"], "gone");
+    }
+}
+
+#[tokio::test]
+async fn json_preview_filter_checks_100000_loaded_redis_keys() {
+    let Some(address) = server("CACHEG_TEST_REDIS") else { return };
+    let mut data = redis_client(&address).await;
+    let mut other = redis_client(&address).await;
+    let scope = redis_db(4);
+    redis::cmd("SELECT").arg(4).exec_async(&mut data).await.unwrap();
+    const COUNT: usize = 100_000;
+    const BOUND: i128 = 9_007_199_254_740_992;
+    let seeded = Instant::now();
+    for start in (0..COUNT).step_by(2000) {
+        let mut pipeline = redis::pipe();
+        for index in start..start + 2000 {
+            pipeline
+                .cmd("SET")
+                .arg(format!("json-preview:{index:05}"))
+                .arg(format!(r#"{{"bucket":{},"ok":true}}"#, BOUND + (index % 5) as i128))
+                .ignore();
+        }
+        pipeline.exec_async(&mut data).await.unwrap();
+    }
+    let seeded = seeded.elapsed();
+    let _measure = Measure::start("redis", "100,000-key JSON preview filter");
+    let fixture = Fixture::new();
+    let id = connected(&fixture, "redis", &address).await;
+    let started = Instant::now();
+    let listing = start(&fixture, &id, scope.clone(), "json-preview:*", None).await;
+    let mut loaded = Vec::with_capacity(COUNT);
+    loop {
+        let page = fixture.ok(NEXT, listing.clone()).await;
+        loaded.extend(page["keys"].as_array().unwrap().iter().map(|key| key["bytes"].as_str().unwrap().to_string()));
+        if page["hasMore"] == false {
+            break;
+        }
+    }
+    assert_eq!(loaded.len(), COUNT);
+    let listed = started.elapsed();
+
+    #[derive(serde::Deserialize)]
+    struct Row<'a> {
+        #[serde(borrow)]
+        bucket: &'a serde_json::value::RawValue,
+    }
+
+    let (stop, mut stopped) = oneshot::channel();
+    let pings = tokio::spawn(async move {
+        let mut times = Vec::new();
+        loop {
+            let started = Instant::now();
+            assert_eq!(redis::cmd("PING").query_async::<String>(&mut other).await.unwrap(), "PONG");
+            times.push(started.elapsed());
+            tokio::select! {
+                _ = &mut stopped => return times,
+                _ = tokio::time::sleep(Duration::from_millis(2)) => {},
+            }
+        }
+    });
+    let started = Instant::now();
+    let mut matches = 0;
+    let mut longest = Duration::ZERO;
+    for names in loaded.chunks(32) {
+        let began = Instant::now();
+        let reply = fixture.ok(PREVIEW, json!({ "id": id, "scope": scope, "names": names })).await;
+        assert_eq!(reply.as_array().unwrap().len(), names.len());
+        longest = longest.max(began.elapsed());
+        for value in reply.as_array().unwrap() {
+            assert_eq!(value["value"]["truncated"], false);
+            let bytes = super::values::from_base64(&value["value"]["bytes"]);
+            let row: Row = serde_json::from_slice(&bytes).unwrap();
+            if row.bucket.get().parse::<i128>().unwrap() > BOUND {
+                matches += 1;
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+    let checked = started.elapsed();
+    let _ = stop.send(());
+    let mut pings = pings.await.unwrap();
+    pings.sort_unstable();
+    assert_eq!(matches, 80_000);
+    eprintln!(
+        "Redis JSON previews: seeded {seeded:?}, loaded {COUNT} in {listed:?}, checked {COUNT} in {checked:?}, {matches} matches, longest batch {longest:?}, concurrent PING p95 {:?}, max {:?} ({} samples)",
+        pings[pings.len() * 95 / 100],
+        pings.last().unwrap(),
+        pings.len()
+    );
+}
+
+#[tokio::test]
+async fn database_counts_and_search_syntax_work_on_redis_and_valkey() {
+    const DATABASES: &str = "cacheg:keys:databases";
+    for (kind, setting) in [("redis", "CACHEG_TEST_REDIS"), ("valkey", "CACHEG_TEST_VALKEY")] {
+        let Some(address) = server(setting) else { continue };
+        let fixture = Fixture::new();
+        let id = connected(&fixture, kind, &address).await;
+        let request = json!({ "id": id });
+        assert_eq!(fixture.ok(DATABASES, request.clone()).await, json!([]));
+
+        let mut client = redis_client(&address).await;
+        redis::cmd("SELECT").arg(3).exec_async(&mut client).await.unwrap();
+        let data = [r"prefix-needle-tail", r"prefix-star*-tail", r"prefix-path\one-tail", r"prefix-box[?]-tail"];
+        for key in data {
+            redis::cmd("SET").arg(key).arg("fixture").exec_async(&mut client).await.unwrap();
+        }
+        assert_eq!(fixture.ok(DATABASES, request.clone()).await, json!([{ "database": 3, "keys": data.len() }]));
+        let empty = start(&fixture, &id, redis_db(0), "", None).await;
+        assert_eq!(all(&fixture, &empty).await.0, 0);
+        for (pattern, key) in [
+            ("needle", data[0]),
+            (r"*\**", data[1]),
+            (r"path\one", data[2]),
+            (r"prefix-path\\*-tail", data[2]),
+            (r"*box\[\?\]*", data[3]),
+            ("prefix-need?e-*", data[0]),
+        ] {
+            let listing = start(&fixture, &id, redis_db(3), pattern, None).await;
+            assert_eq!(names(&fixture.ok(NEXT, listing).await).collect::<Vec<_>>(), [key.as_bytes().to_vec()]);
+        }
+        // Distinct consumers on one profile must not replace each other's server cursor.
+        let sidebar = start(&fixture, &id, redis_db(3), "", None).await;
+        let tab = start(&fixture, &id, redis_db(3), "needle", None).await;
+        let (sidebar_names, tab_names) = tokio::join!(all(&fixture, &sidebar), all(&fixture, &tab));
+        assert_eq!(sidebar_names.0, data.len());
+        assert_eq!(tab_names.0, 1);
+        let no_type_match = start(&fixture, &id, redis_db(3), "needle", Some("hash")).await;
+        assert_eq!(all(&fixture, &no_type_match).await.0, 0);
+        assert_eq!(fixture.ok(DATABASES, request.clone()).await, json!([{ "database": 3, "keys": data.len() }]));
+        redis::cmd("DEL").arg(&data[..]).exec_async(&mut client).await.unwrap();
+
+        let Some(auth) = server(&format!("{setting}_AUTH")) else { continue };
+        let mut seeded =
+            redis::Client::open(format!("redis://:{}@{auth}/3", env::var("CACHEG_TEST_PASSWORD").unwrap()))
+                .unwrap()
+                .get_multiplexed_async_connection()
+                .await
+                .unwrap();
+        redis::cmd("SET").arg("info-denied:fixture").arg("value").exec_async(&mut seeded).await.unwrap();
+        let mut fields = draft(kind, &auth);
+        fields["database"] = 3.into();
+        fields["username"] = "browse-reader".into();
+        fields["secret"] = secret(&env::var("CACHEG_TEST_ACL_PASSWORD").unwrap());
+        fields["readOnly"] = true.into();
+        let restricted = fixture.create(fields).await;
+        fixture.ok(CONNECT, restricted.clone()).await;
+        assert_eq!(fixture.ok(DATABASES, restricted.clone()).await, Value::Null);
+        let browse = start(&fixture, &restricted["id"], redis_db(3), "", None).await;
+        assert_eq!(names(&fixture.ok(NEXT, browse).await).collect::<Vec<_>>(), [b"info-denied:fixture".to_vec()]);
+        redis::cmd("DEL").arg("info-denied:fixture").exec_async(&mut seeded).await.unwrap();
     }
 }

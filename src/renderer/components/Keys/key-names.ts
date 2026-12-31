@@ -92,18 +92,20 @@ export function mergeEntries(previous: KeyEntry[], incoming: KeyEntry[], grouped
   return result;
 }
 
-type Span = { top: number; size: number } & (
+type Span = { top: number; size: number; position: number } & (
   { group: KeyGroupRow } | { index: number; offset: number; depth: number; parent: number }
 );
 
 /** Store contiguous leaf ranges. Materialize key rows only for the viewport. */
-export function keyRows(entries: KeyEntry[], grouped: boolean, expanded: ReadonlySet<string>) {
+export function keyRows(entries: KeyEntry[], grouped: boolean, expanded: ReadonlySet<string>, expandAll = false) {
   const spans: Span[] = [];
   let length = 0;
-  const stack = [{ index: 0, end: entries.length, offset: 0, depth: 0, parent: -1 }];
+  const sizeByParent = new Map<number, number>();
+  const stack = [{ index: 0, end: entries.length, offset: 0, depth: 0, parent: -1, children: 0 }];
   while (stack.length > 0) {
     const range = stack.at(-1)!;
     if (range.index >= range.end) {
+      sizeByParent.set(range.parent, range.children);
       stack.pop();
       continue;
     }
@@ -114,7 +116,8 @@ export function keyRows(entries: KeyEntry[], grouped: boolean, expanded: Readonl
       if (!grouped) range.index = range.end;
       else while (range.index < range.end && entries[range.index]!.binary.indexOf(':', range.offset) < 0) range.index++;
       const size = range.index - index;
-      spans.push({ top: length, size, index, offset: range.offset, depth: range.depth, parent: range.parent });
+      spans.push({ top: length, size, position: range.children + 1, index, offset: range.offset, depth: range.depth, parent: range.parent });
+      range.children += size;
       length += size;
       continue;
     }
@@ -130,14 +133,14 @@ export function keyRows(entries: KeyEntry[], grouped: boolean, expanded: Readonl
     if (lastDelimiter !== delimiter) group = entry.binary.slice(0, lastDelimiter + 1);
     const id = 'group:' + group;
     const top = length++;
-    spans.push({ top, size: 1, group: {
+    spans.push({ top, size: 1, position: ++range.children, group: {
       id, group, depth: range.depth, offset: range.offset, count: end - range.index, parent: range.parent,
     } });
-    if (expanded.has(id)) stack.push({ index: range.index, end, offset: group.length, depth: range.depth + 1, parent: top });
+    if (expandAll || expanded.has(id)) stack.push({ index: range.index, end, offset: group.length, depth: range.depth + 1, parent: top, children: 0 });
     range.index = end;
   }
 
-  function at(index: number): KeyRow | undefined {
+  function at(index: number): (KeyRow & { position: number; setSize: number }) | undefined {
     if (index < 0 || index >= length) return;
     let start = 0;
     let end = spans.length;
@@ -147,15 +150,16 @@ export function keyRows(entries: KeyEntry[], grouped: boolean, expanded: Readonl
       if (index < span.top) end = middle;
       else if (index >= span.top + span.size) start = middle + 1;
       else {
-        if ('group' in span) return span.group;
+        if ('group' in span) return { ...span.group, position: span.position, setSize: sizeByParent.get(span.group.parent)! };
         const entry = entries[span.index + index - span.top]!;
-        return { id: 'key:' + entry.binary, depth: span.depth, entry, offset: span.offset, parent: span.parent };
+        return { id: 'key:' + entry.binary, depth: span.depth, entry, offset: span.offset, parent: span.parent, position: span.position + index - span.top, setSize: sizeByParent.get(span.parent)! };
       }
     }
   }
 
   return {
     length,
+    rootSize: sizeByParent.get(-1) ?? 0,
     at,
     indexOf(row: KeyRow): number {
       const name = 'group' in row ? row.group : row.entry.binary;

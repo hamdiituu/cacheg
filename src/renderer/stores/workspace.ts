@@ -1,7 +1,10 @@
 import { create } from 'zustand';
-import type { EditorGroup, PersistedWorkspace, SavedItem, TabKind, WorkspaceTab } from '../../shared/domain/index.js';
+import type { EditorGroup, KeyScope, PersistedWorkspace, SavedItem, TabKind, WorkspaceTab } from '../../shared/domain/index.js';
 import { insertTab, moveTab, reconcile, remember, restoreGroups, type Destination } from './editor-groups.js';
 
+import { hasValueDraft } from '../components/Keys/value-drafts.js';
+import { displayName, type KeyEntry } from '../components/Keys/key-names.js';
+import { scopeKey } from './key-listings.js';
 export const TAB_TITLES: Record<TabKind, string> = {
   welcome: 'Welcome', note: 'Untitled', connections: 'Connections', settings: 'Settings',
   activity: 'Activity Log', 'release-notes': 'Release Notes', updates: 'Updates', keys: 'Keys',
@@ -10,11 +13,13 @@ export const TAB_TITLES: Record<TabKind, string> = {
 interface WorkspaceState extends PersistedWorkspace {
   recent: string[];
   openView(kind: Exclude<TabKind, 'note' | 'keys'>): string;
-  openKeys(connectionId: string): string;
+  tabs: LiveTab[];
+  openKeys(connectionId: string, scope?: KeyScope, action?: 'create', defaultScope?: KeyScope): string;
+  openValue(connectionId: string, target: ValueTarget): string;
   openNote(): string;
   openSavedItem(item: SavedItem): string;
   setActiveTab(id: string): void;
-  updateTab(id: string, patch: Partial<WorkspaceTab>): void;
+  updateTab(id: string, patch: Partial<LiveTab>): void;
   renameTab(id: string, title: string): void;
   setTabPinned(id: string, pinned: boolean): void;
   closeTab(id: string): void;
@@ -26,16 +31,19 @@ interface WorkspaceState extends PersistedWorkspace {
   restore(snapshot: PersistedWorkspace | null, updatesConfigured?: boolean): void;
 }
 
+export interface ValueTarget { scope: KeyScope; entry: KeyEntry; action?: 'delete' }
+export interface LiveTab extends WorkspaceTab { keyTarget?: ValueTarget; keyAction?: 'create' }
+
 const welcome: WorkspaceTab = { id: 'welcome', kind: 'welcome', title: 'Welcome', connectionId: null };
 
 export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
-  const layout = (patch: Partial<PersistedWorkspace>) => {
+  const layout = (patch: Partial<Omit<PersistedWorkspace, 'tabs'> & { tabs: LiveTab[] }>) => {
     set((state) => {
       const next = reconcile(state, patch);
       return { ...next, recent: remember(state, next) };
     });
   };
-  const open = (tab: WorkspaceTab): string => {
+  const open = (tab: LiveTab): string => {
     layout({ tabs: insertTab(get(), tab), activeTabId: tab.id });
     return tab.id;
   };
@@ -50,13 +58,42 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       }
       return open({ id: kind, kind, title: TAB_TITLES[kind], connectionId: null });
     },
-    openKeys: (connectionId) => {
-      const existing = get().tabs.find((tab) => tab.kind === 'keys' && tab.connectionId === connectionId);
+    openKeys: (connectionId, requestedScope, keyAction, defaultScope) => {
+      const state = get();
+      const requested = requestedScope && scopeKey(requestedScope);
+      const candidates = state.tabs.filter((tab) => {
+        if (tab.kind !== 'keys' || tab.connectionId !== connectionId || tab.keyTarget) return false;
+        const scope = tab.keyScope ?? defaultScope;
+        return !requested || (scope && scopeKey(scope) === requested);
+      });
+      const existing = state.recent.map((id) => candidates.find((tab) => tab.id === id)).find(Boolean) ?? candidates[0];
       if (existing) {
-        get().setActiveTab(existing.id);
+        if (keyAction) state.updateTab(existing.id, { keyAction });
+        state.setActiveTab(existing.id);
         return existing.id;
       }
-      return open({ id: crypto.randomUUID(), kind: 'keys', title: TAB_TITLES.keys, connectionId });
+      const keyScope = requested === (defaultScope && scopeKey(defaultScope)) ? undefined : requestedScope;
+      const title = keyScope?.kind === 'redis' ? `Keys · DB ${keyScope.database}`
+        : keyScope?.kind === 'hazelcast' ? `Keys · ${keyScope.map}`.slice(0, 120) : TAB_TITLES.keys;
+      return open({ id: crypto.randomUUID(), kind: 'keys', title, connectionId, keyScope, keyAction });
+    },
+    openValue: (connectionId, keyTarget) => {
+      const state = get();
+      const values = state.recent.flatMap((id) => {
+        const tab = state.tabs.find((tab) => tab.id === id);
+        return tab?.kind === 'keys' && tab.connectionId === connectionId && tab.keyTarget ? [tab] : [];
+      });
+      const existing = values.find((tab) => tab.keyTarget!.entry.binary === keyTarget.entry.binary
+        && scopeKey(tab.keyTarget!.scope) === scopeKey(keyTarget.scope));
+      const reusable = existing ?? values.find((tab) => !tab.pinned && !hasValueDraft(tab.id));
+      const title = displayName(keyTarget.entry, 0, true).slice(0, 120);
+      if (reusable) {
+        if (!existing) state.updateTab(reusable.id, { title, keyTarget });
+        else if (keyTarget.action) state.updateTab(reusable.id, { keyTarget: { ...existing.keyTarget!, action: keyTarget.action } });
+        get().setActiveTab(reusable.id);
+        return reusable.id;
+      }
+      return open({ id: crypto.randomUUID(), kind: 'keys', title, connectionId, keyTarget });
     },
     openNote: () => open({ id: crypto.randomUUID(), kind: 'note', title: TAB_TITLES.note, editorContent: '', connectionId: null }),
     openSavedItem: (item) => {
@@ -119,8 +156,9 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
         if (ids.has(tab.id) || (tab.kind === 'updates' && !updatesConfigured) || singleton.has(tab.kind)) return false;
         ids.add(tab.id);
         if (tab.kind === 'keys') {
-          if (!tab.connectionId || keyConnections.has(tab.connectionId)) return false;
-          keyConnections.add(tab.connectionId);
+          const key = JSON.stringify([tab.connectionId, tab.keyScope && scopeKey(tab.keyScope)]);
+          if (!tab.connectionId || keyConnections.has(key)) return false;
+          keyConnections.add(key);
         } else if (tab.kind !== 'note') singleton.add(tab.kind);
         return true;
       });

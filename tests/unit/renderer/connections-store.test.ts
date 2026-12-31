@@ -51,3 +51,21 @@ it('tracks connection events and forwards test credentials only to IPC', async (
   store().applyState({ id: 'p', state: { status: 'disconnected' } });
   expect(store().states.p).toBeUndefined();
 });
+
+it('shares pending connects and clears cancellation without publishing an error', async () => {
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<never>((_, fail) => { reject = fail; });
+  const connect = vi.fn().mockReturnValue(promise);
+  const disconnect = vi.fn(async () => {
+    store().applyState({ id: 'p', state: { status: 'disconnected' } });
+    reject({ category: 'Cancelled', message: 'Cancelled by test' });
+  });
+  vi.stubGlobal('window', { cacheg: { connections: { connect, disconnect } } });
+  const first = store().connect('p');
+  expect(store().connect('p')).toBe(first);
+  expect(connect).toHaveBeenCalledTimes(1);
+  const rejected = expect(first).rejects.toMatchObject({ category: 'Cancelled' });
+  await store().disconnect('p');
+  await rejected;
+  expect(store().states.p).toBeUndefined();
+});

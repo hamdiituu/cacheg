@@ -106,16 +106,85 @@ impl Connections {
         self.supervisor.start_keys(id, request_id, profile.fields, search, read_password(self.vault.clone(), key))
     }
 
+    pub(crate) fn start_value(&self, id: &str, request_id: String, input: keys::values::Input) -> Result<()> {
+        let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+        let profile = self.key_profile(id)?;
+        let key = profile.has_secret.then(|| format!("profile:{id}"));
+        self.supervisor.start_value(id, request_id, profile.fields, input, read_password(self.vault.clone(), key))
+    }
+
+    pub(crate) async fn write_key(
+        &self,
+        id: &str,
+        request_id: &str,
+        input: keys::values::write::Input,
+    ) -> Result<keys::values::write::Written> {
+        use keys::values::write;
+        let (profile, access) = {
+            let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+            let profile = self.key_profile(id)?;
+            writable(&profile)?;
+            (profile, self.supervisor.write_access(id, request_id, input.action == write::Action::Create)?)
+        };
+        let key = profile.has_secret.then(|| format!("profile:{id}"));
+        // Keep the per-profile write permit through the confirmed reply.
+        let _transport = access._transport;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(24),
+            write::apply(input, profile.fields, access.address, access.guard, read_password(self.vault.clone(), key)),
+        )
+        .await
+        .unwrap_or_else(|_| Err(write::unknown()))
+    }
+
     pub(crate) async fn key_maps(&self, id: &str) -> Result<Vec<String>> {
         let (fields, access) = {
             let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
-            (self.key_profile(id)?.fields, self.supervisor.key_access(id)?)
+            (self.key_profile(id)?.fields, self.supervisor.key_access(id, false)?)
         };
         if fields.server_type != ServerType::Hazelcast {
             return Err(AppError::validation("Map listing requires a Hazelcast connection."));
         }
         let address = access.address.clone();
         access.run(async |cached| keys::maps(cached, &address, &fields.cluster_name).await).await
+    }
+
+    pub(crate) async fn key_databases(&self, id: &str) -> Result<Option<Vec<keys::DatabaseInfo>>> {
+        let (profile, access) = {
+            let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+            (self.key_profile(id)?, self.supervisor.key_access(id, false)?)
+        };
+        let key = profile.has_secret.then(|| format!("profile:{id}"));
+        access
+            .run(async move |cached| {
+                keys::databases(cached, profile.fields, read_password(self.vault.clone(), key)).await
+            })
+            .await
+    }
+
+    pub(crate) async fn preview_keys(
+        &self,
+        id: &str,
+        input: keys::values::preview::Input,
+    ) -> Result<Vec<keys::values::preview::Preview>> {
+        let (profile, access) = {
+            let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
+            (self.key_profile(id)?, self.supervisor.key_access(id, true)?)
+        };
+        let key = profile.has_secret.then(|| format!("profile:{id}"));
+        let address = access.address.clone();
+        access
+            .run(async move |cached| {
+                keys::values::preview::read(
+                    cached,
+                    profile.fields,
+                    address,
+                    input,
+                    read_password(self.vault.clone(), key),
+                )
+                .await
+            })
+            .await
     }
 
     pub(crate) async fn inspect_keys(
@@ -127,7 +196,7 @@ impl Connections {
     ) -> Result<Vec<KeyMetadata>> {
         let (profile, access) = {
             let _mutation = self.mutations.lock().unwrap_or_else(|error| error.into_inner());
-            (self.key_profile(id)?, self.supervisor.key_access(id)?)
+            (self.key_profile(id)?, self.supervisor.key_access(id, false)?)
         };
         let key = profile.has_secret.then(|| format!("profile:{id}"));
         let address = access.address.clone();

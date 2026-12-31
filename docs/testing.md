@@ -12,6 +12,11 @@ npm test
 The E2E suite runs the bundled frontend in Chromium against the Rust
 `desktop-ipc` example. It covers Welcome, tabs and splits, settings, themes,
 profiles and groups, live Redis connections, saved notes, activity and updates.
+Sidebar E2E uses Redis to cover connection cancellation and retry, shared
+cursors, write and expiry updates, and the 100,000-key listing cap with a
+million keys on the server. It measures load and search times and the number
+of rendered rows. Valkey, Memcached and Hazelcast tree layouts also run against
+controlled IPC replies. The installed-server runner checks their real protocols.
 
 ```sh
 export PLAYWRIGHT_BROWSERS_PATH="$PWD/.cache/playwright"
@@ -51,8 +56,17 @@ moving local setups. Chromium E2E starts a loopback Redis process when available
 The Keys browser test uses a read-only profile, real Redis database and type
 filters, virtual rows, exact binary names, and a deliberately delayed page
 response after Stop. A Memcached browser test covers busy and refused messages
-and opening a typed binary name. The installed-server runner also covers the
-following.
+and opening a typed binary name. Key edit E2E covers draft validation and
+preservation on conflict, deliberate overwrite, TTL actions, read-only controls,
+and cancellation of destructive actions and navigation.
+
+The browser exercises the Redis table at the 100,000-row cap and verifies
+completed metadata filters against a fixed 100-key prefix. The real-server
+runner measures the full metadata sweep without Chromium tracing.
+
+The installed-server runner checks Redis and Valkey database counts, browsing
+with INFO denied, and concurrent listing requests for the same profile with
+different filters. It also covers the following.
 
 - Redis and Valkey filter and inspect binary names and distinguish NOPERM.
 - A loopback RESP fixture returns duplicate SCAN names, stalls pages, and drops
@@ -100,3 +114,58 @@ backing storage. They drive the existing Load more control as soon as a
 part pauses. Test-scoped teardown closes the fixtures on failure and
 timeout. Run the two million-key specs serially. Timings are measurements,
 and virtualization is checked by counting the rendered rows.
+
+
+The value-pane browser suite checks Text, JSON and Hex, per-tab view persistence,
+both key entry points, filtering, sorting, keyboard selection, resizing, paging,
+Stop, vanished keys, type changes and delayed wrong-key replies. The server
+runner checks all six Redis and Valkey value types, binary payloads, a 9 MiB
+item inside a list, ACL refusal, TLS and loss of a value socket. It checks
+Memcached flags and Hazelcast serialized values against the real fixtures,
+including the size gates for full reads. The Redis and Valkey benchmarks each
+seed a one-million-member set and a 100 MiB string, then report paged read and
+Stop latency, prefix read latency and sampled RSS. Throughput and RSS are
+measurements. The runner applies an overall 15-minute timeout and tears down
+fixtures on timeout as well as on normal exit and failure.
+
+
+The write fixtures exercise Redis and Valkey strings and all editable
+collection types, including list movement and hash field expiry. They check
+Memcached CAS, client flags, exact expiry, binary data and an oversized replace.
+Hazelcast writes cover each editable serializer, conditional replacement and
+removal, and lease-protected expiry changes. A loopback relay cuts connections
+after write dispatch to verify the unknown result and absence of automatic
+retries. An ACL fixture checks Redis and Valkey server-side permission denial.
+The Hazelcast Community fixture and unauthenticated Memcached fixture do not
+provide a server ACL mode for equivalent permission tests.
+
+
+Key preview browser tests check opt-in reads, column discovery, exact numeric
+filters, progress, Stop, per-tab choices and the row after saving an edit.
+Editor cases cover untouched JSON source bytes, formatting, deliberate Text
+selection, pane resizing, duration units and the in-app discard dialog.
+The installed-server runner checks previews on all four server types,
+including skipped oversized values and text-only Memcached. Its Redis
+100,000-key test lists the keys, reads IPC batches and applies an exact
+integer field predicate. It reports the sweep time, sampled IPC and server
+RSS, and concurrent PING p95 and maximum. These measurements do not depend
+on browser timing.
+
+The Redis 6.2 write test substitutes a missing ACL-check function in the
+production script while running against the installed Redis. It checks
+successful writes and command refusal before mutation. A separate Memcached
+fixture starts with `-B ascii` and exercises guarded create, replace, expiry,
+delete, and preservation of the previous item after an oversized CAS.
+
+
+Connection discovery tests use empty Redis and Valkey fixtures, populate only
+database 3, and verify the INFO-denied ACL fallback. The fixtures cover plain
+name matching, escaped glob characters and literal backslashes. Browser
+coverage checks the post-save Connect action, the dirty form's disabled
+Connect message, one-click database selection, clearing an empty search,
+and Retry after a failure with quiet cancellation.
+
+A separate Chromium benchmark pages through 100,000 real Redis keys, then
+filters their JSON field using the table. It samples JavaScript heap and
+backing storage before, during and after the sweep. The real-server runner
+measures IPC and server RSS and the wait observed by another Redis client.

@@ -55,7 +55,8 @@ export interface ServerDetails {
   durationMs: number;
 }
 export type ConnectionState =
-  | { status: 'disconnected' | 'connecting' }
+  | { status: 'disconnected'; idleSeconds?: number }
+  | { status: 'connecting' }
   | { status: 'connected'; server: ServerDetails; connectedAt: number }
   | { status: 'error'; error: AppError; durationMs: number };
 export interface ConnectionEvent {

@@ -56,6 +56,7 @@ test('switches among four connection forms and preserves a manually edited port'
     { status: 'connecting' },
     { status: 'connected', connectedAt: 1, server: { serverType: 'valkey', address: 'localhost:5709', version: '9.0.0', durationMs: 1 } },
     { status: 'error', durationMs: 1, error: { category: 'Unreachable', message: 'Could not reach the server.' } },
+    { status: 'disconnected', idleSeconds: 300 },
   ];
   for (const state of states) {
     await page.evaluate((payload) => (window as unknown as { deliverEvent(event: string, value: unknown): void })
@@ -68,6 +69,7 @@ test('switches among four connection forms and preserves a manually edited port'
       await expect(profileRow.locator('.profile-dot')).toHaveCSS('background-color',
         state.status === 'connected' ? 'rgb(18, 52, 86)' : 'rgba(0, 0, 0, 0)');
     }
+    if ('idleSeconds' in state) await expect(sidebar).toHaveAttribute('title', 'Disconnected after 5 minutes of inactivity. Use Connect to reconnect.');
     if (state.status === 'connected') {
       const other = page.getByRole('treeitem', { name: 'Other profile', exact: true });
       await other.click();
@@ -149,7 +151,7 @@ test('tests a draft and browses the Keys tab on a read-only Redis connection', a
   await page.evaluate(() => document.dispatchEvent(new Event('cacheg-release-test-page')));
   await expect(keys.getByText(/loaded · Listing stopped/)).toHaveText(stopped!);
 
-  await keys.getByLabel('Database').fill('1');
+  await keys.getByRole('spinbutton', { name: 'Database', exact: true }).fill('1');
   await keys.getByLabel('Pattern').fill('root:*');
   await keys.getByLabel('Type', { exact: true }).selectOption('string');
   await keys.getByRole('button', { name: 'Search', exact: true }).click();
@@ -164,10 +166,10 @@ test('tests a draft and browses the Keys tab on a read-only Redis connection', a
   await binaryRow.click();
   const details = keys.getByRole('region', { name: 'Key details' });
   await expect(details.getByText('"root:binary:\\x00\\xff\\x0a"', { exact: true })).toBeVisible();
-  await expect(details.getByText(/^\d+ B · memory$/)).toBeVisible();
+  await expect(details.getByText(/^\d+ B · value$/)).toBeVisible();
   await details.getByText('Exact bytes (Base64)').click();
   await expect(details.getByRole('textbox', { name: 'Exact bytes (Base64)' })).toHaveValue(binary.toString('base64'));
-  await expect(details).not.toContainText('secret-value-never-shown');
+  await expect(details.getByLabel('TEXT value')).toHaveText('secret-value-never-shown');
   await expect(list.getByRole('treeitem').filter({ hasText: '"\\x00\\xfe\\x0a"' })).toBeVisible();
 
   await openView(page, 'Connections');
@@ -175,7 +177,7 @@ test('tests a draft and browses the Keys tab on a read-only Redis connection', a
   await expect(status.getByText(/Connected · Redis/)).toBeVisible();
   await expect(status.getByText(/Connected since/)).toBeVisible();
   await status.getByRole('button', { name: 'Open Keys', exact: true }).click();
-  await expect(details.getByText(/^\d+ B · memory$/)).toBeVisible();
+  await expect(details.getByText(/^\d+ B · value$/)).toBeVisible();
   await page.getByRole('button', { name: 'Close Keys', exact: true }).click();
   await expect(keys).toHaveCount(0);
   await status.getByRole('button', { name: 'Open Keys', exact: true }).click();
@@ -191,7 +193,7 @@ test('tests a draft and browses the Keys tab on a read-only Redis connection', a
 
 
 test('measures Redis table sorting, scrolling and filters at the cap of a million keys', async ({ cacheg }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(48_000);
   const { port, close } = await startRedis();
   cacheg.onCleanup(close);
   for (let start = 0; start < 1_000_000; start += 4000) {
@@ -283,20 +285,28 @@ test('measures Redis table sorting, scrolling and filters at the cap of a millio
   await page.evaluate(() => performance.mark('keys-scroll-end'));
   expect(await table.locator('[data-table-key-index]').count()).toBeLessThan(70);
 
+  async function applyDetailFilters() {
+    await table.getByRole('button', { name: 'Filter Type', exact: true }).click();
+    await keys.getByLabel('Type is').selectOption('string');
+    await keys.getByRole('button', { name: 'Apply filter' }).click();
+    await table.getByRole('button', { name: 'Filter Remaining time', exact: true }).click();
+    await keys.getByLabel('Amount', { exact: true }).fill('2');
+    await keys.getByLabel('Unit', { exact: true }).selectOption('h');
+    await keys.getByRole('button', { name: 'Apply filter' }).click();
+    await table.getByRole('button', { name: 'Filter Size', exact: true }).click();
+    await keys.getByRole('form', { name: 'Filter Size' }).getByLabel('Size', { exact: true }).selectOption('more');
+    await keys.getByLabel('Amount', { exact: true }).fill('200');
+    await keys.getByRole('button', { name: 'Apply filter' }).click();
+  }
+
+  // Verify that filtering a capped listing is cancellable. The real-server
+  // runner covers a full 100,000-key metadata pass without browser tracing.
   await page.evaluate(() => performance.mark('keys-filters-start'));
-  await table.getByRole('button', { name: 'Filter Type', exact: true }).click();
-  await keys.getByLabel('Type is').selectOption('string');
-  await keys.getByRole('button', { name: 'Apply filter' }).click();
-  await table.getByRole('button', { name: 'Filter Remaining time', exact: true }).click();
-  await keys.getByLabel('Amount', { exact: true }).fill('2');
-  await keys.getByLabel('Unit', { exact: true }).selectOption('h');
-  await keys.getByRole('button', { name: 'Apply filter' }).click();
-  await table.getByRole('button', { name: 'Filter Size', exact: true }).click();
-  await keys.getByRole('form', { name: 'Filter Size' }).getByLabel('Size', { exact: true }).selectOption('more');
-  await keys.getByLabel('Amount', { exact: true }).fill('200');
-  await keys.getByRole('button', { name: 'Apply filter' }).click();
+  await applyDetailFilters();
   const filterStatus = keys.getByRole('status').filter({ hasText: /of 100,000 loaded/ });
-  await expect(filterStatus).toHaveText(/^[1-9][\d,]* of 100,000 loaded$/, { timeout: 35_000 });
+  await expect(filterStatus).toContainText('Reading details');
+  await keys.getByRole('button', { name: 'Stop details', exact: true }).click();
+  await expect(filterStatus).toContainText('pending');
   const matched = await filterStatus.textContent();
   peak = Math.max(peak, await heap());
   const filterMillis = await page.evaluate(() => {
@@ -331,5 +341,14 @@ test('measures Redis table sorting, scrolling and filters at the cap of a millio
   const detailTask = longest('detail-sort');
   const scrollTask = longest('scroll');
   console.log(`100,000-key table: longest renderer task sorting by name ${sortTask.toFixed(1)} ms, sorting by size ${detailTask.toFixed(1)} ms, scrolling ${scrollTask.toFixed(1)} ms`);
-  console.log(`Redis real-server table filters: ${matched}; ${(filterMillis / 1000).toFixed(2)} s total, longest renderer task ${longest('filters').toFixed(1)} ms; sampled heap + backing storage ${mib(peak)} MiB`);
+  console.log(`Redis capped table before stopping detail reads: ${matched}; ${(filterMillis / 1000).toFixed(2)} s total, longest renderer task ${longest('filters').toFixed(1)} ms; sampled heap + backing storage ${mib(peak)} MiB`);
+
+  // Apply all three real filters to a fixed prefix and check every match
+  // without a browser deadline on thousands of serial metadata calls.
+  await keys.getByLabel('Pattern', { exact: true }).fill('bench:00000*');
+  await keys.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(status).toHaveText('100 loaded · All keys loaded.');
+  await applyDetailFilters();
+  const expected = Array.from({ length: 100 }, (_, n) => n).filter((n) => n % 6 === 0 && n % 5 !== 1).length;
+  await expect(keys.getByRole('status').filter({ hasText: 'of 100 loaded' })).toHaveText(`${expected} of 100 loaded`);
 });

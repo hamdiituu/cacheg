@@ -4,7 +4,7 @@ import type { KeyPage, KeySearch } from '../../../shared/domain/index.js';
 const keysPerLoad = 2_000;
 const operations = new Map<string, Promise<void>>();
 
-function control(id: string, action: () => Promise<void>): Promise<void> {
+export function orderedControl(operations: Map<string, Promise<void>>, id: string, action: () => Promise<void>): Promise<void> {
   const next = (operations.get(id) ?? Promise.resolve()).catch(() => {}).then(action);
   operations.set(id, next);
   const release = () => { if (operations.get(id) === next) operations.delete(id); };
@@ -21,7 +21,7 @@ export function startListing(
   let current = true;
   let pending = false;
   let more = true;
-  const registered = control(id, () => current ? api.start(id, requestId, search) : Promise.resolve());
+  const registered = orderedControl(operations, id, () => current ? api.start(id, requestId, search) : Promise.resolve());
 
   async function next() {
     if (!current || pending || !more) return;
@@ -51,7 +51,7 @@ export function startListing(
     stop() {
       if (!current) return;
       current = false;
-      void control(id, () => api.stop(id, requestId)).catch(() => {});
+      void orderedControl(operations, id, () => api.stop(id, requestId)).catch(() => {});
     },
   };
 }

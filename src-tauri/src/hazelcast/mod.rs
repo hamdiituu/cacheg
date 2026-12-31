@@ -15,6 +15,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+pub(crate) use data::encode_scalar;
 pub use data::{Data, Decoded, Value};
 use wire::{
     BACKUP_EVENT, BEGIN, END, EVENT, EVENT_HEADER, Message, NULL, RESPONSE_HEADER, Reader, Request, field, int, long,
@@ -29,6 +30,11 @@ const DESTROY_PROXY: i32 = 0x000500;
 const DISTRIBUTED_OBJECTS: i32 = 0x000800;
 const PING: i32 = 0x000b00;
 const MAP_GET: i32 = 0x010200;
+const MAP_REPLACE_IF_SAME: i32 = 0x010500;
+const MAP_REMOVE_IF_SAME: i32 = 0x010800;
+const MAP_PUT_IF_ABSENT: i32 = 0x010e00;
+const MAP_TRY_LOCK: i32 = 0x011100;
+const MAP_UNLOCK: i32 = 0x011300;
 const MAP_DELETE: i32 = 0x010900;
 const MAP_SET: i32 = 0x010f00;
 const MAP_ENTRY_VIEW: i32 = 0x011d00;
@@ -52,6 +58,7 @@ pub enum Error {
     Timeout(&'static str),
     Protocol(&'static str),
     Limit(&'static str),
+    EntryTooLarge { size: usize, type_id: i32, observed: EntryRevision },
     InvalidInput(&'static str),
     Authentication(String),
     WrongClusterName,
@@ -74,6 +81,7 @@ impl fmt::Display for Error {
             Self::Connect(err) => write!(out, "Hazelcast connect: {err}"),
             Self::Timeout(stage) => write!(out, "Hazelcast {stage} timed out"),
             Self::Protocol(reason) => write!(out, "Hazelcast protocol: {reason}"),
+            Self::EntryTooLarge { .. } => out.write_str("Hazelcast entry exceeds the value limit"),
             Self::Limit(what) => write!(out, "Hazelcast limit exceeded: {what}"),
             Self::InvalidInput(reason) => write!(out, "Invalid input: {reason}"),
             Self::Authentication(reason) => {
@@ -138,6 +146,8 @@ pub struct Client {
     view_listener: i64,
     deadline: Duration,
     retry_reads: bool,
+    retry_rejected_writes: bool,
+    entry_limit: Option<usize>,
     partition_count: i32,
     cluster: [u8; 17],
     member: MemberId,
@@ -151,6 +161,29 @@ pub struct EntryView {
     /// Estimated from the server's entry view and the local wall clock.
     /// None represents an unlimited TTL. A missing key has no EntryView.
     pub remaining_ttl: Option<Duration>,
+    observed: EntryRevision,
+}
+
+pub(crate) struct LimitedEntry {
+    pub(crate) value: Option<Data>,
+    pub(crate) expiry: Option<u64>,
+    pub(crate) observed: EntryRevision,
+    pub(crate) size: usize,
+    pub(crate) kind: String,
+}
+
+impl EntryView {
+    pub(crate) fn expiry_ms(&self) -> Option<u64> {
+        self.observed.expiry
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryRevision {
+    created: i64,
+    updated: i64,
+    version: i64,
+    expiry: Option<u64>,
 }
 
 /// In-memory position for one map. Retain it between pages.
@@ -199,6 +232,8 @@ impl Client {
             view_listener: 0,
             deadline,
             retry_reads: true,
+            retry_rejected_writes: true,
+            entry_limit: None,
             partition_count: 0,
             cluster: [0; 17],
             member: [0; 16],
@@ -266,6 +301,10 @@ impl Client {
 
     pub(crate) fn disable_read_retries(&mut self) {
         self.retry_reads = false;
+    }
+
+    pub(crate) fn disable_write_retries(&mut self) {
+        self.retry_rejected_writes = false;
     }
 
     pub fn server_version(&self) -> &str {
@@ -384,6 +423,51 @@ impl Client {
         self.map_call(MAP_DELETE, map, key, THREAD_ID.to_vec(), None).await?.finish()
     }
 
+    // Map.SetTtl has no thread field and uses thread zero on the member.
+    const EDIT_THREAD: [u8; 8] = 0i64.to_le_bytes();
+
+    pub(crate) async fn try_edit_lock(&mut self, map: &str, key: &Data) -> Result<bool> {
+        let mut fixed = Self::EDIT_THREAD.to_vec();
+        fixed.extend(30_000i64.to_le_bytes()); // bounded lease, including after a lost connection
+        fixed.extend(0i64.to_le_bytes()); // fail immediately when another client holds the lock
+        fixed.extend(1i64.to_le_bytes());
+        bool_response(self.map_call(MAP_TRY_LOCK, map, key, fixed, None).await?)
+    }
+
+    pub(crate) async fn unlock_edit(&mut self, map: &str, key: &Data) -> Result<()> {
+        if self.transport.is_none() {
+            return Err(Error::Disconnected);
+        }
+        let mut fixed = Self::EDIT_THREAD.to_vec();
+        fixed.extend(2i64.to_le_bytes());
+        self.map_call(MAP_UNLOCK, map, key, fixed, None).await?.finish()
+    }
+
+    pub(crate) async fn put_if_absent(&mut self, map: &str, key: &Data, value: &Data, ttl: Duration) -> Result<bool> {
+        let mut fixed = Self::EDIT_THREAD.to_vec();
+        fixed.extend(ttl_bytes(ttl)?);
+        let mut response = self.map_call(MAP_PUT_IF_ABSENT, map, key, fixed, Some(value)).await?;
+        let inserted = response.peek(NULL);
+        if inserted {
+            response.marker(NULL)?;
+        } else {
+            response.value()?;
+        }
+        response.finish()?;
+        Ok(inserted)
+    }
+
+    pub(crate) async fn replace_if_same(&mut self, map: &str, key: &Data, old: &Data, new: &Data) -> Result<bool> {
+        let fields = [(0, map.as_bytes()), (0, key.as_bytes()), (0, old.as_bytes()), (0, new.as_bytes())];
+        bool_response(
+            self.call(MAP_REPLACE_IF_SAME, self.partition_for(key), Self::EDIT_THREAD.to_vec(), &fields).await?,
+        )
+    }
+
+    pub(crate) async fn remove_if_same(&mut self, map: &str, key: &Data, old: &Data) -> Result<bool> {
+        bool_response(self.map_call(MAP_REMOVE_IF_SAME, map, key, Self::EDIT_THREAD.to_vec(), Some(old)).await?)
+    }
+
     pub async fn entry_view(&mut self, map: &str, key: &Data) -> Result<Option<EntryView>> {
         let mut response = self.map_call(MAP_ENTRY_VIEW, map, key, THREAD_ID.to_vec(), None).await?;
         if response.peek(NULL) {
@@ -393,30 +477,45 @@ impl Client {
         }
         response.marker(BEGIN)?;
         let fixed = response.value()?;
-        let expiration = long(&fixed, 16)?;
-        let ttl = long(&fixed, 64)?;
-        // Older SimpleEntryView codecs supply max-idle in the response's initial frame.
-        let idle = long(&fixed, 72).or_else(|_| long(&response.initial.bytes, RESPONSE_HEADER))?;
-        let remaining_ttl = if ttl <= 0 || ttl == i64::MAX {
-            None
-        } else {
-            let expires = if idle <= 0 || idle == i64::MAX {
-                expiration
-            } else {
-                let last_update = long(&fixed, 48)?;
-                let ttl_base = if last_update > 0 { last_update } else { long(&fixed, 8)? };
-                ttl_base.saturating_add(ttl)
-            };
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| Error::InvalidInput("system clock before Unix epoch"))?;
-            Some(Duration::from_millis((expires.max(0) as u64).saturating_sub(now.as_millis() as u64)))
-        };
+        let observed = entry_revision(&fixed, &response.initial.bytes)?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::InvalidInput("system clock before Unix epoch"))?;
+        let remaining_ttl =
+            observed.expiry.map(|expires| Duration::from_millis(expires.saturating_sub(now.as_millis() as u64)));
         let _raw_key = Data::from_bytes(response.value()?)?;
         let value = Data::from_bytes(response.value()?)?;
         response.skip_to_end()?;
         response.finish()?;
-        Ok(Some(EntryView { value, remaining_ttl }))
+        Ok(Some(EntryView { value, remaining_ttl, observed }))
+    }
+
+    pub(crate) async fn entry_view_with_limit(
+        &mut self,
+        map: &str,
+        key: &Data,
+        limit: usize,
+    ) -> Result<Option<LimitedEntry>> {
+        self.entry_limit = Some(limit);
+        let result = self.entry_view(map, key).await;
+        self.entry_limit = None;
+        match result {
+            Ok(entry) => Ok(entry.map(|entry| LimitedEntry {
+                size: entry.value.as_bytes().len(),
+                kind: entry.value.data_type(),
+                expiry: entry.observed.expiry,
+                observed: entry.observed,
+                value: Some(entry.value),
+            })),
+            Err(Error::EntryTooLarge { size, type_id, observed }) => Ok(Some(LimitedEntry {
+                value: None,
+                size,
+                kind: Data::type_name(type_id),
+                expiry: observed.expiry,
+                observed,
+            })),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn key_cursor(&self, map: impl Into<String>) -> KeyCursor {
@@ -487,12 +586,17 @@ impl Client {
             self.reconnect().await?;
         }
         let request = Request::new(kind, partition, fixed);
-        let write = matches!(kind, CREATE_PROXY | DESTROY_PROXY | MAP_DELETE | MAP_SET | MAP_SET_TTL);
+        let write = is_write(kind);
         let mut retried_read = false;
         let mut delays = [25, 50, 100].into_iter();
         loop {
             let result = self.exchange(kind, &request, fields).await;
-            if self.retry_reads && !write && !retried_read && self.transport.is_none() {
+            if self.retry_reads
+                && !write
+                && !retried_read
+                && self.transport.is_none()
+                && !matches!(result, Err(Error::EntryTooLarge { .. }))
+            {
                 let cluster = self.cluster;
                 self.reconnect().await?;
                 if partition >= 0 && cluster != self.cluster {
@@ -501,7 +605,8 @@ impl Client {
                 retried_read = true;
                 continue;
             }
-            if partition >= 0
+            if (!write || self.retry_rejected_writes)
+                && partition >= 0
                 && result.as_ref().is_err_and(|error| error.partition_moved())
                 && let Some(delay) = delays.next()
             {
@@ -528,7 +633,7 @@ impl Client {
             self.transport = Some(transport);
             return result;
         }
-        if matches!(kind, CREATE_PROXY | DESTROY_PROXY | MAP_DELETE | MAP_SET | MAP_SET_TTL) {
+        if is_write(kind) {
             return Err(Error::UnknownWriteOutcome);
         }
         result
@@ -536,6 +641,10 @@ impl Client {
 
     async fn receive(&mut self, expected: i32, transport: &mut Transport) -> Result<Message> {
         loop {
+            transport.reader.entry_limit = self
+                .entry_limit
+                .filter(|_| expected == MAP_ENTRY_VIEW)
+                .map(|limit| (expected + 1, self.correlation, limit));
             let message = transport.reader.message(&mut transport.socket).await?;
             let fixed = &message.initial.bytes;
             let kind = int(fixed, 0)?;
@@ -692,12 +801,54 @@ fn ttl_bytes(ttl: Duration) -> Result<[u8; 8]> {
     Ok(millis.to_le_bytes())
 }
 
+fn bool_response(response: Message) -> Result<bool> {
+    let result = boolean(field::<1>(&response.initial.bytes, RESPONSE_HEADER)?[0])?;
+    response.finish()?;
+    Ok(result)
+}
+
 fn boolean(byte: u8) -> Result<bool> {
     match byte {
         0 => Ok(false),
         1 => Ok(true),
         _ => Err(Error::Protocol("invalid boolean field")),
     }
+}
+
+fn entry_revision(fixed: &[u8], initial: &[u8]) -> Result<EntryRevision> {
+    let created = long(fixed, 8)?;
+    let expiration = long(fixed, 16)?;
+    let updated = long(fixed, 48)?;
+    let version = long(fixed, 56)?;
+    let ttl = long(fixed, 64)?;
+    // Older SimpleEntryView codecs supply max-idle in the response's initial frame.
+    let idle = long(fixed, 72).or_else(|_| long(initial, RESPONSE_HEADER))?;
+    let expiry = if ttl <= 0 || ttl == i64::MAX {
+        None
+    } else if idle <= 0 || idle == i64::MAX {
+        Some(expiration.max(0) as u64)
+    } else {
+        // The entry view reports the earlier TTL and idle deadlines as expiration.
+        let ttl_base = if updated > 0 { updated } else { created };
+        Some(ttl_base.saturating_add(ttl).max(0) as u64)
+    };
+    Ok(EntryRevision { created, updated, version, expiry })
+}
+
+fn is_write(kind: i32) -> bool {
+    matches!(
+        kind,
+        CREATE_PROXY
+            | DESTROY_PROXY
+            | MAP_DELETE
+            | MAP_SET
+            | MAP_SET_TTL
+            | MAP_PUT_IF_ABSENT
+            | MAP_REPLACE_IF_SAME
+            | MAP_REMOVE_IF_SAME
+            | MAP_TRY_LOCK
+            | MAP_UNLOCK
+    )
 }
 
 fn server_error(mut message: Message) -> Result<Error> {
