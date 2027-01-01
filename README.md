@@ -23,4 +23,6 @@ See [Testing](docs/testing.md) for checks and [Packaging](docs/packaging.md) for
 desktop bundles. CacheG uses its own local data and credential store. The update
 feed is unconfigured by default.
 
-Hamdis Project develops CacheG under the MIT license.
+## License
+
+[MIT](LICENSE) © Hamdi Tuğ

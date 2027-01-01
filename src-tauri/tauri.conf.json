@@ -27,7 +27,7 @@
       "rpm"
     ],
     "publisher": "Hamdis Project",
-    "homepage": "https://github.com/hamdisproject/cacheg",
+    "homepage": "https://github.com/hamdiituu/cacheg",
     "license": "MIT",
     "shortDescription": "Desktop client for Redis, Valkey, Memcached and Hazelcast",
     "category": "DeveloperTool",
