@@ -21,6 +21,7 @@ async function setup(page: Page, port: number, readOnly = false) {
   await expect(connect).toBeEnabled();
   await connect.press('Enter');
   const keys = page.getByRole('region', { name: 'Keys', exact: true });
+  await keys.getByRole('group', { name: 'Keys view' }).getByRole('button', { name: 'List' }).click();
   await keys.getByRole('treeitem', { name: /^alpha/ }).click();
   return { keys, details: keys.getByRole('region', { name: 'Key details' }) };
 }
@@ -47,6 +48,7 @@ test('keeps the exact draft through a conflict and only overwrites after review'
   await expect(details.getByLabel('Current server value')).toHaveText('server edit');
   await form.getByRole('button', { name: 'Overwrite', exact: true }).click();
   await expect(form).toHaveCount(0);
+  await details.getByRole('group', { name: 'Value view' }).getByRole('button', { name: 'Plain' }).click();
   await details.getByRole('button', { name: 'Text', exact: true }).click();
   await expect(details.getByLabel('TEXT value')).toHaveText(exact);
 });
@@ -79,6 +81,7 @@ test('asks before leaving an edit and defaults deletion confirmation to Cancel',
   await expect(details.getByRole('textbox', { name: 'Value', exact: true })).toHaveValue('unsaved');
   await keys.getByRole('treeitem', { name: /^items/ }).click();
   await discard.getByRole('button', { name: 'Discard changes' }).click();
+  await details.getByRole('group', { name: 'Value view' }).getByRole('button', { name: 'Plain' }).click();
   await details.getByRole('button', { name: /0 · first/ }).click();
   await details.getByRole('button', { name: 'Delete item', exact: true }).click();
   const confirmation = page.getByRole('dialog', { name: 'Delete item' });
@@ -170,6 +173,7 @@ test('opens JSON formatted, keeps untouched bytes, and requires choosing Text fo
   await edit.click();
   await form.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(form).toHaveCount(0);
+  await details.getByRole('group', { name: 'Value view' }).getByRole('button', { name: 'Plain' }).click();
   await details.getByRole('button', { name: 'Text', exact: true }).click();
   expect(await details.getByLabel('TEXT value').textContent()).toBe(original);
 

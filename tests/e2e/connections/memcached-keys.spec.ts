@@ -113,6 +113,7 @@ test('groups Memcached at the first pause and anchors the viewport during a late
   cacheg.onCleanup(fixture.close);
   const { page } = await cacheg.launch();
   const keys = await openKeys(page, fixture.endpoint);
+  await keys.getByRole('group', { name: 'Keys view' }).getByRole('button', { name: 'List' }).click();
   const list = keys.getByRole('tree', { name: 'Key list' });
   const pointed = list.getByRole('treeitem', { name: 'z:deep:key-0000', exact: true });
   await expect(keys.getByText('256 loaded · Searching for keys…', { exact: true })).toBeVisible();
@@ -189,6 +190,7 @@ for (const ending of ['Stop', 'error', 'end'] as const) {
     cacheg.onCleanup(fixture.close);
     const { page } = await cacheg.launch();
     const keys = await openKeys(page, fixture.endpoint);
+    await keys.getByRole('group', { name: 'Keys view' }).getByRole('button', { name: 'List' }).click();
     const list = keys.getByRole('tree', { name: 'Key list' });
     await expect(keys.getByText('256 loaded · Searching for keys…', { exact: true })).toBeVisible();
     if (ending === 'Stop') {
@@ -223,6 +225,7 @@ test('expands a completed 100,000-key Memcached snapshot with virtual rows', asy
   cacheg.onCleanup(fixture.close);
   const { page } = await cacheg.launch();
   const keys = await openKeys(page, fixture.endpoint);
+  await keys.getByRole('group', { name: 'Keys view' }).getByRole('button', { name: 'List' }).click();
   const list = keys.getByRole('tree', { name: 'Key list' });
   const status = keys.getByRole('status').filter({ hasText: /loaded/ });
   await loadKeysToCap(keys);

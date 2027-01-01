@@ -1,5 +1,5 @@
 import { requestCloseTabs } from '../../workspace-actions.js';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   bulkClosableTabIds,
@@ -92,7 +92,8 @@ export function TabBar({ group = 0, actions = true }: { group?: number; actions?
     moveTab: state.moveTab,
   })));
   const ids = useWorkspaceStore(state => state.groups[group]?.ids);
-  const groupTabs = tabs.filter(t => ids?.includes(t.id));
+  const groupIds = new Set(ids);
+  const groupTabs = tabs.filter(t => groupIds.has(t.id));
   const [menu, setMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
   const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -189,22 +190,27 @@ export function TabBar({ group = 0, actions = true }: { group?: number; actions?
     tabStrip.scrollLeft = Math.max(0, Math.min(maxScrollLeft, value));
   };
 
-  const startRename = (tab: WorkspaceTab) => {
+  const startRename = useCallback((tab: WorkspaceTab) => {
     if (!isTabRenameable(tab)) return;
     setRenamingTabId(tab.id);
     setRenameDraft(tab.title);
-  };
+  }, []);
 
-  const commitRename = () => {
+  const commitRename = useCallback(() => {
     if (renamingTabId) renameTab(renamingTabId, renameDraft);
     setRenamingTabId(null);
     setRenameDraft('');
-  };
+  }, [renameTab, renamingTabId, renameDraft]);
 
-  const cancelRename = () => {
+  const cancelRename = useCallback(() => {
     setRenamingTabId(null);
     setRenameDraft('');
-  };
+  }, []);
+
+  const showMenu = useCallback((tabId: string, event: React.MouseEvent) => {
+    event.preventDefault();
+    setMenu({ tabId, x: event.clientX, y: event.clientY });
+  }, []);
 
   const menuItems = (tabId: string): ContextMenuItem[] => {
     const tab = groupTabs.find((candidate) => candidate.id === tabId);
@@ -255,17 +261,14 @@ export function TabBar({ group = 0, actions = true }: { group?: number; actions?
               <Tab
                 tab={tab}
                 active={tab.id === activeTabId}
-                focused={focused}
+                focused={focused && tab.id === activeTabId}
                 renaming={renamingTabId === tab.id}
-                renameDraft={renameDraft}
+                renameDraft={renamingTabId === tab.id ? renameDraft : ''}
                 onRenameDraft={setRenameDraft}
-                onStartRename={() => startRename(tab)}
+                onStartRename={startRename}
                 onCommitRename={commitRename}
                 onCancelRename={cancelRename}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  setMenu({ tabId: tab.id, x: event.clientX, y: event.clientY });
-                }}
+                onContextMenu={showMenu}
               />
             </Fragment>
           ))}
@@ -360,13 +363,13 @@ interface TabProps {
   renaming: boolean;
   renameDraft: string;
   onRenameDraft: (value: string) => void;
-  onStartRename: () => void;
+  onStartRename: (tab: WorkspaceTab) => void;
   onCommitRename: () => void;
   onCancelRename: () => void;
-  onContextMenu: (event: React.MouseEvent) => void;
+  onContextMenu: (id: string, event: React.MouseEvent) => void;
 }
 
-function Tab({
+const Tab = memo(function Tab({
   tab,
   active,
   focused,
@@ -403,7 +406,7 @@ function Tab({
       data-tab-focused={active && focused ? 'true' : 'false'}
       className="workspace-tab"
       style={{ ...s.tab, touchAction: 'none', userSelect: 'none' }}
-      onContextMenu={onContextMenu}
+      onContextMenu={(event) => onContextMenu(tab.id, event)}
       onClick={event => {
         if (!renaming && !(event.target as Element).closest('button')) setActiveTab(tab.id);
       }}
@@ -454,7 +457,7 @@ function Tab({
             if (!isTabRenameable(tab)) return;
             event.preventDefault();
             event.stopPropagation();
-            onStartRename();
+            onStartRename(tab);
           }}
         >
           <Icon name={kindIcon[tab.kind]} size={13} />
@@ -480,7 +483,7 @@ function Tab({
       </button>
     </div>
   );
-}
+});
 
 function PinIcon() {
   return (

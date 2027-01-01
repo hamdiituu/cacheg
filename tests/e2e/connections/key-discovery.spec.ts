@@ -38,6 +38,7 @@ test('offers Connect after save and links from an empty database to loaded keys'
   await connect.click();
 
   const keys = page.getByRole('region', { name: 'Keys', exact: true });
+  await keys.getByRole('group', { name: 'Keys view' }).getByRole('button', { name: 'List' }).click();
   await expect(keys.getByText('Database 0 is empty.', { exact: true })).toBeVisible();
   const pattern = keys.getByLabel('Pattern', { exact: true });
   await expect(pattern).toHaveAccessibleDescription(/literal/);
@@ -70,6 +71,7 @@ test('shows an empty server and keeps manual database selection when INFO is den
   const { status } = await createProfile(page, port);
   await status.getByRole('button', { name: 'Connect', exact: true }).click();
   const keys = page.getByRole('region', { name: 'Keys', exact: true });
+  await keys.getByRole('group', { name: 'Keys view' }).getByRole('button', { name: 'List' }).click();
   await expect(keys.getByText('Database 0 is empty. No databases reported keys.')).toBeVisible();
   await keys.getByRole('button', { name: 'Disconnect', exact: true }).click();
   await seedRedis(port, [['SELECT', '3'], ['SET', 'hidden-database', 'ready'], ['ACL', 'SETUSER', 'default', '-info']]);

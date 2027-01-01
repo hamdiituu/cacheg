@@ -57,3 +57,14 @@ payloads stay out of the renderer's error messages, activity records and logs.
 The renderer does not persist key drafts. A lost reply is reported separately
 from a conflict or a confirmed refusal. The next read shows the current server
 state.
+
+
+## Renderer recovery and clipboard
+
+Recovery data is held by the current Rust process and delivered through the
+validated app-window IPC. It contains tab layout and exact key identities.
+Value data and key edit drafts are excluded. A fresh process starts with an
+empty recovery snapshot. Render failures log the affected area and a safe
+error class only. For copy actions, exact content is written directly to the
+system clipboard and the interface announces the result without including
+the content.

@@ -87,7 +87,7 @@ test.describe('sidebar', () => {
     await expect(connection).toHaveAccessibleDescription('connected');
   });
 
-  test('shares a database cursor, filters loaded keys, reuses tabs, and reflects writes and expiry', async ({ cacheg }) => {
+  test('shares a database cursor, filters loaded keys, opens and focuses value tabs, and reflects writes and expiry', async ({ cacheg }) => {
     const { port, close } = await startRedis();
     cacheg.onCleanup(close);
     await seedRedis(port, [
@@ -144,11 +144,13 @@ test.describe('sidebar', () => {
     await expect(details.getByText('first', { exact: true })).toBeVisible();
     await row(page, 'beta').click();
     await expect(details.getByText('second', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Activate team:alpha tab/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Activate team:alpha tab/ })).toHaveCount(1);
     await expect(page.getByRole('button', { name: /Activate team:beta tab/ })).toHaveCount(1);
     await details.getByRole('button', { name: 'Edit value', exact: true }).click();
     await details.getByRole('textbox', { name: 'Value' }).fill('edited');
     await row(page, 'alpha').click();
+    await expect(page.getByRole('button', { name: /Activate team:alpha tab/ })).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('button', { name: /Activate team:alpha tab/ })).toHaveCount(1);
     await expect(page.getByRole('button', { name: /Activate team:beta tab/ })).toHaveCount(1);
     await page.getByRole('button', { name: /Activate team:beta tab/ }).click();
     await details.getByRole('button', { name: 'Save', exact: true }).click();
@@ -160,7 +162,7 @@ test.describe('sidebar', () => {
     const binary = sidebar(page).getByRole('treeitem', { name: /\\x00\\xff/ });
     await binary.click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Copy name' }).click();
-    await expect(page.locator('html')).toHaveAttribute('data-copied-name', Buffer.from('team:\0\xff', 'latin1').toString('base64'));
+    await expect(page.locator('html')).toHaveAttribute('data-copied-name', '74 65 61 6d 3a 00 ff');
 
     await row(page, 'alpha').click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Delete…' }).click();

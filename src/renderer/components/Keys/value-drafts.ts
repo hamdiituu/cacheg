@@ -1,10 +1,27 @@
 const drafts = new Map<symbol, { id: string; tabId: string; busy: boolean; dirty: boolean; discard(): void }>();
+const listeners = new Set<() => void>();
+let notifying = false;
+function notify() {
+  if (notifying) return;
+  notifying = true;
+  queueMicrotask(() => {
+    notifying = false;
+    for (const listener of listeners) listener();
+  });
+}
+
+export function subscribeValueDrafts(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 let confirmation: Promise<boolean> | undefined;
 
 export function registerValueDraft(id: string, tabId: string, busy: boolean, dirty: boolean, discard: () => void) {
   const token = Symbol();
   drafts.set(token, { id, tabId, busy, dirty, discard });
-  return () => { drafts.delete(token); };
+  notify();
+  return () => { drafts.delete(token); notify(); };
 }
 
 function confirmDiscard(): Promise<boolean> {

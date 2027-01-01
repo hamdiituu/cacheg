@@ -117,6 +117,7 @@ test('tests a draft and browses the Keys tab on a read-only Redis connection', a
   await view.getByRole('button', { name: 'Save Profile' }).click();
   await view.getByRole('button', { name: 'Connect', exact: true }).click();
   const keys = page.getByRole('region', { name: 'Keys', exact: true });
+  await keys.getByRole('group', { name: 'Keys view' }).getByRole('button', { name: 'List' }).click();
   const list = keys.getByRole('tree', { name: 'Key list' });
   const load = keys.getByRole('button', { name: 'Load more' });
   await expect(keys).toBeVisible();
@@ -235,6 +236,7 @@ test('measures Redis table sorting, scrolling and filters at the cap of a millio
   await page.evaluate(() => performance.mark('keys-load-start'));
   await profiles.getByRole('button', { name: 'Connect', exact: true }).click();
   const keys = page.getByRole('region', { name: 'Keys', exact: true });
+  await keys.getByRole('group', { name: 'Keys view' }).getByRole('button', { name: 'List' }).click();
   const list = keys.getByRole('tree', { name: 'Key list' });
   const group = list.getByRole('treeitem', { name: /^bench:/ });
   const status = keys.getByRole('status').filter({ hasText: /loaded/ });

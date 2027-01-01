@@ -1,3 +1,4 @@
+import { virtualWindow } from '../../virtual-window.js';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyMetadata, KeyScope } from '../../../shared/domain/index.js';
 import { observeKeyMetadata, scopeKey } from '../../stores/key-listings.js';
@@ -16,8 +17,7 @@ export function VirtualTree({ tree, reveal }: { tree: FlatTree; reveal?: { index
   const lastReveal = useRef<object>(null);
   const [focus, setFocus] = useState({ tree, index: 0 });
   const index = focus.tree === tree ? focus.index : resolveFocus(tree, focus.tree, focus.index);
-  const first = Math.max(0, Math.floor(box.top / height) - overscan);
-  const end = Math.min(tree.length, Math.ceil((box.top + box.height) / height) + overscan);
+  const { start: first, end } = virtualWindow(box.top, box.height, tree.length, height, overscan);
   const rows = Array.from({ length: Math.max(0, end - first) }, (_, offset) => first + offset);
   if (tree.at(index) && (index < first || index >= end)) rows.push(index);
   rows.sort((a, b) => a - b);

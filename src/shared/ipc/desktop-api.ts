@@ -2,7 +2,7 @@ import type {
   ConsoleCommands, ConsoleOutput, ConsoleSuggestion, ServerSummary,
   ApplicationSettings, AuditBucket, AuditChangedEvent, AuditFilter, AuditListPage, AuditSummary,
   ConnectionEvent, ConnectionGroup, ServerDetails, ConnectionProfile, CreateSavedFolderInput, CreateSavedItemInput, DeleteSavedFolderResult,
-  KeyDatabase, KeyMetadata, KeyPreview, KeyWrite, KeyPage, KeyScope, KeySearch, ValuePage, ValueRequest, PersistedWorkspace, ProfileInput, SavedFolder, SavedItem, SavedLibrarySnapshot, UpdateSavedFolderInput, UpdateSavedItemInput,
+  KeyDatabase, KeyMetadata, KeyPreview, KeyWrite, KeyPage, KeyScope, KeySearch, ValuePage, ValueRequest, PersistedWorkspace, RecoveryWorkspace, ProfileInput, SavedFolder, SavedItem, SavedLibrarySnapshot, UpdateSavedFolderInput, UpdateSavedItemInput,
 } from '../domain/index.js';
 import type { UpdateCheckResult, UpdateStatusPayload } from './index.js';
 
@@ -21,6 +21,7 @@ export interface CacheGDesktopApi {
     createGroup(name: string): Promise<ConnectionGroup>;
     updateGroup(input: Pick<ConnectionGroup, 'id' | 'name' | 'collapsed' | 'sortOrder'>): Promise<void>;
     deleteGroup(id: string): Promise<void>;
+    states(): Promise<ConnectionEvent[]>;
     listProfiles(): Promise<ConnectionProfile[]>;
     createProfile(input: ProfileInput): Promise<ConnectionProfile>;
     updateProfile(id: string, input: ProfileInput): Promise<ConnectionProfile>;
@@ -52,7 +53,12 @@ export interface CacheGDesktopApi {
     maps(id: string): Promise<string[]>;
     inspect(id: string, scope: KeyScope, names: string[], includeSize: boolean): Promise<KeyMetadata[]>;
   };
-  workspace: { load(): Promise<PersistedWorkspace | null>; save(state: PersistedWorkspace): Promise<void> };
+  workspace: {
+    load(): Promise<PersistedWorkspace | null>;
+    save(state: PersistedWorkspace): Promise<void>;
+    recover(): Promise<RecoveryWorkspace | null>;
+    remember(state: RecoveryWorkspace): Promise<void>;
+  };
   settings: { load(): Promise<ApplicationSettings>; save(settings: ApplicationSettings): Promise<void> };
   saved: {
     list(): Promise<SavedLibrarySnapshot>;
@@ -71,7 +77,7 @@ export interface CacheGDesktopApi {
   };
   updates: { check(): Promise<UpdateCheckResult>; install(): Promise<void>; dismiss(): Promise<void> };
   events: {
-    onConnectionState(callback: (event: ConnectionEvent) => void): () => void;
+    onConnectionState(callback: (event: ConnectionEvent) => void): Promise<() => void>;
     onAuditChanged(callback: (event: AuditChangedEvent) => void): () => void;
     onUpdateStatus(callback: (event: UpdateStatusPayload) => void): () => void;
     onClosing(callback: () => void): () => void;

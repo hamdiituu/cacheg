@@ -1,3 +1,4 @@
+import { copyText } from '../../clipboard.js';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ConnectionProfile, ConsoleOutput, ConsoleReply, ConsoleSuggestion } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
@@ -28,7 +29,6 @@ function ReplyText({ text, kind }: { text: string; kind: string }) {
 function ReplyView({ reply }: { reply: ConsoleReply }) {
   const [lines] = useState(() => replyLines(reply));
   const [shown, setShown] = useState(lineStep);
-  const [copied, setCopied] = useState('');
   return <div className="console-reply">
     <div className="console-lines" role="group" aria-label="Reply">
       {lines.slice(0, shown).map((line, index) => <div key={index} className="console-line" style={{ paddingLeft: line.depth * 18 }}>
@@ -40,9 +40,7 @@ function ReplyView({ reply }: { reply: ConsoleReply }) {
     <div className="keys-value-actions">
       {lines.length > shown && <button className="btn" type="button" onClick={() => setShown(shown + lineStep * 5)}>
         Show more · {formatNumber(lines.length - shown)} lines left</button>}
-      <button className="btn btn-quiet" type="button" onClick={() => void navigator.clipboard.writeText(linesText(lines))
-        .then(() => setCopied('Copied'), () => setCopied('Copy failed'))}>Copy reply</button>
-      <span role="status">{copied}</span>
+      <button className="btn btn-quiet" type="button" onClick={() => void copyText(() => linesText(lines))}>Copy reply</button>
     </div>
   </div>;
 }

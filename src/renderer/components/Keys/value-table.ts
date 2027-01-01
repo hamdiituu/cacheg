@@ -1,39 +1,21 @@
-import { VALUE_MAX_ROWS, type SingleValue, type ValueCell } from '../../../shared/domain/index.js';
+import { VALUE_MAX_ROWS, type ValueCell } from '../../../shared/domain/index.js';
 import { formatByteSize } from '../../format-number.js';
 import type { TableColumn, TableSort } from './DataTable.js';
 import { jsonCellKind, textCellKind, type CellKind } from './value-kinds.js';
+import type { CopyAction } from '../Common/CopyButton.js';
+import { bytesHex, decodeValueBytes, hexByte, hexValue } from './value-bytes.js';
 import { parseValueJson, valueJsonText, type JsonNode } from './value-json.js';
+
+export { decodeValueBytes, hexValue, singleText } from './value-bytes.js';
 
 export const jsonColumnsLimit = 100;
 const previewLength = 180;
-const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const hexByte = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'));
-
-export function decodeValueBytes(encoded: string) {
-  const binary = atob(encoded);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  let text: string | undefined;
-  try {
-    const decoded = decoder.decode(bytes);
-    if (!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(decoded)) text = decoded;
-  } catch { /* Binary values use Hex. */ }
-  return { bytes, text };
-}
-
-export function hexValue(bytes: Uint8Array) {
-  const lines = [];
-  for (let start = 0; start < bytes.length; start += 16) {
-    let line = start.toString(16).padStart(8, '0');
-    for (let index = start; index < Math.min(start + 16, bytes.length); index++) line += ` ${hexByte[bytes[index]!]}`;
-    lines.push(line);
-  }
-  return lines.join('\n');
-}
-
-export function singleText(value: SingleValue) {
-  if (value.rawOnly) return undefined;
-  return value.decoded ?? decodeValueBytes(value.bytes).text;
+export interface ValuePart {
+  label: string;
+  text: string;
+  kind: CellKind;
+  copy?: CopyAction;
+  field?: string;
 }
 
 export interface ValueRow {
@@ -42,6 +24,10 @@ export interface ValueRow {
   columnValue(column: string): string | undefined;
   cellKind?(column: string): CellKind | undefined;
   details(): string;
+  copy(column: string, title: string): CopyAction | undefined;
+  partCount: number;
+  parts(start: number, end: number): ValuePart[];
+  identity(): string;
 }
 
 export type ValueColumn = TableColumn<string> & { order?: 'number' | 'stream'; numeric?: boolean };
@@ -86,6 +72,26 @@ function collectionTextKind(text: string): CellKind {
   return textCellKind(text);
 }
 
+function collectionCopy(cell: ValueCell | undefined, kind: CellKind | undefined, label: string): CopyAction | undefined {
+  if (cell?.kind === 'text') return { label, read: () => cell.value };
+  if (cell?.kind === 'bytes') return {
+    label: kind === 'binary' ? `${label} as hex` : label,
+    read: () => {
+      const { bytes, text } = decodeValueBytes(cell.value);
+      return text ?? bytesHex(bytes);
+    },
+  };
+}
+
+function collectionPart(cell: ValueCell, label: string, kind?: CellKind): ValuePart {
+  if (cell.kind === 'bytes') {
+    const { bytes, text } = decodeValueBytes(cell.value);
+    if (text === undefined) return { label, kind: 'binary', text: bytesHex(bytes), copy: collectionCopy(cell, 'binary', `Copy ${label.toLowerCase()}`) };
+    return { label, kind: kind ?? collectionTextKind(text), text, copy: collectionCopy(cell, kind, `Copy ${label.toLowerCase()}`) };
+  }
+  return { label, kind: kind ?? 'text', text: cellText(cell, true), copy: collectionCopy(cell, kind, `Copy ${label.toLowerCase()}`) };
+}
+
 export function collectionTable(kind: string, rows: readonly ValueCell[][]): ValueTableData | undefined {
   const columns = collectionColumns[kind];
   if (!columns) return undefined;
@@ -105,6 +111,32 @@ export function collectionTable(kind: string, rows: readonly ValueCell[][]): Val
         id: String(index),
         columns: labels,
         cellKind: (column) => kinds[Number(column)],
+        identity: () => {
+          const cell = cells[kind === 'list' ? 1 : 0];
+          return cell?.kind === 'bytes' || cell?.kind === 'text' ? cell.value : String(index);
+        },
+        copy: (column, title) => collectionCopy(cells[Number(column)], kinds[Number(column)],
+          kind === 'hash' ? column === '0' ? 'Copy field name' : `Copy value of ${labels.get('0') ?? 'field'}`
+            : `Copy ${title.toLowerCase()}`),
+        partCount: cells.reduce((count, cell) => count + (cell.kind === 'fields' ? cell.value.length * 2 : 1), 0),
+        parts: (start, end) => {
+          const parts: ValuePart[] = [];
+          let index = 0;
+          const add = (cell: ValueCell, label: string, kind?: CellKind) => {
+            if (index >= start && index < end) parts.push(collectionPart(cell, label, kind));
+            index++;
+          };
+          cells.forEach((cell, position) => {
+            if (cell.kind === 'fields') {
+              for (const [field, value] of cell.value) {
+                if (index >= end) break;
+                add({ kind: 'bytes', value: field }, 'Field', 'field');
+                add({ kind: 'bytes', value }, 'Value');
+              }
+            } else add(cell, columns[position]?.title ?? 'Value', kinds[position]);
+          });
+          return parts;
+        },
         columnValue: (column) => {
           const cell = cells[Number(column)];
           return cell && cellText(cell, true);
@@ -129,6 +161,12 @@ export function jsonTable(source: string, root: JsonNode): ValueTableData | unde
     }
     return { text: preview(source.slice(node.start, Math.min(node.end, node.start + previewLength + 1))), kind: type };
   };
+  const part = (label: string, node: JsonNode, field?: string): ValuePart => {
+    const type = kind(node);
+    const text = type === 'json' ? full(node) : contents(node);
+    return { label, field, text, kind: type === 'text' ? textCellKind(text) : type,
+      copy: { label: field === undefined ? `Copy ${label.toLowerCase()}` : `Copy value of ${preview(field)}`, read: () => contents(node) } };
+  };
   if (root.kind === 'object') {
     return {
       columns: collectionColumns.hash!.map((column) => column.id === '1'
@@ -138,6 +176,14 @@ export function jsonTable(source: string, root: JsonNode): ValueTableData | unde
         return {
           id: String(index), columns: new Map([['0', preview(field.key)], ['1', cell.text]]),
           cellKind: (column) => column === '0' ? 'field' : cell.kind,
+          identity: () => field.key,
+          copy: (column) => column === '0' ? { label: 'Copy field name', read: () => field.key }
+            : { label: `Copy value of ${preview(field.key)}`, read: () => contents(field.value) },
+          partCount: 2,
+          parts: (start, end) => [
+            { label: 'Field', text: field.key, kind: 'field' as const, copy: { label: 'Copy field name', read: () => field.key } },
+            part('Value', field.value, field.key),
+          ].slice(start, end),
           columnValue: (column) => column === '0' ? field.key : contents(field.value),
           details: () => `${field.token}\n${full(field.value)}`,
         };
@@ -161,7 +207,7 @@ export function jsonTable(source: string, root: JsonNode): ValueTableData | unde
           continue;
         }
         const label = preview(field.key) || 'Empty name';
-        fields.set(id, { id, title: number === 1 ? label : `${label} (${number})`, width: 180, field: true });
+        fields.set(id, { id, title: number === 1 ? label : `${label} (${number})`, width: 180, field: true, fieldName: field.key });
       }
       const cell = shown(field.value);
       if (cell.kind === 'number') fields.get(id)!.numeric = true;
@@ -170,6 +216,14 @@ export function jsonTable(source: string, root: JsonNode): ValueTableData | unde
     }
     return {
       id: String(index), columns, details: () => full(item),
+      identity: () => raw(item),
+      copy: (column: string, title: string) => {
+        if (column === 'index') return { label: 'Copy index', read: () => String(index) };
+        const cell = nodes.get(column);
+        return cell && { label: `Copy value of ${title}`, read: () => contents(cell.node) };
+      },
+      partCount: item.fields.length,
+      parts: (start: number, end: number) => item.fields.slice(start, end).map((field) => part('Value', field.value, field.key)),
       cellKind: (column: string) => {
         if (column === 'index') return 'number';
         return nodes.get(column)?.kind;

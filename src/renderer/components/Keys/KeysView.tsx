@@ -1,4 +1,9 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { keepValueLoaded, newValueViewMemory } from './value-view-memory.js';
+import { CopyButton } from '../Common/CopyButton.js';
+import { keyCopy } from './copy-value.js';
+import { useSettingsStore } from '../../stores/settings.js';
+import { virtualWindow } from '../../virtual-window.js';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { JSON_KEY_TYPE } from '../../../shared/domain/index.js';
 import type { ConnectionProfile, KeyDatabase, KeyMetadata, KeyScope, KeySearch, KeyWrite, KeyView, ValueView } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
@@ -9,7 +14,7 @@ import { acquireListing, applyListingChange, emptyListing, listingKey, observeKe
 import { displayName, keyBytes, keyRows, toggleKeyGroup, type KeyEntry, type KeyGroupRow } from './key-names.js';
 import { KeysTable } from './KeysTable.js';
 import type { FieldColumn } from './key-previews.js';
-import { canLeaveValueTabs } from './value-drafts.js';
+import { canLeaveValueTabs, hasValueDraft, subscribeValueDrafts } from './value-drafts.js';
 import { ValueEditor } from './ValueEditor.js';
 import { decodeValueBytes } from './value-table.js';
 import { KeyValueDetails } from './KeyValueDetails.js';
@@ -27,21 +32,29 @@ const useHasJson = (id: string) => useConnectionStore((state) => {
   return live?.status === 'connected' && live.server.json === true;
 });
 
-export function KeysView({ tab, visible }: { tab: LiveTab; visible: boolean }) {
-  return tab.keyTarget ? <ValueTab tab={tab} target={tab.keyTarget} /> : <KeysBrowserTab tab={tab} visible={visible} />;
+function chooseView(id: string, choice: { keyView: KeyView } | { valueView: ValueView }) {
+  useWorkspaceStore.getState().updateTab(id, choice);
+  void useSettingsStore.getState().setViews('keyView' in choice ? { keys: choice.keyView } : { values: choice.valueView });
 }
 
-function ValueTab({ tab, target }: { tab: LiveTab; target: NonNullable<LiveTab['keyTarget']> }) {
+export const KeysView = memo(function KeysView({ tab, visible }: { tab: LiveTab; visible: boolean }) {
+  return tab.keyTarget ? <ValueTab tab={tab} target={tab.keyTarget} visible={visible} /> : <KeysBrowserTab tab={tab} visible={visible} />;
+});
+
+function ValueTab({ tab, target, visible }: { tab: LiveTab; target: NonNullable<LiveTab['keyTarget']>; visible: boolean }) {
   const profile = useConnectionStore((state) => state.profiles.find((item) => item.id === tab.connectionId));
   const live = useConnectionStore((state) => tab.connectionId ? state.states[tab.connectionId] : undefined);
   const foreground = useRef(0);
+  const [memory] = useState(newValueViewMemory);
+  const retained = useSyncExternalStore(subscribeValueDrafts, () => hasValueDraft(tab.id));
+  if (!keepValueLoaded(visible, retained)) return null;
   if (!profile) return <p className="keys-message">Connection profile unavailable.</p>;
   return <div className="keys-view keys-value-tab">
     {live?.status !== 'connected' && <p className="keys-message">Connect to browse keys.</p>}
-    <KeyValueDetails key={JSON.stringify([scopeKey(target.scope), target.entry.binary])}
+    <KeyValueDetails memory={memory}
     id={profile.id} tabId={tab.id} connectedAt={live?.status === 'connected' ? live.connectedAt : undefined} scope={target.scope} entry={target.entry}
-    connection={profile.name} readOnly={profile.readOnly} foreground={foreground} view={tab.valueView ?? 'plain'}
-    onView={(valueView) => useWorkspaceStore.getState().updateTab(tab.id, { valueView })}
+    connection={profile.name} readOnly={profile.readOnly} foreground={foreground} view={tab.valueView ?? 'table'}
+    onView={(valueView) => chooseView(tab.id, { valueView })}
     onClose={() => useWorkspaceStore.getState().closeTab(tab.id)}
     deleteRequested={target.action === 'delete'}
     onDeleteHandled={() => useWorkspaceStore.getState().updateTab(tab.id, { keyTarget: { ...target, action: undefined } })} /></div>;
@@ -49,7 +62,7 @@ function ValueTab({ tab, target }: { tab: LiveTab; target: NonNullable<LiveTab['
 
 function KeysBrowserTab({ tab, visible }: { tab: LiveTab; visible: boolean }) {
   const { connectionId } = tab;
-  const view = tab.keyView ?? 'list';
+  const view = tab.keyView ?? 'table';
   const profile = useConnectionStore((state) => state.profiles.find((item) => item.id === connectionId));
   const live = useConnectionStore((state) => connectionId ? state.states[connectionId] : undefined);
   const [error, setError] = useState('');
@@ -79,7 +92,7 @@ function KeysBrowserTab({ tab, visible }: { tab: LiveTab; visible: boolean }) {
         <div role="group" aria-label="Keys view" className="keys-view-switch">
           {(['list', 'table'] as const).map((option) => <button key={option} type="button" className="btn"
             aria-pressed={view === option}
-            onClick={() => useWorkspaceStore.getState().updateTab(tab.id, { keyView: option })}>
+            onClick={() => chooseView(tab.id, { keyView: option })}>
             {option === 'list' ? 'List' : 'Table'}
           </button>)}
         </div>
@@ -276,8 +289,8 @@ function KeyBrowser({ profile, visible, view, tab, connectedAt, columns, onColum
       </form> : <div className="keys-controls"><NewKeyButton onOpen={() => useWorkspaceStore.getState().updateTab(tab.id, { keyAction: 'create' })} /></div>)}
     {maps.error && <p className="error-banner" role="alert">{maps.error}</p>}
     {query && <KeyListing key={query.revision} retryError={query.revision > 0} tab={tab} profile={profile} connectedAt={connectedAt} search={query.search} visible={visible} view={view}
-      columns={columns} onColumns={onColumns} detailView={tab.valueView ?? 'plain'}
-      onDetailView={(valueView) => useWorkspaceStore.getState().updateTab(tab.id, { valueView })}
+      columns={columns} onColumns={onColumns} detailView={tab.valueView ?? 'table'}
+      onDetailView={(valueView) => chooseView(tab.id, { valueView })}
       searchControls={memcached ? controls : undefined} emptyKeyspace={databases?.length === 0}
       onClearSearch={() => void canLeaveValueTabs([tab.id]).then((allowed) => {
         if (allowed) {
@@ -562,8 +575,7 @@ function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, 
     previousLayout.current = { rows, anchorEntries };
     if (!anchorEntries || !previous.anchorEntries || previous.anchorEntries === anchorEntries) return;
     const element = viewport.current!;
-    const top = element.scrollTop;
-    const index = Math.floor(top / rowHeight);
+    const { top, first: index } = virtualWindow(element.scrollTop, element.clientHeight, previous.rows.length, rowHeight, 0);
     const anchor = previous.rows.at(index);
     if (!anchor) return;
     const next = rows.indexOf(anchor);
@@ -581,10 +593,7 @@ function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, 
     return () => resize.disconnect();
   }, []);
 
-  const first = Math.min(Math.floor(box.top / rowHeight), Math.max(0, rows.length - 1));
-  const last = Math.ceil((box.top + box.height) / rowHeight);
-  const start = Math.max(0, first - overscan);
-  const end = Math.min(rows.length, last + overscan);
+  const { first, last, start, end } = virtualWindow(box.top, box.height, rows.length, rowHeight, overscan);
   const names = scope.kind === 'redis' && visible && box.height > 0
     ? JSON.stringify(rows.slice(first, last).flatMap((row) => 'entry' in row ? [btoa(row.entry.binary)] : [])) : '';
   const metadata = useVisibleMetadata(id, scope, names === '[]' ? '' : names, refreshed);
@@ -616,11 +625,13 @@ function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, 
           const open = group && expanded.has(row.id);
           const name = displayName(group ? { binary: row.group } : row.entry, row.offset, true);
           const activate = () => 'group' in row ? onToggle(row) : onOpen(row.entry);
-          return <button key={row.id} type="button" role="treeitem" aria-expanded={group ? open : undefined}
+          return <div key={row.id} className="keys-list-row" data-copy-active={key?.binary === selected || row.id === tabStop}
+            style={{ top: absolute * rowHeight, height: rowHeight }}>
+            <button type="button" role="treeitem" aria-expanded={group ? open : undefined}
             aria-label={key ? name : undefined} aria-description={key ? type : undefined}
             aria-selected={key ? key.binary === selected : undefined} aria-level={row.depth + 1}
             className="row-button keys-row" data-key-index={absolute} tabIndex={row.id === tabStop ? 0 : -1}
-            style={{ top: absolute * rowHeight, height: rowHeight, paddingInlineStart: 8 + Math.min(row.depth, 20) * 14 }}
+            style={{ height: rowHeight, paddingInlineStart: 8 + Math.min(row.depth, 20) * 14 }}
             onFocus={() => setFocused(row.id)} onClick={activate} onKeyDown={(event) => {
               if (event.key === 'ArrowDown') move(absolute + 1);
               else if (event.key === 'ArrowUp') move(absolute - 1);
@@ -639,7 +650,9 @@ function KeyRows({ id, scope, rows, visible, selected, anchorEntries, expanded, 
             {group && <small aria-label={`${formatNumber(row.count)} loaded keys`}>{formatNumber(row.count)}</small>}
             {type ? <KeyTypeBadge type={type} /> : info && <small>Gone</small>}
             {info?.exists && <KeyTtlText ttl={info.ttl} />}
-          </button>;
+            </button>
+            {key && <CopyButton action={keyCopy(key, scope)} tabIndex={row.id === tabStop ? 0 : -1} />}
+          </div>;
         })}
       </div>
     </div>

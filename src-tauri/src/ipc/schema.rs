@@ -178,7 +178,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(SCHEMAS.len(), 49);
+        assert_eq!(SCHEMAS.len(), 52);
         SCHEMAS.values().for_each(visit);
     }
 

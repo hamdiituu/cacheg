@@ -1,8 +1,10 @@
+import type { ConnectionEvent } from '../shared/domain/index.js';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { createRoot } from 'react-dom/client';
 import type { IpcResult } from '../shared/errors/index.js';
 import { IpcEvents, type CacheGDesktopApi, type ipcSchemas } from '../shared/ipc/index.js';
+import { AreaBoundary, reportRenderError } from '../renderer/components/AreaBoundary.js';
 import App from '../renderer/App.js';
 import '../renderer/global.css';
 
@@ -33,6 +35,7 @@ const api: CacheGDesktopApi = {
     createGroup: (name) => call('cacheg:conn:create-group', { name }),
     updateGroup: (input) => call('cacheg:conn:update-group', input),
     deleteGroup: (id) => call('cacheg:conn:delete-group', { id }),
+    states: () => call('cacheg:conn:states'),
     listProfiles: () => call('cacheg:conn:list-profiles'),
     createProfile: (input) => call('cacheg:conn:create-profile', input),
     updateProfile: (id, input) => call('cacheg:conn:update-profile', { id, ...input }),
@@ -66,6 +69,8 @@ const api: CacheGDesktopApi = {
   },
   workspace: {
     load: () => call('cacheg:workspace:load'),
+    recover: () => call('cacheg:workspace:recover'),
+    remember: (state) => call('cacheg:workspace:remember', { state }),
     save: (state) => call('cacheg:workspace:save', { state }),
   },
   settings: {
@@ -93,7 +98,7 @@ const api: CacheGDesktopApi = {
     dismiss: () => call('cacheg:updates:dismiss'),
   },
   events: {
-    onConnectionState: (callback) => subscribe(IpcEvents.connectionState, callback),
+    onConnectionState: (callback) => listen<ConnectionEvent>(IpcEvents.connectionState, ({ payload }) => callback(payload)),
     onAuditChanged: (callback) => subscribe(IpcEvents.auditChanged, callback),
     onUpdateStatus: (callback) => subscribe(IpcEvents.updateStatus, callback),
     onClosing: (callback) => subscribe(IpcEvents.closing, callback),
@@ -102,4 +107,8 @@ const api: CacheGDesktopApi = {
 };
 
 window.cacheg = api;
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!, {
+  onCaughtError: () => {},
+  onUncaughtError: (error) => reportRenderError(error, 'root'),
+  onRecoverableError: (error) => reportRenderError(error, 'root'),
+}).render(<AreaBoundary area="workspace"><App /></AreaBoundary>);

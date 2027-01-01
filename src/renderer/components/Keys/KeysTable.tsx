@@ -1,3 +1,4 @@
+import { copyJsonText, keyCopy } from './copy-value.js';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useState, type RefObject } from 'react';
 import type { KeyScope } from '../../../shared/domain/index.js';
 import { errorMessage } from '../../../shared/errors/index.js';
@@ -40,7 +41,7 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
     id, ...keyColumns[id],
     title: id === 'type' && scope.kind === 'hazelcast' ? 'Key type' : keyColumns[id].title,
     hint: id === 'size' ? scope.kind === 'redis' ? 'Estimated memory usage' : 'Snapshot item size' : undefined,
-  })), ...chosen.map((column) => ({ ...column, width: 210, field: column.id !== previewColumn, hint: column.id === previewColumn ? 'Bounded value preview' : 'JSON object field' }))];
+  })), ...chosen.map((column) => ({ ...column, width: 210, field: column.id !== previewColumn, fieldName: column.id === previewColumn ? undefined : (JSON.parse(column.id) as [string, number])[0], hint: column.id === previewColumn ? 'Bounded value preview' : 'JSON object field' }))];
   const filtered = Object.keys(filters).length > 0;
   const requirement = detailRequirement(scope.kind, filters, sort);
   const { cache, sizes, revision, acceptVisible, running, pending, error: sweepError, stop, resume } =
@@ -213,6 +214,18 @@ export function KeysTable({ id, scope, entries, binaryNameOrder, active, visible
       }
       for (const column of chosen) cells.push(previewLabel(preview.cache.records.get(entry.binary), column.id));
       return cells;
+    }}
+    copyCell={(entry, column) => {
+      if (column === 'name') return keyCopy(entry, scope);
+      if (isKeyColumn(column)) return;
+      const record = preview.cache.records.get(entry.binary);
+      const cell = record?.state === 'complete' ? previewCell(record, column) : undefined;
+      if (!cell) return;
+      const title = columns.find(({ id }) => id === column)?.title;
+      return { label: `Copy value of ${title}${cell.kind === 'binary' ? ' as hex' : ''}`, read: () => {
+        if (cell.kind === 'binary') return cell.text.slice(4);
+        return column === previewColumn ? copyJsonText(cell.text) : cell.text;
+      } };
     }}
     renderCell={(entry, column, text) => {
       if (column === 'name') return <span data-value-kind="field">{text}</span>;

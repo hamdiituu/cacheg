@@ -194,3 +194,13 @@ read from all four servers, and from Redis and Valkey accounts without INFO. The
 also check that the saved confirmation list applies to open consoles, that a
 damaged list falls back to the defaults, and that an empty list sends no write
 from a read-only console.
+
+
+The feedback browser specs drive negative and oversized scroll positions in
+the key list, sidebar tree, key table and collection views. They exercise
+isolated render recovery using an invalid value reply, page reload with a
+live supervisor, separate value tabs and guarded bulk closes, read-session
+release, remembered views, and exact keyboard and mouse copies. A native
+macOS content-process termination test requires a separately launched
+development window. The Chromium harness exercises the subsequent page
+startup and recovery without opening a native CacheG window.

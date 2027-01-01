@@ -25,6 +25,9 @@ const WINDOW_STATE: &str = "window:state";
 const WINDOW_SAVE_DELAY: Duration = Duration::from_millis(500);
 /// Asks the page to save its last changes; it answers with `close_window`.
 const CLOSING: &str = "cacheg:event:window-closing";
+/// The wait before reloading a page that ended again shortly after a reload.
+#[cfg(target_os = "macos")]
+const RELOAD_PAUSE: Duration = Duration::from_secs(10);
 /// A page that does not start must not keep the window hidden.
 const SHOW_LIMIT: Duration = Duration::from_secs(3);
 
@@ -35,7 +38,32 @@ struct Restart(AtomicBool);
 type SetupResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 pub fn run(context: Context) {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use std::sync::Mutex;
+        use std::time::Instant;
+
+        let last_reload = Mutex::new(None::<Instant>);
+        builder.on_web_content_process_terminate(move |webview| {
+            if webview.label() != WINDOW {
+                return;
+            }
+            let mut last = last_reload.lock().unwrap();
+            let again = last.is_some_and(|previous| previous.elapsed() < RELOAD_PAUSE);
+            *last = Some(Instant::now());
+            drop(last);
+            let webview = webview.clone();
+            async_runtime::spawn(async move {
+                // A page that dies at once must not reload in a tight loop, nor leave an empty window for good.
+                if again {
+                    tokio::time::sleep(RELOAD_PAUSE).await;
+                }
+                let _ = webview.reload();
+            });
+        })
+    };
+    builder
         .invoke_handler(tauri::generate_handler![ipc, confirm, show_window, close_window])
         .setup(|app| setup(app.handle()))
         .build(context)

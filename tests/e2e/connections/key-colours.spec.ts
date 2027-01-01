@@ -52,6 +52,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expectToken(database.locator('[data-tree-icon="database"]'), 'icon-database');
     await database.getByRole('button', { name: 'Expand DB 0' }).click();
     await database.click();
+    await keys(page).getByRole('group', { name: 'Keys view' }).getByRole('button', { name: 'List' }).click();
     const inline = keys(page).getByRole('treeitem', { name: /^object/ });
     await expectToken(inline.locator('[data-key-type="string"]'), 'type-string');
     await inline.click();
@@ -62,6 +63,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expectToken(ttl, 'data-expiring');
     await expect(ttl).toContainText('Expiring soon');
 
+    await details(page).getByRole('group', { name: 'Value view' }).getByRole('button', { name: 'Plain' }).click();
     const source = details(page).getByLabel('JSON value', { exact: true });
     for (const [kind, token] of Object.entries({
       property: 'syntax-property', string: 'syntax-string', escape: 'syntax-escape', number: 'syntax-number',
@@ -140,6 +142,7 @@ test('opens, scrolls and edits a 2 MiB JSON value with bounded renderer tasks', 
   await profile(page, 'Large fixture', port);
   await row(page, 'Large fixture').getByRole('button', { name: 'Connect', exact: true }).click();
   await row(page, 'Database DB 0').click();
+  await keys(page).getByRole('group', { name: 'Keys view' }).getByRole('button', { name: 'List' }).click();
   await keys(page).getByRole('treeitem', { name: /^large/ }).click();
 
   const getTiming = await page.evaluateHandle(() => {

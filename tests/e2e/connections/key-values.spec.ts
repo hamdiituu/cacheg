@@ -13,7 +13,9 @@ async function openKeys(page: Page, port: number) {
   await profiles.getByLabel('Port', { exact: true }).fill(String(port));
   await profiles.getByRole('button', { name: 'Save Profile' }).click();
   await profiles.getByRole('button', { name: 'Connect', exact: true }).click();
-  return page.getByRole('region', { name: 'Keys', exact: true });
+  const keys = page.getByRole('region', { name: 'Keys', exact: true });
+  await keys.getByRole('group', { name: 'Keys view' }).getByRole('button', { name: 'List' }).click();
+  return keys;
 }
 
 test('opens exact JSON and binary from both key views and remembers the value table', async ({ cacheg }) => {
@@ -28,6 +30,7 @@ test('opens exact JSON and binary from both key views and remembers the value ta
   const keys = await openKeys(page, port);
   await keys.getByRole('treeitem', { name: /^object/ }).click();
   const details = keys.getByRole('region', { name: 'Key details' });
+  await details.getByRole('group', { name: 'Value view' }).getByRole('button', { name: 'Plain' }).click();
   await expect(details.getByRole('button', { name: 'JSON', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(details.getByLabel('JSON value')).toContainText('"n": 900719925474099312345');
   await expect(details.getByLabel('JSON value')).toContainText('"n": 0.1234567890123456789');
@@ -135,6 +138,7 @@ test('ignores a delayed reply after selecting another key and reports type chang
   await details.getByRole('button', { name: 'Reload value' }).click();
   await expect(details.getByText('This key changed type. Reload to read the new value.')).toBeVisible();
   await details.getByRole('button', { name: 'Reload value' }).click();
+  await details.getByRole('group', { name: 'Value view' }).getByRole('button', { name: 'Plain' }).click();
   await expect(details.getByRole('button', { name: /new field.*new value/ })).toBeVisible();
   await seedRedis(port, [['DEL', 'fast']]);
   await details.getByRole('button', { name: 'Reload value' }).click();

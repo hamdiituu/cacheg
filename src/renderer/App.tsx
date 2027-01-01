@@ -1,3 +1,4 @@
+import { AreaBoundary } from './components/AreaBoundary.js';
 import { canLeaveValues } from './components/Keys/value-drafts.js';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { containsKnownSecretMaterial } from '../shared/redaction/index.js';
@@ -25,7 +26,7 @@ import { useToastStore } from './stores/toasts.js';
 import { useUpdatesStore } from './stores/updates.js';
 import { useWorkspaceStore, type LiveTab } from './stores/workspace.js';
 import { requestCloseTabs } from './workspace-actions.js';
-import { persistedWorkspaceFingerprint, workspaceSnapshot } from './workspace-persistence.js';
+import { persistedWorkspaceFingerprint, recoverySnapshot, workspaceSnapshot } from './workspace-persistence.js';
 
 const NoteView = lazy(() => import('./components/Saved/NoteView.js').then(({ NoteView }) => ({ default: NoteView })));
 
@@ -36,6 +37,7 @@ export default function App() {
   const [updatesConfigured, setUpdatesConfigured] = useState(false);
   const [startupError, setStartupError] = useState('');
   const [saveError, setSaveError] = useState('');
+  const [recoveryError, setRecoveryError] = useState(false);
   const notices = useToastStore((state) => state.notifications);
   const [ready, setReady] = useState(false);
   const pending = useRef<Promise<void>>(Promise.resolve());
@@ -57,19 +59,32 @@ export default function App() {
     let mounted = true;
     const api = window.cacheg;
     const unlisten = api.events.onUpdateStatus(useUpdatesStore.getState().applyPayload);
-    const unlistenConnections = api.events.onConnectionState(useConnectionStore.getState().applyState);
+    let changedConnections: Set<string> | undefined = new Set();
+    const unlistenConnections = api.events.onConnectionState((event) => {
+      if (!mounted) return;
+      changedConnections?.add(event.id);
+      useConnectionStore.getState().applyState(event);
+    });
+    const restoreConnections = async () => {
+      await unlistenConnections;
+      for (const event of await api.connections.states()) {
+        if (mounted && !changedConnections?.has(event.id)) useConnectionStore.getState().applyState(event);
+      }
+      changedConnections = undefined;
+    };
     let prompted = false;
     const bootstrap = async () => {
       try {
-        const [snapshot, info] = await Promise.all([
-          api.workspace.load(), api.system.info(),
+        const [snapshot, recovery, info] = await Promise.all([
+          api.workspace.load(), api.workspace.recover(), api.system.info(), restoreConnections(),
           useSettingsStore.getState().load(), useConnectionStore.getState().load(),
         ]);
         if (!mounted) return;
-        useWorkspaceStore.getState().restore(snapshot, info.updatesConfigured);
+        useWorkspaceStore.getState().restore(snapshot, info.updatesConfigured, recovery);
         await useSavedLibraryStore.getState().load();
         if (!mounted) return;
-        confirmed.current = persistedWorkspaceFingerprint(useWorkspaceStore.getState());
+        confirmed.current = snapshot ? persistedWorkspaceFingerprint(snapshot)
+          : recovery ? '' : persistedWorkspaceFingerprint(useWorkspaceStore.getState());
         setUpdatesConfigured(info.updatesConfigured);
         if (info.updatesConfigured) {
           void useUpdatesStore.getState().check().then(async () => {
@@ -94,13 +109,41 @@ export default function App() {
       }
     };
     void bootstrap();
-    return () => { mounted = false; unlisten(); unlistenConnections(); };
+    return () => { mounted = false; unlisten(); void unlistenConnections.then((stop) => stop(), () => {}); };
   }, []);
 
   useEffect(() => {
     if (!ready || startupError) return;
     let timer: number | undefined;
-    const remove = useWorkspaceStore.subscribe(() => {
+    let remembered = JSON.stringify(recoverySnapshot(useWorkspaceStore.getState()));
+    let queued: ReturnType<typeof recoverySnapshot> | undefined;
+    let writing = false;
+    const remember = async () => {
+      writing = true;
+      try {
+        // Send layout changes immediately while SQLite autosave is debounced.
+        while (queued) {
+          const snapshot = queued;
+          queued = undefined;
+          await window.cacheg.workspace.remember(snapshot);
+          setRecoveryError(false);
+        }
+      } catch {
+        setRecoveryError(true);
+      } finally {
+        writing = false;
+        if (queued) void remember();
+      }
+    };
+    const remove = useWorkspaceStore.subscribe((state, previous) => {
+      if (state.tabs === previous.tabs && state.groups === previous.groups && state.sidebarWidth === previous.sidebarWidth) return;
+      const recovery = recoverySnapshot(state);
+      const fingerprint = JSON.stringify(recovery);
+      if (fingerprint !== remembered) {
+        remembered = fingerprint;
+        queued = recovery;
+        if (!writing) void remember();
+      }
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         void persist().then(() => setSaveError(''), (error: unknown) => setSaveError(errorMessage(error)));
@@ -203,9 +246,10 @@ export default function App() {
       {tabs.some((tab) => containsKnownSecretMaterial(tab.editorContent)) && (
         <div className="error-banner" role="status">Notes containing detected credentials are excluded from workspace autosave.</div>
       )}
+      {recoveryError && <div className="error-banner" role="alert">The current tabs could not be saved for page recovery.</div>}
       {saveError && <div className="error-banner" role="alert">Workspace save failed. {saveError}</div>}
       <div className="app-main">
-        <Explorer onProfile={openProfile} updatesConfigured={updatesConfigured} />
+        <AreaBoundary area="sidebar"><Explorer onProfile={openProfile} updatesConfigured={updatesConfigured} /></AreaBoundary>
         <EditorGrid>
           {tabs.length ? tabs.filter((tab) => groups.some((group) => group.active === tab.id) || visitedTabs.has(tab.id)).map((tab) => {
             const owner = groups.findIndex((group) => group.ids.includes(tab.id));
@@ -217,7 +261,7 @@ export default function App() {
                 style={{ display: active ? 'flex' : 'none', flexDirection: 'column', minWidth: 0, minHeight: 0,
                   gridColumn: 2 * owner + 1, gridRow: 2, overflow: 'hidden' }}
                 onPointerDownCapture={() => { if (activeTabId !== tab.id) useWorkspaceStore.getState().setActiveTab(tab.id); }}>
-                {render(tab, active)}
+                <AreaBoundary area="tab" close={() => void requestCloseTabs([tab.id])}>{render(tab, active)}</AreaBoundary>
               </section>
             );
           }) : <WelcomeView onProfile={openProfile} />}

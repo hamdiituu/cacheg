@@ -10,6 +10,7 @@ interface SettingsState {
   error: string | null;
   load: () => Promise<void>;
   flush: () => Promise<void>;
+  setViews: (views: Partial<ApplicationSettings['views']>) => Promise<void>;
   setTheme: (theme: ThemePreference) => Promise<void>;
   setEditorFontSize: (fontSize: number) => Promise<void>;
   setEditorMouseWheelZoom: (enabled: boolean) => Promise<void>;
@@ -77,6 +78,12 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
         applyThemePreference(get().settings.theme);
         set({ loaded: true, error: errorMessage(error) });
       }
+    },
+
+    setViews: async (change) => {
+      const previous = get().settings;
+      const views = { ...previous.views, ...change };
+      if (views.keys !== previous.views.keys || views.values !== previous.views.values) await persist({ ...previous, views });
     },
 
     setTheme: async (theme) => {

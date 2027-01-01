@@ -19,6 +19,10 @@ pub fn normalize_settings(source: &Value) -> Value {
     let theme = source["theme"].as_str().filter(|theme| matches!(*theme, "light" | "system")).unwrap_or("dark");
     json!({
         "theme": theme,
+        "views": {
+            "keys": if source["views"]["keys"] == "list" { "list" } else { "table" },
+            "values": if source["views"]["values"] == "plain" { "plain" } else { "table" },
+        },
         "editor": {
             "fontSize": integer(&editor["fontSize"], 8, 72, 13),
             "mouseWheelZoom": editor["mouseWheelZoom"].as_bool().unwrap_or(true),
@@ -75,6 +79,11 @@ mod tests {
         assert_eq!(out["editor"]["tabSize"], 4);
         assert_eq!(out["audit"]["retentionDays"], 12);
         assert_eq!(out["audit"]["maxEntries"], 50_000);
+        assert_eq!(out["views"], json!({ "keys": "table", "values": "table" }));
+        let views =
+            |keys, values| normalize_settings(&json!({ "views": { "keys": keys, "values": values } }))["views"].clone();
+        assert_eq!(views("list", "plain"), json!({ "keys": "list", "values": "plain" }));
+        assert_eq!(views("plain", "list"), out["views"]);
     }
 
     #[test]

@@ -11,7 +11,17 @@
 
 The main workspace keeps tab order and pinning per split. SQLite stores the
 layout, note drafts and settings. A saved note has its own identity, folder,
-tags and optional profile assignment.
+tags and optional profile assignment. On a page reload the renderer subscribes
+to connection events and reads the supervisor's current connection states.
+Rust discards the old page's cursors and read sessions and returns its
+in-memory tab layout. This restores value tabs with exact key bytes, group,
+position and pinning. The recovery layout lives for one CacheG process.
+Values and key edit drafts are fetched or created anew.
+
+The tab, sidebar and workspace each have a Reload fallback that remounts the
+affected interface. On macOS the shell also reloads a terminated web content
+process. Another termination within ten seconds reloads only after a ten-second
+wait.
 
 The supervisor owns one client task for each saved profile, with a shared
 five-second attempt deadline and a ten-connection limit. A disconnect, deletion
@@ -45,10 +55,10 @@ works by row index, including when a destination row is outside the viewport.
 Keys tabs are scoped to a profile and its database or map. Their display
 preferences and scope use the normal workspace layout. A restored tab prompts
 for a connection. Searches, loaded names, selected keys and metadata live in
-memory. A sidebar key opens a value tab. An unpinned tab without pending edits
-can be reused. The sidebar highlights the active key from either a value tab
-or the details pane. Value tabs and selected key names are kept out of
-workspace snapshots.
+memory. A sidebar key opens its own tab beside the active tab. Clicking the same
+connection, scope and exact name focuses the existing tab. The sidebar
+highlights the active key from either a value tab or the inline details pane.
+Value tabs and selected key names are excluded from disk snapshots.
 
 The renderer shares a listing by profile, scope, pattern and type. Sidebar
 and tab consumers of the same listing request pages from the same cursor.
@@ -101,7 +111,8 @@ each metadata request. The next read reopens a dropped metadata transport.
 Each load publishes keys progressively until about 2,000 new names are shown,
 the listing finishes, the cap is reached or the user presses Stop. The tab
 distinguishes an active search, a pause with more available and a complete
-listing. The renderer virtualizes rows, merges newly sorted Redis and Valkey
+listing. The renderer clamps the virtual viewport in both directions, including elastic
+scrolling and a shrinking list. It merges newly sorted Redis and Valkey
 batches into the existing order, and represents contiguous leaves as ranges.
 Groups show how many loaded keys they contain. A listing stops at 100,000
 unique keys or 16 MiB of raw names. Plain names display directly. Ambiguous
@@ -116,8 +127,11 @@ positive fractional second rounds up. Visible expiry labels update once a
 second. A known deadline within 60 seconds shows **Expiring soon**. An elapsed
 deadline shows **0 s · Expired** until the server confirms the key state.
 
-The table uses resizable columns and virtualizes rows in the same listing as
-the List view. Memcached time and item size come from the dump snapshot.
+Table is the initial view for keys and values across the four servers.
+Choosing List/Table or Plain/Table updates the tab and sets the respective
+default for new tabs. Values without a table use their text or byte viewer.
+The key table uses resizable columns and virtualizes rows in the same listing
+as the List view. Memcached time and item size come from the dump snapshot.
 Clicking a header sorts the loaded keys. Each column can also filter them.
 Name contains matches the shown text, including escaped or hexadecimal
 names. Type, remaining time and size filters combine with the name filter
@@ -211,8 +225,18 @@ items. SCAN can return a larger batch. Each Load more requests up to eight
 pages and pauses after at least 256 new rows, completion or a read limit.
 Collection counts are server estimates taken while paging. The shared virtual
 table fills the details pane, projects filters and sorting over loaded rows and
-opens the complete retained item on selection. JSON strings and field names
-display as plain text. Number cells compare their original decimal tokens for
+opens the complete retained item on selection. JSON strings and field names display as plain text. Copy buttons write full
+retained text, decoded JSON strings, exact JSON tokens or hex bytes to the
+clipboard. Omitted or partial cells have no copy button. Keyboard focus and
+row selection reveal the controls, with only the focused row's copy buttons
+in the Tab order. The selected item presents labelled, coloured parts and
+uses the large value viewer when a part exceeds the inline colour limits.
+
+A hidden value tab releases its retained read and stops the Rust session.
+A dirty draft or pending write keeps its editor and snapshot alive. Returning
+to a tab reads the value again and loads previously opened collection pages
+as needed. The tab keeps its view, filters, sort, scroll offset and a bounded
+identifier for its selected item. Number cells compare their original decimal tokens for
 sort and for less-than, more-than and inclusive between filters. Text filters
 support contains, exact, prefix and suffix comparisons. JSON objects use one row per field, including
 duplicates. Arrays of objects use columns in first-seen order, with a separate
@@ -298,8 +322,8 @@ destination and existing write guards. After confirmation, the sidebar opens
 the scope and any colon-delimited folders, scrolls to the new key and
 highlights it while its value opens. The sidebar menus expose the same
 guarded create and delete actions.
-Copy name copies text when it can be represented faithfully. For binary names
-and Hazelcast serialized keys, it copies exact Base64 and reports the encoding.
+Copy name copies text when it can be represented faithfully, and the decoded
+name of a Hazelcast key when its type is known. Other names copy as hex.
 A confirmed write updates loaded listings and refreshes value and metadata
 reads for that scope. An observed expiry is verified with the server before
 the key is removed from loaded views. Unconfirmed writes are never retried.

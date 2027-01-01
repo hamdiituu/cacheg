@@ -52,6 +52,7 @@ impl Ipc {
             }
             "summary" => connections.server_summary(id).await.map(|summary| json!(summary)),
             "list-groups" => self.db.groups().map(|groups| json!(groups)),
+            "states" => Ok(json!(connections.supervisor.connection_states())),
             "list-profiles" => self.db.profiles().map(|profiles| json!(profiles)),
             "create-group" => self.audit.run(context("group.create", "Create connection group", None), || {
                 connections.create_group(name_field).map(|group| json!(group))
