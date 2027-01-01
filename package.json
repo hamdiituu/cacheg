@@ -6,12 +6,12 @@
   "author": {
     "name": "Hamdis Project",
     "email": "hamditugmobil@gmail.com",
-    "url": "https://github.com/hamdisproject"
+    "url": "https://github.com/hamdiituu"
   },
-  "homepage": "https://github.com/hamdisproject/cacheg",
+  "homepage": "https://github.com/hamdiituu/cacheg",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/hamdisproject/cacheg.git"
+    "url": "git+https://github.com/hamdiituu/cacheg.git"
   },
   "license": "MIT",
   "private": true,
