@@ -5,7 +5,7 @@ mod keys;
 mod local;
 pub mod schema;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -22,6 +22,7 @@ use crate::vault::SecretVault;
 pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 pub struct Ipc {
+    recovery: Mutex<Value>,
     db: Arc<Database>,
     audit: Arc<AuditService>,
     connections: Connections,
@@ -71,6 +72,7 @@ impl Ipc {
             updates: Updates::new(update_source, &version, emit, restart),
             version,
             db,
+            recovery: Mutex::default(),
             audit,
             prune,
         }
@@ -118,6 +120,41 @@ impl Drop for Ipc {
 mod tests {
     use super::*;
     use crate::vault::tests::MemoryStore;
+
+    #[tokio::test]
+    async fn remembers_exact_value_tabs_in_process_memory_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(&dir.path().join("test.db")).unwrap());
+        let new_ipc = || {
+            Ipc::new(Config {
+                vault: SecretVault::new(db.clone(), Box::<MemoryStore>::default()),
+                db: db.clone(),
+                emit: Arc::new(|_, _| ()),
+                update_source: None,
+                restart: Box::new(|| ()),
+                version: "0.1.0".into(),
+            })
+        };
+        let ipc = new_ipc();
+        let load = "cacheg:workspace:recover";
+        let save = "cacheg:workspace:remember";
+        let state = json!({
+            "tabs": [{
+                "id": "value", "connectionId": "profile", "kind": "keys", "title": " exact title ",
+                "pinned": true, "target": { "scope": { "kind": "redis", "database": 3 }, "name": "AP8=" },
+            }],
+            "groups": [{ "ids": ["value"], "active": "value", "weight": 1 }],
+            "activeTabId": "value", "sidebarWidth": 260,
+        });
+        assert_eq!(ipc.call(load, json!({})).await["value"], Value::Null);
+        assert_eq!(ipc.call(save, json!({ "state": state })).await["ok"], true);
+        let mut draft = state.clone();
+        draft["tabs"][0]["editorContent"] = "draft".into();
+        assert_eq!(ipc.call(save, json!({ "state": draft })).await["ok"], false);
+        assert_eq!(ipc.call(load, json!({})).await["value"], state);
+        assert!(db.workspace().unwrap().is_none());
+        assert_eq!(new_ipc().call(load, json!({})).await["value"], Value::Null);
+    }
 
     #[tokio::test]
     async fn creates_edits_and_deletes_profiles_without_returning_passwords() {

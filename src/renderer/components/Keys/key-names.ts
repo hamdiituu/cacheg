@@ -141,7 +141,7 @@ export function keyRows(entries: KeyEntry[], grouped: boolean, expanded: Readonl
   }
 
   function at(index: number): (KeyRow & { position: number; setSize: number }) | undefined {
-    if (index < 0 || index >= length) return;
+    if (!Number.isInteger(index) || index < 0 || index >= length) return;
     let start = 0;
     let end = spans.length;
     while (start < end) {
@@ -151,7 +151,8 @@ export function keyRows(entries: KeyEntry[], grouped: boolean, expanded: Readonl
       else if (index >= span.top + span.size) start = middle + 1;
       else {
         if ('group' in span) return { ...span.group, position: span.position, setSize: sizeByParent.get(span.group.parent)! };
-        const entry = entries[span.index + index - span.top]!;
+        const entry = entries[span.index + index - span.top];
+        if (!entry) return;
         return { id: 'key:' + entry.binary, depth: span.depth, entry, offset: span.offset, parent: span.parent, position: span.position + index - span.top, setSize: sizeByParent.get(span.parent)! };
       }
     }
@@ -177,7 +178,10 @@ export function keyRows(entries: KeyEntry[], grouped: boolean, expanded: Readonl
     },
     slice(start: number, end: number): KeyRow[] {
       const rows: KeyRow[] = [];
-      for (let index = start; index < Math.min(length, end); index++) rows.push(at(index)!);
+      for (let index = Math.max(0, Math.trunc(start)); index < Math.min(length, Math.trunc(end)); index++) {
+        const row = at(index);
+        if (row) rows.push(row);
+      }
       return rows;
     },
   };

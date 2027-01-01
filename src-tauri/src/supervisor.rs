@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 
 use crate::audit::{AuditContext, AuditService};
@@ -58,6 +58,16 @@ struct Slot {
     preview_requests: Arc<AsyncMutex<Option<ReadClient>>>,
     outcome: watch::Sender<Outcome>,
     last_used: Instant,
+    connected_at: i64,
+}
+
+impl Slot {
+    fn current_state(&self) -> Value {
+        match self.outcome.borrow().as_ref() {
+            Some(Ok(server)) => json!(State::Connected { server, connected_at: self.connected_at }),
+            _ => json!(State::Connecting),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -101,6 +111,9 @@ impl Supervisor {
         }
         if let Some(slot) = slots.connections.get_mut(id) {
             slot.last_used = Instant::now();
+            if slot.outcome.borrow().as_ref().is_some_and(Result::is_ok) {
+                (self.emit)("cacheg:event:connection-state", json!({ "id": id, "state": slot.current_state() }));
+            }
             return Ok(slot.outcome.subscribe());
         }
         if slots.connections.len() + slots.tests.len() >= MAX_CONNECTIONS {
@@ -125,6 +138,7 @@ impl Supervisor {
                 cancel,
                 outcome,
                 last_used: Instant::now(),
+                connected_at: 0,
                 listings: HashMap::new(),
                 consoles: HashMap::new(),
                 values: HashMap::new(),
@@ -212,7 +226,8 @@ impl Supervisor {
         let Some(slot) = slots.connections.get_mut(id).filter(|slot| slot.generation == generation) else {
             return false;
         };
-        if matches!(state, State::Connected { .. }) {
+        if let State::Connected { connected_at, .. } = &state {
+            slot.connected_at = *connected_at;
             slot.last_used = Instant::now();
         } else {
             slot.listings.clear();
@@ -266,6 +281,24 @@ impl Supervisor {
         let mut slots = self.slots.lock().unwrap();
         slots.connections.remove(id);
         self.emit(id, State::Disconnected { idle_seconds: None });
+    }
+
+    pub fn connection_states(&self) -> Vec<Value> {
+        self.slots
+            .lock()
+            .unwrap()
+            .connections
+            .iter()
+            .map(|(id, slot)| json!({ "id": id, "state": slot.current_state() }))
+            .collect()
+    }
+
+    pub fn clear_page_sessions(&self) {
+        for slot in self.slots.lock().unwrap().connections.values_mut() {
+            slot.listings.clear();
+            slot.values.clear();
+            slot.consoles.clear();
+        }
     }
 
     pub fn close_all(&self) {

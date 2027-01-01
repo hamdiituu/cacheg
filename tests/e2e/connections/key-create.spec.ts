@@ -14,6 +14,7 @@ async function connect(page: Page, port: number) {
   await profiles.getByRole('button', { name: 'Save Profile' }).click();
   await profiles.getByRole('button', { name: 'Connect', exact: true }).press('Enter');
   const keys = page.getByRole('region', { name: 'Keys', exact: true });
+  await keys.getByRole('group', { name: 'Keys view' }).getByRole('button', { name: 'List' }).click();
   await expect(keys.getByRole('treeitem', { name: /^alpha/ })).toBeVisible();
   const form = keys.getByRole('form', { name: 'Create key' });
   const begin = async (name: string, type: string) => {
@@ -121,6 +122,7 @@ test('creates, shows, edits and filters a JSON document where the server has the
   await value.fill('{"id":9007199254740993}');
   await form.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(form).toHaveCount(0);
+  await details.getByRole('group', { name: 'Value view' }).getByRole('button', { name: 'Plain' }).click();
   await expect(details.getByLabel('JSON value', { exact: true })).toContainText('9007199254740993');
   await details.getByRole('button', { name: 'Edit value', exact: true }).click();
   await details.getByRole('textbox', { name: 'Value', exact: true }).fill('{"id":2}');

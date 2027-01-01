@@ -1,3 +1,6 @@
+import { useScrollMemory } from '../../use-scroll-memory.js';
+import { CopyButton, type CopyAction } from '../Common/CopyButton.js';
+import { virtualWindow } from '../../virtual-window.js';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 const rowHeight = 28;
@@ -7,7 +10,7 @@ const minWidth = 88;
 const maxWidth = 960;
 
 export type TableSort<C extends string> = { column: C; direction: 'ascending' | 'descending' };
-export type TableColumn<C extends string> = { id: C; title: string; width: number; hint?: string; field?: boolean };
+export type TableColumn<C extends string> = { id: C; title: string; width: number; hint?: string; field?: boolean; fieldName?: string };
 
 interface Props<Row, C extends string> {
   label: string;
@@ -17,6 +20,7 @@ interface Props<Row, C extends string> {
   rowId(row: Row): string;
   cells(row: Row): readonly string[];
   renderCell?(row: Row, column: C, text: string): ReactNode;
+  copyCell?(row: Row, column: C): CopyAction | undefined;
   selected?: string;
   onOpen(row: Row): void;
   sort?: TableSort<C>;
@@ -28,24 +32,24 @@ interface Props<Row, C extends string> {
   options?: ReactNode;
   onViewport?(first: number, last: number, ready: boolean): void;
   metadataRevision?: number;
+  scrollMemory?: { top: number };
+  restorePending?: boolean;
 }
 
 export function DataTable<Row, C extends string>({
-  label, active = true, columns, rows, rowId, cells, renderCell, selected, onOpen, sort, onSort, isFiltered, onClearFilters,
-  filter, hint, options, onViewport, metadataRevision,
+  label, active = true, columns, rows, rowId, cells, renderCell, copyCell, selected, onOpen, sort, onSort, isFiltered, onClearFilters,
+  filter, hint, options, onViewport, metadataRevision, scrollMemory, restorePending = false,
 }: Props<Row, C>) {
   const id = useId();
   const scroll = useRef<HTMLDivElement>(null);
+  const rememberScroll = useScrollMemory(scroll, scrollMemory, restorePending, active);
   const resizeStart = useRef({ x: 0, width: 0 });
   const [box, setBox] = useState({ top: 0, height: 0 });
   const [focus, setFocus] = useState<string>();
   const [widths, setWidths] = useState<Partial<Record<C, number>>>({});
   const [editor, setEditor] = useState<C>();
   const editorButton = useRef<HTMLButtonElement | null>(null);
-  const first = Math.min(Math.floor(box.top / rowHeight), Math.max(0, rows.length - 1));
-  const last = Math.min(rows.length, Math.max(first, Math.ceil((box.top + box.height - headerHeight) / rowHeight)));
-  const start = Math.max(0, first - overscan);
-  const end = Math.min(rows.length, last + overscan);
+  const { first, last, start, end } = virtualWindow(box.top, box.height - headerHeight, rows.length, rowHeight, overscan);
   const shown = active ? rows.slice(start, end) : [];
   const firstRow = rows[first];
   const tabStop = shown.some((row) => rowId(row) === focus) ? focus : firstRow === undefined ? undefined : rowId(firstRow);
@@ -75,8 +79,7 @@ export function DataTable<Row, C extends string>({
     previousOrder.current = rows;
     if (!active || old === rows || !scroll.current?.scrollTop) return;
     const element = scroll.current;
-    const top = element.scrollTop;
-    const index = Math.floor(top / rowHeight);
+    const { top, first: index } = virtualWindow(element.scrollTop, element.clientHeight - headerHeight, old.length, rowHeight, 0);
     const anchor = old[index];
     const next = anchor === undefined ? -1 : rows.indexOf(anchor);
     if (next >= 0 && next !== index) {
@@ -123,7 +126,7 @@ export function DataTable<Row, C extends string>({
     </div>
     {editorColumn && filter(editorColumn.id, editorColumn.title, `${id}-filter`, closeEditor)}
     {options}
-    <div ref={scroll} className="keys-viewport keys-table-scroll" onScroll={(event) => updateBox(event.currentTarget)}>
+    <div ref={scroll} className="keys-viewport keys-table-scroll" onScroll={(event) => { updateBox(event.currentTarget); rememberScroll(event.currentTarget); }}>
       <table aria-label={label} aria-describedby={`${id}-sort`} aria-rowcount={rows.length + 1} data-metadata-revision={metadataRevision}
         style={{ width: columns.reduce((sum, column) => sum + width(column), 0) }}>
         <colgroup>{columns.map((column) => <col key={column.id} style={{ width: width(column) }} />)}</colgroup>
@@ -136,6 +139,7 @@ export function DataTable<Row, C extends string>({
                 onClick={() => onSort({ column: key, direction: direction === 'ascending' ? 'descending' : 'ascending' })}>
                 {title}{direction && <span aria-hidden="true">{direction === 'ascending' ? ' ↑' : ' ↓'}</span>}
               </button>
+              {column.fieldName !== undefined && <CopyButton action={{ label: `Copy field name ${title}`, read: () => column.fieldName! }} />}
               <button type="button" className="keys-filter-button" aria-label={`Filter ${title}${isFiltered(key) ? ' (active)' : ''}`}
                 aria-expanded={editor === key} aria-controls={editor === key ? `${id}-filter` : undefined}
                 data-active={isFiltered(key)} title={`Filter ${title}`} onClick={(event) => {
@@ -174,8 +178,13 @@ export function DataTable<Row, C extends string>({
             const [firstCell, ...rest] = cells(row);
             const key = rowId(row);
             const absolute = start + index;
-            return <tr key={key} aria-rowindex={absolute + 2} data-selected={key === selected} onClick={() => onOpen(row)}>
-              <th scope="row" title={firstCell}>
+            const copy = (column?: TableColumn<C>) => {
+              const action = column && copyCell?.(row, column.id);
+              return action && <CopyButton action={action} tabIndex={tabStop === key ? 0 : -1} />;
+            };
+            return <tr key={key} aria-rowindex={absolute + 2} data-selected={key === selected} data-copy-active={tabStop === key}
+              onClick={() => { setFocus(key); onOpen(row); }}>
+              <th scope="row" title={firstCell}><div className="copy-cell">
                 <button type="button" className="keys-name-button" aria-pressed={key === selected}
                   data-table-key-index={absolute} tabIndex={tabStop === key ? 0 : -1}
                   onFocus={() => setFocus(key)}
@@ -188,10 +197,15 @@ export function DataTable<Row, C extends string>({
                     event.preventDefault();
                   }}>{renderCell && columns[0] ? renderCell(row, columns[0].id, firstCell ?? '')
                     : firstCell || <span aria-label="Empty cell">—</span>}</button>
-              </th>
+                {copy(columns[0])}
+              </div></th>
               {rest.map((text, index) => {
                 const column = columns[index + 1];
-                return <td key={column?.id}>{renderCell && column ? renderCell(row, column.id, text) : text}</td>;
+                const button = copy(column);
+                const content = renderCell && column ? renderCell(row, column.id, text) : text;
+                return <td key={column?.id} aria-label={button ? text || 'Empty' : undefined}>{button ? <div className="copy-cell">
+                  <span className="copy-cell-text">{content}</span>{button}
+                </div> : content}</td>;
               })}
             </tr>;
           })}

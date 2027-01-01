@@ -31,6 +31,14 @@ impl Ipc {
                 db.save_workspace(state).map(|()| Value::Null)
             }
             "workspace:load" => Ok(db.workspace()?.unwrap_or(Value::Null)),
+            "workspace:recover" => {
+                self.connections.supervisor.clear_page_sessions();
+                Ok(self.recovery.lock().unwrap().clone())
+            }
+            "workspace:remember" => {
+                *self.recovery.lock().unwrap() = payload.0["state"].clone();
+                Ok(Value::Null)
+            }
             "settings:save" => {
                 let result = save("settings", "settings.save", "Save application settings", &|| {
                     check_confirmations(&input["settings"])?;

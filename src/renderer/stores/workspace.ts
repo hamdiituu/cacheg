@@ -1,8 +1,9 @@
 import { create } from 'zustand';
-import type { EditorGroup, KeyScope, PersistedWorkspace, SavedItem, TabKind, WorkspaceTab } from '../../shared/domain/index.js';
+import type { EditorGroup, KeyScope, PersistedWorkspace, RecoveryWorkspace, SavedItem, TabKind, WorkspaceTab } from '../../shared/domain/index.js';
 import { insertTab, moveTab, reconcile, remember, restoreGroups, type Destination } from './editor-groups.js';
 
-import { hasValueDraft } from '../components/Keys/value-drafts.js';
+import { useSettingsStore } from './settings.js';
+import { restoreRecovery } from '../workspace-persistence.js';
 import { displayName, type KeyEntry } from '../components/Keys/key-names.js';
 import { scopeKey } from './key-listings.js';
 export const TAB_TITLES: Record<TabKind, string> = {
@@ -30,7 +31,7 @@ interface WorkspaceState extends PersistedWorkspace {
   resizeGroups(groups: EditorGroup[]): void;
   setSidebarWidth(width: number): void;
   detachSavedItems(ids: string[]): void;
-  restore(snapshot: PersistedWorkspace | null, updatesConfigured?: boolean): void;
+  restore(snapshot: PersistedWorkspace | null, updatesConfigured?: boolean, recovery?: RecoveryWorkspace | null): void;
 }
 
 export interface ValueTarget { scope: KeyScope; entry: KeyEntry; action?: 'delete' }
@@ -47,8 +48,13 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       return { ...next, recent: remember(state, next) };
     });
   };
+  const withViews = (tab: LiveTab): LiveTab => {
+    if (tab.kind !== 'keys') return tab;
+    const { keys, values } = useSettingsStore.getState().settings.views;
+    return { ...tab, keyView: tab.keyView ?? keys, valueView: tab.valueView ?? values };
+  };
   const open = (tab: LiveTab): string => {
-    layout({ tabs: insertTab(get(), tab), activeTabId: tab.id });
+    layout({ tabs: insertTab(get(), withViews(tab)), activeTabId: tab.id });
     return tab.id;
   };
   return {
@@ -92,20 +98,14 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
     },
     openValue: (connectionId, keyTarget) => {
       const state = get();
-      const values = state.recent.flatMap((id) => {
-        const tab = state.tabs.find((tab) => tab.id === id);
-        return tab?.kind === 'keys' && tab.connectionId === connectionId && tab.keyTarget ? [tab] : [];
-      });
-      const existing = values.find((tab) => tab.keyTarget!.entry.binary === keyTarget.entry.binary
-        && scopeKey(tab.keyTarget!.scope) === scopeKey(keyTarget.scope));
-      const reusable = existing ?? values.find((tab) => !tab.pinned && !hasValueDraft(tab.id));
-      const title = displayName(keyTarget.entry, 0, true).slice(0, 120);
-      if (reusable) {
-        if (!existing) state.updateTab(reusable.id, { title, keyTarget });
-        else if (keyTarget.action) state.updateTab(reusable.id, { keyTarget: { ...existing.keyTarget!, action: keyTarget.action } });
-        get().setActiveTab(reusable.id);
-        return reusable.id;
+      const existing = state.tabs.find((tab) => tab.connectionId === connectionId && tab.keyTarget
+        && tab.keyTarget.entry.binary === keyTarget.entry.binary && scopeKey(tab.keyTarget.scope) === scopeKey(keyTarget.scope));
+      if (existing) {
+        if (keyTarget.action) state.updateTab(existing.id, { keyTarget: { ...existing.keyTarget!, action: keyTarget.action } });
+        state.setActiveTab(existing.id);
+        return existing.id;
       }
+      const title = displayName(keyTarget.entry, 0, true).slice(0, 120).replace(/[\uD800-\uDBFF]$/, '');
       return open({ id: crypto.randomUUID(), kind: 'keys', title, connectionId, keyTarget });
     },
     openNote: () => open({ id: crypto.randomUUID(), kind: 'note', title: TAB_TITLES.note, editorContent: '', connectionId: null }),
@@ -160,15 +160,17 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => {
       tabs: state.tabs.map((tab) => tab.savedItemId && ids.includes(tab.savedItemId)
         ? { ...tab, savedItemId: undefined, dirty: true } : tab),
     })),
-    restore: (snapshot, updatesConfigured = false) => {
+    restore: (saved, updatesConfigured = false, recovery) => {
+      const snapshot = recovery ? restoreRecovery(recovery, saved) : saved;
       if (!snapshot) return;
       const ids = new Set<string>();
       const singleton = new Set<TabKind>();
       const keyConnections = new Set<string>();
-      const accepted = snapshot.tabs.filter((tab) => {
-        if (tab.kind === 'console' || tab.kind === 'server-summary') return false;
+      const accepted = snapshot.tabs.map(withViews).filter((tab) => {
+        if (!recovery && (tab.kind === 'console' || tab.kind === 'server-summary')) return false;
         if (ids.has(tab.id) || (tab.kind === 'updates' && !updatesConfigured) || singleton.has(tab.kind)) return false;
         ids.add(tab.id);
+        if (tab.keyTarget || tab.kind === 'console' || tab.kind === 'server-summary') return !!tab.connectionId;
         if (tab.kind === 'keys') {
           const key = JSON.stringify([tab.connectionId, tab.keyScope && scopeKey(tab.keyScope)]);
           if (!tab.connectionId || keyConnections.has(key)) return false;

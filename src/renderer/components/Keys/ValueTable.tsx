@@ -1,14 +1,24 @@
+import type { ValueViewMemory } from './value-view-memory.js';
 import { useMemo, useState } from 'react';
 import { ColouredCell } from './KeyColours.js';
 import { formatNumber } from '../../format-number.js';
 import { DataTable, type TableSort } from './DataTable.js';
 import { compareValueNumbers, isNumericFilter, numberComparisons, projectValues, textComparisons, type ValueFilter, type ValueRow, type ValueTableData } from './value-table.js';
 
-export function ValueTable({ active, table, selected, onOpen }: {
+export function ValueTable({ active, table, selected, onOpen, memory, restorePending }: {
   active: boolean; table: ValueTableData; selected?: string; onOpen(row: ValueRow): void;
+  memory?: ValueViewMemory['table']; restorePending?: boolean;
 }) {
-  const [sort, setSort] = useState<TableSort<string>>();
-  const [filters, setFilters] = useState(new Map<string, ValueFilter>());
+  const [sort, setSort] = useState<TableSort<string> | undefined>(() => memory?.sort);
+  const [filters, setFilters] = useState(() => memory?.filters ?? new Map<string, ValueFilter>());
+  const changeSort = (next?: TableSort<string>) => {
+    if (memory) memory.sort = next;
+    setSort(next);
+  };
+  const changeFilters = (next: Map<string, ValueFilter>) => {
+    if (memory) memory.filters = next;
+    setFilters(next);
+  };
   const rows = useMemo(() => projectValues(table, filters, sort), [table, filters, sort]);
   return <DataTable label="Value table" active={active} columns={table.columns} rows={rows}
     rowId={(row) => row.id} cells={(row) => table.columns.map((column) => row.columns.get(column.id) ?? '—')}
@@ -17,16 +27,17 @@ export function ValueTable({ active, table, selected, onOpen }: {
       if (!row.columns.has(column)) return <span className="value-cell-muted" aria-label="Missing value">—</span>;
       return <ColouredCell kind={kind ?? 'text'} text={text} />;
     }}
-    selected={selected} onOpen={onOpen} sort={sort} onSort={setSort}
+    copyCell={(row, column) => row.copy(column, table.columns.find(({ id }) => id === column)?.title ?? 'Value')}
+    selected={selected} onOpen={onOpen} sort={sort} onSort={changeSort} scrollMemory={memory?.scroll} restorePending={restorePending}
     hint="Filters and sort apply to loaded items only."
-    isFiltered={(column) => filters.has(column)} onClearFilters={() => setFilters(new Map())}
+    isFiltered={(column) => filters.has(column)} onClearFilters={() => changeFilters(new Map())}
     filter={(column, title, id, close) => {
       const value = filters.get(column);
       const update = (filter?: ValueFilter) => {
         const next = new Map(filters);
         if (filter) next.set(column, filter);
         else next.delete(column);
-        setFilters(next);
+        changeFilters(next);
         close();
       };
       return <ValueFilterEditor key={column} id={id} title={title} value={value} onClose={close}

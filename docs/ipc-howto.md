@@ -15,7 +15,14 @@ The connection handlers validate the options for the selected server type.
 `cacheg:conn:cancel-test` can cancel. `cacheg:conn:connect` and
 `cacheg:conn:disconnect` address saved profiles by ID. The
 `cacheg:event:connection-state` event carries public status and server metadata.
-Profile reads and status messages contain no passwords.
+After subscribing, the renderer calls `cacheg:conn:states` for the current
+connecting and connected profiles. Profile reads and status messages
+contain no passwords.
+
+`cacheg:workspace:remember` stores the live tab layout and exact Base64 key
+identities in Rust memory. `cacheg:workspace:recover` releases old page
+sessions and returns that layout. The separate disk workspace channels
+continue to carry only durable tabs and note drafts.
 
 `cacheg:keys:start` registers a search on a connected profile. Use its profile ID
 and request ID for `cacheg:keys:next` and `cacheg:keys:stop`.
@@ -32,7 +39,9 @@ The result contains no raw server reply or key names.
 
 Redis and Valkey metadata inspection accepts a batch of visible key names with
 `includeSize` enabled. This returns sampled memory estimates where available.
-The Keys tab's `keyView` and `valueView` preferences are optional fields in workspace state.
+The Keys tab's `keyView` and `valueView` preferences are optional fields in
+workspace state. The settings payload carries the defaults for new tabs
+under `views`.
 
 `cacheg:keys:preview` reads a batch of up to 32 Base64 names in one scope and
 returns one bounded value or status per name in request order. The renderer

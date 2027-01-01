@@ -16,7 +16,9 @@ import { profileEndpoint, profileFields } from '../Connections/connection-draft.
 import { ProfileDot } from '../Connections/ProfileDot.js';
 import { useSavedTree } from './SavedTree.js';
 import { emptyListing, listingKey, onKeyChange, profileDatabases, scopeKey, unfiltered } from '../../stores/key-listings.js';
-import { useToastStore } from '../../stores/toasts.js';
+import { copyText } from '../../clipboard.js';
+import { CopyButton } from '../Common/CopyButton.js';
+import { keyCopy } from '../Keys/copy-value.js';
 import { byteName, displayName, mergeEntries, toggleKeyGroup, type KeyEntry } from '../Keys/key-names.js';
 import { formatNumber } from '../../format-number.js';
 import { flattenTree, type TreeChild, type TreeNode } from './tree-model.js';
@@ -504,13 +506,14 @@ export function Explorer({ onProfile, updatesConfigured }: {
       return { id, label: name, title: fullName, selected, observe: { id: profile.id, scope, entry: row.entry }, activate: () => { openValue(); },
         props: { onContextMenu: (event) => showMenu(event, [
           { label: 'Open Key', onSelect: () => openValue() },
-          { label: 'Copy name', onSelect: () => run(() => copyName(row.entry, scope)) },
+          { label: 'Copy name', onSelect: () => void copyText(keyCopy(row.entry, scope).read) },
           ...(!profile.readOnly ? [{ label: 'Delete…', danger: true, onSelect: () => openValue('delete') }] : []),
         ]) },
-        content: (_, metadata) => {
+        content: (focused, metadata) => {
           const type = row.entry.keyType ?? (metadata?.exists ? metadata.kind : row.entry.snapshot?.kind);
           return <><span className="tree-chevron" /><span data-tree-icon="key"><Icon name="key" /></span>
-            <span className="tree-name">{name}</span>{type && <KeyTypeBadge type={type} />}</>;
+            <span className="tree-name">{name}</span>{type && <KeyTypeBadge type={type} />}
+            <CopyButton action={keyCopy(row.entry, scope)} tabIndex={focused ? 0 : -1} /></>;
         },
       };
     } }];
@@ -575,22 +578,6 @@ function messageRow(id: string, label: string, action?: () => void, button?: str
         onClick={(event) => { event.stopPropagation(); action?.(); }}>{button}</button>}
     </>,
   };
-}
-
-async function copyName(entry: KeyEntry, scope: KeyScope) {
-  let text: string;
-  let encoding: string;
-  try {
-    if (scope.kind === 'hazelcast') throw new TypeError('Serialized name');
-    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(entry.binary, (byte) => byte.charCodeAt(0)));
-    if (/[\p{Cc}]/u.test(text)) throw new TypeError('Control bytes');
-    encoding = 'Copied key name';
-  } catch {
-    text = btoa(entry.binary);
-    encoding = 'Copied exact key bytes as Base64';
-  }
-  await navigator.clipboard.writeText(text);
-  useToastStore.getState().show(encoding);
 }
 
 function MoveProfileDialog({ profile, groups, onMove, onClose }: {

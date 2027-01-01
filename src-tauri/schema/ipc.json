@@ -80,6 +80,12 @@
     "properties": {},
     "additionalProperties": false
   },
+  "cacheg:conn:states": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
   "cacheg:conn:create-profile": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "anyOf": [
@@ -2595,13 +2601,71 @@
     "properties": {},
     "additionalProperties": false
   },
-  "cacheg:workspace:save": {
+  "cacheg:workspace:recover": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "cacheg:workspace:remember": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
     "properties": {
       "state": {
         "type": "object",
         "properties": {
+          "groups": {
+            "maxItems": 500,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ids": {
+                  "minItems": 1,
+                  "maxItems": 500,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  }
+                },
+                "active": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "weight": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
+                }
+              },
+              "required": [
+                "ids",
+                "active",
+                "weight"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "activeTabId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sidebarWidth": {
+            "type": "integer",
+            "minimum": 180,
+            "maximum": 520
+          },
           "tabs": {
             "maxItems": 500,
             "type": "array",
@@ -2612,25 +2676,6 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 120
-                },
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "welcome",
-                    "note",
-                    "connections",
-                    "settings",
-                    "activity",
-                    "release-notes",
-                    "updates",
-                    "keys"
-                  ]
-                },
-                "title": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 120,
-                  "x-trim": true
                 },
                 "connectionId": {
                   "anyOf": [
@@ -2716,28 +2761,140 @@
                     "table"
                   ]
                 },
-                "editorContent": {
-                  "type": "string",
-                  "maxLength": 1048576
-                },
                 "savedItemId": {
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 120
                 },
-                "dirty": {
-                  "type": "boolean"
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "welcome",
+                    "note",
+                    "connections",
+                    "settings",
+                    "activity",
+                    "release-notes",
+                    "updates",
+                    "keys",
+                    "console",
+                    "server-summary"
+                  ]
+                },
+                "title": {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                "target": {
+                  "type": "object",
+                  "properties": {
+                    "scope": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "redis"
+                            },
+                            "database": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 2147483647
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "database"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "memcached"
+                            }
+                          },
+                          "required": [
+                            "kind"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "hazelcast"
+                            },
+                            "map": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 4194298
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "map"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "name": {
+                      "type": "string",
+                      "maxLength": 22369624,
+                      "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 16777216
+                    },
+                    "keyType": {
+                      "type": "string",
+                      "maxLength": 200
+                    }
+                  },
+                  "required": [
+                    "scope",
+                    "name"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
                 "id",
+                "connectionId",
                 "kind",
-                "title",
-                "connectionId"
+                "title"
               ],
               "additionalProperties": false
             }
-          },
+          }
+        },
+        "required": [
+          "groups",
+          "activeTabId",
+          "sidebarWidth",
+          "tabs"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "state"
+    ],
+    "additionalProperties": false
+  },
+  "cacheg:workspace:save": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "state": {
+        "type": "object",
+        "properties": {
           "groups": {
             "maxItems": 500,
             "type": "array",
@@ -2789,13 +2946,149 @@
             "type": "integer",
             "minimum": 180,
             "maximum": 520
+          },
+          "tabs": {
+            "maxItems": 500,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "connectionId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pinned": {
+                  "type": "boolean"
+                },
+                "keyView": {
+                  "type": "string",
+                  "enum": [
+                    "list",
+                    "table"
+                  ]
+                },
+                "keyScope": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "redis"
+                        },
+                        "database": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 2147483647
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "database"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "memcached"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "hazelcast"
+                        },
+                        "map": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4194298
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "map"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "valueView": {
+                  "type": "string",
+                  "enum": [
+                    "plain",
+                    "table"
+                  ]
+                },
+                "savedItemId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "welcome",
+                    "note",
+                    "connections",
+                    "settings",
+                    "activity",
+                    "release-notes",
+                    "updates",
+                    "keys"
+                  ]
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "x-trim": true
+                },
+                "editorContent": {
+                  "type": "string",
+                  "maxLength": 1048576
+                },
+                "dirty": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "connectionId",
+                "kind",
+                "title"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
-          "tabs",
           "groups",
           "activeTabId",
-          "sidebarWidth"
+          "sidebarWidth",
+          "tabs"
         ],
         "additionalProperties": false
       }
@@ -2865,6 +3158,30 @@
               "light",
               "system"
             ]
+          },
+          "views": {
+            "type": "object",
+            "properties": {
+              "keys": {
+                "type": "string",
+                "enum": [
+                  "list",
+                  "table"
+                ]
+              },
+              "values": {
+                "type": "string",
+                "enum": [
+                  "plain",
+                  "table"
+                ]
+              }
+            },
+            "required": [
+              "keys",
+              "values"
+            ],
+            "additionalProperties": false
           },
           "editor": {
             "type": "object",
@@ -2952,6 +3269,7 @@
         "required": [
           "confirmations",
           "theme",
+          "views",
           "editor",
           "toolbar",
           "connections",

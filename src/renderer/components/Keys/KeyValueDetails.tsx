@@ -1,3 +1,9 @@
+import { useScrollMemory } from '../../use-scroll-memory.js';
+import { CopyButton } from '../Common/CopyButton.js';
+import { keyCopy, singleCopy } from './copy-value.js';
+import { SelectedValueParts } from './SelectedValueParts.js';
+import { findSelection, rememberSelection, type ValueViewMemory } from './value-view-memory.js';
+import { virtualWindow } from '../../virtual-window.js';
 import { Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   VALUE_COLLECTION_BYTES, VALUE_MAX_BYTES, VALUE_MAX_ROWS, VALUE_PREVIEW, VALUE_ROW_BYTES, VALUE_VIEWS,
@@ -6,6 +12,7 @@ import {
 import { errorMessage } from '../../../shared/errors/index.js';
 import { formatByteSize, formatNumber } from '../../format-number.js';
 import { displayName, type KeyEntry } from './key-names.js';
+import type { TableColumn } from './DataTable.js';
 import { KeyTypeBadge, KeyTtlText } from './KeyColours.js';
 import { JsonTokens, longLineMessage } from './JsonSyntax.js';
 import { LargeValueText, loadLargeValueText } from './large-value.js';
@@ -31,24 +38,31 @@ interface ValueState {
   omitted: number;
 }
 
-export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, scope, entry, foreground, view, onView, onClose, onWritten, deleteRequested, onDeleteHandled }: {
+export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, scope, entry, foreground, view, onView, onClose, onWritten, deleteRequested, onDeleteHandled, memory }: {
   id: string; tabId: string; connection: string; readOnly: boolean; connectedAt?: number; scope: KeyScope; entry: KeyEntry; foreground: RefObject<number>;
   view: ValueView; onView(view: ValueView): void; onClose(): void;
+  memory?: ValueViewMemory;
   onWritten?(entry: KeyEntry): void; deleteRequested?: boolean; onDeleteHandled?(): void;
 }) {
   const [state, setState] = useState<ValueState>({ rows: [], omitted: 0 });
   const [loading, setLoading] = useState(true);
   const [stopped, setStopped] = useState(false);
   const [error, setError] = useState('');
-  const [selected, setSelected] = useState<ValueRow>();
+  const [selection, setSelection] = useState(() => memory?.selection);
+  const [restoreRows, setRestoreRows] = useState(() => memory?.rows ?? 0);
+  function select(row?: ValueRow) {
+    const selection = row && rememberSelection(row);
+    if (memory) memory.selection = selection;
+    setSelection(selection);
+  }
   const [draft, setDraft] = useState<{ mode: EditMode; kind: NonNullable<ReturnType<typeof editableKind>>; target?: ValueCell[]; single?: EncodedValue }>();
   const [writeError, setWriteError] = useState<{ message: string; category?: string }>();
   const [review, setReview] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [chosenFormat, chooseFormat] = useState<Format>();
+  const [chosenFormat, chooseFormat] = useState<Format | undefined>(() => memory?.format);
   const [deleteTarget, setDeleteTarget] = useState<{ title: string; label: string; row?: string }>();
   useLayoutEffect(() => saving && !draft ? registerValueDraft(id, tabId, true, false, () => {}) : undefined, [draft, id, tabId, saving]);
-  const [request, setRequest] = useState<{ revision: number; full: boolean; expectedType?: string }>({ revision: 0, full: false });
+  const [request, setRequest] = useState<{ revision: number; full: boolean; expectedType?: string }>(() => ({ revision: 0, full: memory?.full ?? false }));
   const read = useRef<ReturnType<typeof startValueRead>>(null);
   const bytes = btoa(entry.binary);
   const currentEntry = useEffectEvent(() => entry);
@@ -96,6 +110,12 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
   }, [jsonPrefix]);
   const collection = useMemo(() => kind ? collectionTable(kind, state.rows) : undefined, [kind, state.rows]);
   const table = useMemo(() => collection ?? (text !== undefined && json ? jsonTable(text, json) : undefined), [collection, text, json]);
+  const selected = useMemo(() => findSelection(table?.rows ?? [], selection), [table, selection]);
+  const restorePending = state.rows.length < restoreRows && !stopped && !error && !!page?.hasMore;
+  useEffect(() => {
+    if (memory && state.rows.length) memory.rows = Math.max(memory.rows, state.rows.length);
+    if (restorePending && !loading) void read.current?.next();
+  }, [memory, state.rows.length, restorePending, loading]);
   const largeName = entry.binary.length > 4096;
   const canLoad = (page?.status === 'large' || single?.truncated)
     && metadata?.size != null && metadata.size <= VALUE_MAX_BYTES && !request.full;
@@ -113,8 +133,16 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
     setLoading(true);
     setStopped(false);
     setError('');
-    setSelected(undefined);
+    select();
     chooseFormat(undefined);
+    setRestoreRows(0);
+    if (memory) {
+      memory.rows = 0;
+      memory.full = full;
+      memory.format = undefined;
+      memory.table = { scroll: { top: 0 } };
+      memory.plain = { top: 0 };
+    }
     setRequest((request) => ({ revision: request.revision + 1, full, expectedType: kind ?? request.expectedType }));
   }
 
@@ -125,6 +153,7 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
   const targetIndex = target && state.rows.findIndex((row) => row[0]?.kind === target.kind && row[0]?.value === target.value);
   const targetMissing = !!target && (targetIndex === undefined || targetIndex < 0);
   const name = displayName(entry, 0, largeName);
+  const valueCopy = !draft && single && (!table || view === 'plain') ? singleCopy(single, text) : undefined;
   const ttl = metadata?.ttl;
   const when = ttl && 'millis' in ttl && typeof ttl.millis === 'number' ? new Date(ttl.millis) : undefined;
   const deadline = ttl && 'millis' in ttl ? localExpiry(ttl.millis) : undefined;
@@ -184,7 +213,7 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
   return <section className="keys-details" aria-label="Key details">
     <header className="keys-value-header">
       <div className="keys-value-heading">
-        <code title={name}>{name}</code>
+        <div className="copy-cell" data-copy-active="true"><code title={name}>{name}</code><CopyButton action={keyCopy(entry, scope)} /></div>
         <div className="keys-value-actions">
           {canWrite && !writeError && !draft && <>
             {!collection && <button className="btn" type="button" onClick={() => begin('save')}>Edit value</button>}
@@ -214,7 +243,11 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
             {VALUE_VIEWS.map((option) => <button key={option} className="btn" type="button" aria-pressed={view === option}
               onClick={() => onView(option)}>{option === 'plain' ? 'Plain' : 'Table'}</button>)}
           </div>}
-          {!draft && (!table || view === 'plain') && single && <FormatSwitch format={format} choose={chooseFormat} text={text} json={!!json || jsonPrefix} />}
+          {!draft && (!table || view === 'plain') && single && <FormatSwitch format={format} choose={(format) => {
+            if (memory) memory.format = format;
+            chooseFormat(format);
+          }} text={text} json={!!json || jsonPrefix} />}
+          {valueCopy && <CopyButton action={valueCopy} />}
           <details className="keys-value-disclosure">
             <summary>Exact bytes (Base64)</summary>
             <div><textarea className="form-input" aria-label="Exact bytes (Base64)" readOnly value={bytes} rows={3} /></div>
@@ -288,10 +321,10 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
       {' '}{formatByteSize(VALUE_COLLECTION_BYTES)} per collection or server reply.</p>}
     {state.omitted > 0 && <p role="status">{formatNumber(state.omitted)} rows contain omitted data.
       The per-row display limit is {formatByteSize(VALUE_ROW_BYTES)}.</p>}
-    {!draft && table && <ValueTable key={request.revision} active={view === 'table'} table={table} selected={selected?.id} onOpen={setSelected} />}
+    {!draft && table && <ValueTable key={request.revision} active={view === 'table'} table={table} selected={selected?.id} onOpen={select} memory={memory?.table} restorePending={restorePending} />}
     {!draft && (!table || view === 'plain') && single && <SingleViewer value={single} text={text} json={json} format={format} />}
     {draft && review && single && <pre className="keys-review-item" aria-label="Current server value">{text ?? hexValue(decodeValueBytes(single.bytes).bytes)}</pre>}
-    {!draft && collection && view === 'plain' && <PlainRows rows={collection.rows} selected={selected?.id} onOpen={setSelected} />}
+    {!draft && collection && view === 'plain' && <PlainRows columns={collection.columns} rows={collection.rows} selected={selected?.id} onOpen={select} memory={memory?.plain} restorePending={restorePending} />}
     {!draft && selected && <section className="keys-value-item" aria-label="Selected item">
       <div className="keys-value-actions">
         <strong>Selected item</strong>
@@ -300,9 +333,9 @@ export function KeyValueDetails({ id, tabId, connection, readOnly, connectedAt, 
           <button className="btn" type="button" onClick={() => setDeleteTarget({ title: 'Delete item', row: selected.id,
             label: `${kind === 'hash' ? 'field' : kind === 'list' ? 'list item at index' : 'member'} ${selected.columnValue('0') ?? ''}` })}>Delete item</button>
         </>}
-        <button className="btn btn-quiet" type="button" onClick={() => setSelected(undefined)}>Close item</button>
+        <button className="btn btn-quiet" type="button" onClick={() => select()}>Close item</button>
       </div>
-      <pre tabIndex={0}>{selected.details()}</pre>
+      <SelectedValueParts key={selected.id} row={selected} />
     </section>}
   </section>;
 }
@@ -334,8 +367,13 @@ function SingleViewer({ value, text, json, format }: { value: SingleValue; text?
 }
 
 const plainRowHeight = 28;
-function PlainRows({ rows, selected, onOpen }: { rows: ValueRow[]; selected?: string; onOpen(row: ValueRow): void }) {
+function PlainRows({ columns, rows, selected, onOpen, memory, restorePending }: {
+  columns: TableColumn<string>[]; rows: ValueRow[]; selected?: string; onOpen(row: ValueRow): void;
+  memory?: { top: number }; restorePending: boolean;
+}) {
   const viewport = useRef<HTMLDivElement>(null);
+  const rememberScroll = useScrollMemory(viewport, memory, restorePending);
+  const [focus, setFocus] = useState<string>();
   const [box, setBox] = useState({ top: 0, height: 0 });
   useEffect(() => {
     const element = viewport.current!;
@@ -343,14 +381,24 @@ function PlainRows({ rows, selected, onOpen }: { rows: ValueRow[]; selected?: st
     resize.observe(element);
     return () => resize.disconnect();
   }, []);
-  const start = Math.max(0, Math.floor(box.top / plainRowHeight) - 6);
-  const end = Math.min(rows.length, Math.ceil((box.top + box.height) / plainRowHeight) + 6);
+  const { first, start, end } = virtualWindow(box.top, box.height, rows.length, plainRowHeight, 6);
+  const shown = rows.slice(start, end);
+  const copyFocus = shown.some((row) => row.id === focus) ? focus : rows[first]?.id;
   return <div className="keys-value-plain keys-viewport" role="group" aria-label="Plain value items" ref={viewport}
-    onScroll={(event) => setBox({ top: event.currentTarget.scrollTop, height: event.currentTarget.clientHeight })}>
+    onScroll={({ currentTarget }) => {
+      setBox({ top: currentTarget.scrollTop, height: currentTarget.clientHeight });
+      rememberScroll(currentTarget);
+    }}>
     <div style={{ height: rows.length * plainRowHeight, position: 'relative' }}>
-      {rows.slice(start, end).map((row, index) => <button key={row.id} type="button" className="row-button keys-row"
-        aria-pressed={row.id === selected} style={{ top: (start + index) * plainRowHeight, height: plainRowHeight }}
-        onClick={() => onOpen(row)}>{[...row.columns.values()].join(' · ') || 'Empty item'}</button>)}
+      {shown.map((row, index) => <div key={row.id} className="keys-list-row" data-copy-active={row.id === selected || row.id === copyFocus}
+        style={{ top: (start + index) * plainRowHeight, height: plainRowHeight }}>
+        <button type="button" className="row-button keys-row" aria-pressed={row.id === selected} style={{ height: plainRowHeight }}
+          onFocus={() => setFocus(row.id)} onClick={() => onOpen(row)}>{[...row.columns.values()].join(' · ') || 'Empty item'}</button>
+        {columns.map(({ id, title }) => {
+          const action = row.copy(id, title);
+          return action && <CopyButton key={id} action={action} tabIndex={row.id === copyFocus ? 0 : -1} />;
+        })}
+      </div>)}
     </div>
   </div>;
 }

@@ -5,8 +5,8 @@ import { applyJsonTheme, jsonLanguage } from '../../monaco/json-language.js';
 import { getMonacoTheme } from '../../theme.js';
 import { colouredLineLength } from './json-syntax.js';
 
-export default function LargeValueText({ label, value, disabled, onChange }: {
-  label: string; value: string; disabled?: boolean; onChange?(text: string): void;
+export default function LargeValueText({ label, value, disabled, onChange, plain }: {
+  label: string; value: string; plain?: boolean; disabled?: boolean; onChange?(text: string): void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const instance = useRef<editor.IStandaloneCodeEditor | null>(null);
@@ -14,7 +14,7 @@ export default function LargeValueText({ label, value, disabled, onChange }: {
   const readOnly = !onChange || !!disabled;
   const reportChange = useEffectEvent((text: string) => onChange?.(text));
   const setup = useEffectEvent(() => monaco.create(host.current!, {
-    value, language: jsonLanguage, theme: getMonacoTheme(), automaticLayout: true, ariaLabel: label, readOnly,
+    value, language: plain ? 'plaintext' : jsonLanguage, theme: getMonacoTheme(), automaticLayout: true, ariaLabel: label, readOnly,
     scrollBeyondLastLine: false, wordWrap: 'on', wrappingStrategy: 'simple', lineNumbers: 'off', lineDecorationsWidth: 0, lineNumbersMinChars: 0,
     folding: false, glyphMargin: false, minimap: { enabled: false }, renderWhitespace: 'none',
     renderLineHighlight: 'none', occurrencesHighlight: 'off', selectionHighlight: false,

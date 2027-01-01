@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, JSON_KEY_TYPE, KEY_VIEWS, KEY_WRITE_ITEMS, VALUE_VIEWS, SERVER_TYPES, PERSISTED_TAB_KINDS } from '../domain/index.js';
+import { AUDIT_CATEGORIES, AUDIT_ORIGINS, AUDIT_STATUSES, JSON_KEY_TYPE, KEY_VIEWS, KEY_WRITE_ITEMS, VALUE_VIEWS, SERVER_TYPES, PERSISTED_TAB_KINDS, TAB_KINDS } from '../domain/index.js';
 
 const empty = z.strictObject({});
 const id = z.string().min(1).max(120);
@@ -65,6 +65,7 @@ const confirmationList = z.array(z.string().max(64)).max(512).nullable();
 const settings = z.strictObject({
   confirmations: z.strictObject({ redis: confirmationList, memcached: confirmationList }),
   theme: z.enum(['dark', 'light', 'system']),
+  views: z.strictObject({ keys: z.enum(KEY_VIEWS), values: z.enum(VALUE_VIEWS) }),
   editor: z.strictObject({
     fontSize: z.number().int().min(8).max(72),
     mouseWheelZoom: z.boolean(),
@@ -79,17 +80,32 @@ const settings = z.strictObject({
     maxEntries: z.number().int().min(100).max(1_000_000),
   }),
 });
-const workspace = z.strictObject({
-  tabs: z.array(z.strictObject({
-    id, kind: z.enum(PERSISTED_TAB_KINDS), title: name, connectionId: id.nullable(),
-    pinned: z.boolean().optional(), keyView: z.enum(KEY_VIEWS).optional(), keyScope: keyScope.optional(), valueView: z.enum(VALUE_VIEWS).optional(), editorContent: text.optional(),
-    savedItemId: id.optional(), dirty: z.boolean().optional(),
-  })).max(500),
+const tabFields = {
+  id, connectionId: id.nullable(), pinned: z.boolean().optional(), keyView: z.enum(KEY_VIEWS).optional(),
+  keyScope: keyScope.optional(), valueView: z.enum(VALUE_VIEWS).optional(), savedItemId: id.optional(),
+};
+const workspaceLayout = {
   groups: z.array(z.strictObject({
     ids: z.array(id).min(1).max(500), active: id, weight: z.number().positive().max(1),
   })).max(500),
   activeTabId: id.nullable(),
   sidebarWidth: z.number().int().min(180).max(520),
+};
+const workspace = z.strictObject({
+  ...workspaceLayout,
+  tabs: z.array(z.strictObject({
+    ...tabFields, kind: z.enum(PERSISTED_TAB_KINDS), title: name, editorContent: text.optional(), dirty: z.boolean().optional(),
+  })).max(500),
+});
+const recovery = z.strictObject({
+  ...workspaceLayout,
+  tabs: z.array(z.strictObject({
+    ...tabFields, kind: z.enum(TAB_KINDS), title: z.string().max(120),
+    target: z.strictObject({
+      scope: keyScope, name: z.string().max(22_369_624).regex(/^[A-Za-z0-9+/]*={0,2}$/),
+      label: z.string().max(16_777_216).optional(), keyType: z.string().max(200).optional(),
+    }).optional(),
+  })).max(500),
 });
 
 export const ipcSchemas = {
@@ -99,6 +115,7 @@ export const ipcSchemas = {
   'cacheg:conn:update-group': z.strictObject({ id, ...groupFields }),
   'cacheg:conn:delete-group': byId,
   'cacheg:conn:list-profiles': empty,
+  'cacheg:conn:states': empty,
   'cacheg:conn:create-profile': profileSchema({}),
   'cacheg:conn:update-profile': profileSchema({ id }),
   'cacheg:conn:delete-profile': byId,
@@ -147,6 +164,8 @@ export const ipcSchemas = {
     id, scope: keyScope, names: z.array(z.string().max(22_369_624)).min(1).max(64), includeSize: z.boolean(),
   }),
   'cacheg:workspace:load': empty,
+  'cacheg:workspace:recover': empty,
+  'cacheg:workspace:remember': z.strictObject({ state: recovery }),
   'cacheg:workspace:save': z.strictObject({ state: workspace }),
   'cacheg:settings:load': empty,
   'cacheg:settings:save': z.strictObject({ settings }),

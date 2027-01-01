@@ -31,8 +31,13 @@ export interface PersistedWorkspace {
   sidebarWidth: number;
 }
 
+export interface RecoveryWorkspace extends Omit<PersistedWorkspace, 'tabs'> {
+  tabs: (Omit<WorkspaceTab, 'editorContent' | 'dirty'> & { target?: { scope: KeyScope; name: string; label?: string; keyType?: string } })[];
+}
+
 export interface ApplicationSettings {
   theme: 'dark' | 'light' | 'system';
+  views: { keys: KeyView; values: ValueView };
   editor: {
     fontSize: number;
     mouseWheelZoom: boolean;
@@ -49,6 +54,7 @@ export interface ApplicationSettings {
 
 export const DEFAULT_SETTINGS: ApplicationSettings = {
   theme: 'dark',
+  views: { keys: 'table', values: 'table' },
   editor: { fontSize: 13, mouseWheelZoom: true, tabSize: 2, wordWrap: false, minimap: false },
   connections: { idleSeconds: 300 },
   audit: { retentionDays: 90, maxEntries: 50_000 },
@@ -64,12 +70,13 @@ export function normalizeApplicationSettings(input: unknown): ApplicationSetting
     typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? value : fallback
   );
   const flag = (value: unknown, fallback: boolean) => typeof value === 'boolean' ? value : fallback;
-  const { theme, editor, audit, toolbar, connections, confirmations } = object(input);
+  const { theme, editor, audit, toolbar, connections, confirmations, views } = object(input);
   const names = (value: unknown) => Array.isArray(value) && value.every((name) => typeof name === 'string') ? value as string[] : null;
   const e = object(editor);
   const a = object(audit);
   return {
     theme: theme === 'light' || theme === 'system' ? theme : 'dark',
+    views: { keys: object(views).keys === 'list' ? 'list' : 'table', values: object(views).values === 'plain' ? 'plain' : 'table' },
     editor: {
       fontSize: integer(e.fontSize, 8, 72, DEFAULT_SETTINGS.editor.fontSize),
       mouseWheelZoom: flag(e.mouseWheelZoom, DEFAULT_SETTINGS.editor.mouseWheelZoom),
