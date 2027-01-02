@@ -7,6 +7,7 @@
 **A free desktop client for Redis, Valkey, Memcached and Hazelcast.**<br>
 Browse keys, edit values and run commands on macOS, Windows and Linux.
 
+[![Quality](https://github.com/hamdiituu/cacheg/actions/workflows/quality.yml/badge.svg?branch=main)](https://github.com/hamdiituu/cacheg/actions/workflows/quality.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 ![Platforms: macOS, Windows, Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-blue)
 ![Status: early development](https://img.shields.io/badge/status-early%20development-orange)

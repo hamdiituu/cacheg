@@ -1,5 +1,5 @@
 //! Read-only, demand-driven key listings. Each listing owns its transport.
-mod memcached;
+pub(crate) mod memcached;
 pub(crate) mod paged;
 pub(crate) mod values;
 

@@ -161,7 +161,7 @@ def redis_fixtures(binary, label, work, env, add):
 def json_stand_in(binary, work, env, add):
     """Load a small test module that acts like the JSON module on this Valkey build."""
     compiler = shutil.which("cc")
-    headers = Path(binary).parent
+    headers = Path(binary).resolve().parent
     if not compiler or not (headers / "valkeymodule.h").is_file():
         print("SKIP json stand-in: needs a C compiler and a Valkey source build", flush=True)
         return
@@ -305,7 +305,8 @@ def main(work):
                 print(f"SKIP {label}: executable not found ({variable} or PATH)", flush=True)
                 skipped.append(label)
                 continue
-            binary = str(Path(binary).resolve())
+            # Keep symlinks: Debian links redis-server to a program that checks its own name.
+            binary = os.path.abspath(binary)
             if label == "memcached":
                 port, refused, ascii_port = free_ports(3)
                 base = [binary, "-l", "127.0.0.1", "-U", "0", "-t", "2"]

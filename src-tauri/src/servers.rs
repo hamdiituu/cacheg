@@ -6,9 +6,11 @@ use redis::{
     AsyncConnectionConfig, ConnectionAddr, ErrorKind, IntoConnectionInfo, RedisConnectionInfo, TlsCertificates,
 };
 use serde::Serialize;
+use tokio::net::TcpStream;
 
 use crate::error::{AppError, Category, Result};
 use crate::hazelcast;
+use crate::keys::memcached;
 use crate::storage::{ConnectionFields, ServerType};
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -28,7 +30,7 @@ pub struct ServerDetails {
 
 pub enum Client {
     Redis(redis::aio::MultiplexedConnection),
-    Memcached(Box<async_memcached::Client>),
+    Memcached(memcached::Session),
     Hazelcast(Box<hazelcast::Client>),
 }
 
@@ -47,19 +49,14 @@ pub async fn open(fields: &ConnectionFields, password: Option<String>) -> Result
             Client::Redis(open_redis(fields, password.as_deref(), &mut details).await?)
         }
         ServerType::Memcached => {
-            use async_memcached::Error;
-            let mut client = async_memcached::Client::new(format!("tcp://{}", details.address)).await.map_err(
-                |error| match error {
-                    Error::Connect(_) => unreachable(),
-                    _ => wrong_kind(),
-                },
-            )?;
+            let socket = TcpStream::connect(&details.address).await.map_err(|_| unreachable())?;
+            let mut client = memcached::Session::new(socket);
             let reply = client.version().await.map_err(|_| wrong_kind())?;
             details.version = safe_version(&reply, None);
             if details.version.is_none() {
                 return Err(wrong_kind());
             }
-            Client::Memcached(Box::new(client))
+            Client::Memcached(client)
         }
         ServerType::Hazelcast => {
             let client =
