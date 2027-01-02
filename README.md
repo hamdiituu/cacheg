@@ -40,6 +40,9 @@ The packages are not signed yet, so your system warns before the first start:
   Security** and choose **Open Anyway**.
 - **Windows:** If SmartScreen appears, choose **More info > Run anyway**.
 
+See the [code signing policy](#code-signing-policy) for plans to sign the Windows
+packages.
+
 Then choose **Connections**, add a server such as `localhost` with port `6379`,
 and connect.
 
@@ -130,6 +133,21 @@ Yes. Valkey has the same key browser, editors and console as Redis.
 
 CacheG connects to the servers you add. The default build has no update address,
 so it does not check for updates.
+
+## Code signing policy
+
+The Windows packages are not signed yet. CacheG is applying to the SignPath
+Foundation program for open-source projects. Once it is accepted, this applies:
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- **Authors, reviewers and approvers:** [Hamdi Tuğ](https://github.com/hamdiituu)
+- **Builds:** GitHub Actions builds every release from the source code in this
+  repository. An approver confirms each signing request.
+- **Privacy:** This program will not transfer any information to other networked
+  systems unless specifically requested by the user or the person installing or
+  operating it.
 
 ## Documentation
 
