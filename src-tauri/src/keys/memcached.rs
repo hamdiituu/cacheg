@@ -34,6 +34,25 @@ impl Dump {
     }
 }
 
+/// The connection that stays open to check that the server still answers.
+pub(crate) struct Session {
+    reader: BufReader<TcpStream>,
+    line: Vec<u8>,
+}
+
+impl Session {
+    pub(crate) fn new(socket: TcpStream) -> Self {
+        Self { reader: BufReader::new(socket), line: Vec::new() }
+    }
+
+    pub(crate) async fn version(&mut self) -> Result<String> {
+        self.reader.write_all(b"version\r\n").await.map_err(|_| servers::dropped())?;
+        let line = read_line(&mut self.reader, &mut self.line).await?;
+        let version = line.strip_prefix(b"VERSION ").ok_or_else(invalid_reply)?;
+        String::from_utf8(version.to_vec()).map_err(|_| invalid_reply())
+    }
+}
+
 async fn connect(address: &str) -> Result<TcpStream> {
     TcpStream::connect(address).await.map_err(|_| servers::dropped())
 }

@@ -35,7 +35,7 @@ profile on Welcome connects and opens its Keys tab.
 Connections close after 300 seconds of inactivity by default. The sidebar
 row tooltip reports the idle duration after this happens. Setting the timeout
 to zero disables idle closing. Tests use temporary clients with the same capacity limit and protocol
-handshakes. The current Memcached driver requires an IPv4 endpoint. Redis and Valkey identify themselves through HELLO
+handshakes.. Redis and Valkey identify themselves through HELLO
 and INFO when allowed. CacheG can connect when an ACL denies metadata commands,
 with version or mode shown as unavailable when it cannot confirm them.
 
