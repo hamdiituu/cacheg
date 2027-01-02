@@ -9,6 +9,9 @@ npm test
 (cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
 ```
 
+The **Quality** workflow runs these checks, the E2E suite and the
+installed-server tests on every pull request.
+
 The E2E suite runs the bundled frontend in Chromium against the Rust
 `desktop-ipc` example. It covers Welcome, tabs and splits, settings, themes,
 profiles and groups, live Redis connections, saved notes, activity and updates.

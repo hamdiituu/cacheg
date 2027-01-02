@@ -1,0 +1,79 @@
+name: Release
+
+# Pushing a vX.Y.Z tag builds every installer and adds them to a draft release.
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.ref_name }}
+
+jobs:
+  version:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare the tag with the app version
+        run: |
+          PACKAGE="$(jq -r .version package.json)"
+          CARGO="$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)"
+          echo "Tag $RELEASE_TAG, package.json $PACKAGE, Cargo.toml $CARGO"
+          [[ "$RELEASE_TAG" == "v$PACKAGE" && "$CARGO" == "$PACKAGE" ]]
+
+  quality:
+    needs: version
+    uses: ./.github/workflows/quality.yml
+
+  packages:
+    needs: version
+    uses: ./.github/workflows/packages.yml
+    with:
+      release: true
+    secrets: inherit
+
+  draft:
+    name: Create the draft release
+    needs: [quality, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: release-artifacts
+          merge-multiple: true
+      - name: Verify the packages and write the checksums
+        run: |
+          if compgen -G 'release-artifacts/*-UNSIGNED-macOS-*' > /dev/null; then
+            node scripts/verify-release-assets.mjs --tag "$RELEASE_TAG" --unsigned
+          else
+            node scripts/verify-release-assets.mjs --tag "$RELEASE_TAG" --unsigned-windows
+            node scripts/generate-update-manifests.mjs --tag "$RELEASE_TAG"
+          fi
+      - name: Create or update the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            if [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" != true ]]; then
+              echo "::error::$RELEASE_TAG is already published."
+              exit 1
+            fi
+            gh release upload "$RELEASE_TAG" release-artifacts/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release-artifacts/* \
+              --verify-tag --draft --generate-notes --title "CacheG $RELEASE_TAG"
+          fi

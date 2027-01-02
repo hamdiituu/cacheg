@@ -13,6 +13,10 @@ npm run tauri build -- --bundles app
 ICNS and ICO using the Tauri CLI. Desktop bundles are under
 `src-tauri/target/release/bundle` for a native build.
 
+The **Packages** workflow builds and starts every package when packaging files
+change. Run it by hand from the Actions tab to download test installers. See
+[Release builds](RELEASE.md) for publishing.
+
 ## Updates
 
 The default build has no feed. An explicit `CACHEG_UPDATE_FEED_URL` at build

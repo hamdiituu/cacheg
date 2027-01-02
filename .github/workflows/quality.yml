@@ -1,0 +1,144 @@
+name: Quality
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '22.13.0'
+  # Keeps the test programs small enough to cache and pass on.
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
+jobs:
+  frontend:
+    name: Typecheck, lint and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - name: Check that the IPC schema is up to date
+        run: |
+          npm run build:ipc
+          git diff --exit-code src-tauri/schema
+
+  rust:
+    name: Rust backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install Linux libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libdbus-1-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci --prefer-offline --no-audit
+      - run: npm run build:frontend
+      - run: cargo fmt --check
+        working-directory: src-tauri
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: src-tauri
+      - run: cargo test
+        working-directory: src-tauri
+      - name: Build the backend for the E2E tests
+        run: cargo build --example desktop-ipc
+        working-directory: src-tauri
+      - name: Archive the E2E app
+        run: tar -czf cacheg-e2e.tar.gz src-tauri/gen/frontend src-tauri/target/debug/examples/desktop-ipc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cacheg-e2e-app
+          path: cacheg-e2e.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  servers:
+    name: Real servers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      HAZELCAST_VERSION: '5.7.0'
+      HAZELCAST_SHA256: 241ec66cea8491787f68c3336f069ac463877af50bdb7676cd9d538f1940dc33
+      CACHEG_HAZELCAST_JAR: ${{ github.workspace }}/src-tauri/.server/hazelcast-5.7.0.jar
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install the servers and Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libdbus-1-dev redis-server valkey-server memcached
+      - name: Download Hazelcast
+        run: |
+          mkdir -p "$(dirname "$CACHEG_HAZELCAST_JAR")"
+          curl -fsSL --retry 3 -o "$CACHEG_HAZELCAST_JAR" \
+            "https://repo1.maven.org/maven2/com/hazelcast/hazelcast/$HAZELCAST_VERSION/hazelcast-$HAZELCAST_VERSION.jar"
+          echo "$HAZELCAST_SHA256  $CACHEG_HAZELCAST_JAR" | sha256sum --check
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      # The runner has its own time limit, so compile first.
+      - run: cargo test --no-run --test connections --test hazelcast
+        working-directory: src-tauri
+      - run: python3 scripts/test-servers.py
+
+  e2e:
+    name: E2E / ${{ matrix.area }}
+    needs: rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { area: app, specs: tests/e2e/app tests/e2e/workflows tests/e2e/updates }
+          - { area: connections, specs: tests/e2e/connections }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit
+      - name: Install Chromium, the servers and the libraries of the app
+        run: |
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 redis-server memcached
+      - uses: actions/download-artifact@v8
+        with:
+          name: cacheg-e2e-app
+      - run: tar -xzf cacheg-e2e.tar.gz
+      - run: npm run test:e2e -- ${{ matrix.specs }}
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-${{ matrix.area }}-failure
+          path: test-results
+          if-no-files-found: ignore
+          retention-days: 7
