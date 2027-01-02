@@ -8,11 +8,12 @@
 Browse keys, edit values and run commands on macOS, Windows and Linux.
 
 [![Quality](https://github.com/hamdiituu/cacheg/actions/workflows/quality.yml/badge.svg?branch=main)](https://github.com/hamdiituu/cacheg/actions/workflows/quality.yml)
+[![Latest release](https://img.shields.io/github/v/release/hamdiituu/cacheg)](https://github.com/hamdiituu/cacheg/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 ![Platforms: macOS, Windows, Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-blue)
 ![Status: early development](https://img.shields.io/badge/status-early%20development-orange)
 
-[Features](#features) · [Supported servers](#supported-servers) · [Build from source](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
+[Download](#download) · [Features](#features) · [Supported servers](#supported-servers) · [Build from source](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
 
 <img src="docs/images/value-json-dark.jpg" alt="CacheG showing a JSON value from Redis, with Redis, Memcached and Hazelcast connections in the sidebar" width="860">
 
@@ -21,9 +22,26 @@ Browse keys, edit values and run commands on macOS, Windows and Linux.
 CacheG is a desktop GUI that keeps all your cache servers in one window. It is
 built with Tauri, Rust and React, and is released under the MIT license.
 
-> [!NOTE]
-> CacheG is at version 0.1.0 and has no packaged release yet. For now, you can
-> [build it from source](#build-from-source).
+## Download
+
+Get CacheG for macOS, Windows or Linux from the
+**[latest release](https://github.com/hamdiituu/cacheg/releases/latest)**.
+
+| System | File |
+|---|---|
+| macOS 12 or later, Apple silicon | `macOS-arm64.dmg` |
+| macOS 12 or later, Intel | `macOS-x64.dmg` |
+| Windows, 64-bit | `win-x64.exe` |
+| Linux, 64-bit | `x86_64.rpm` |
+
+The packages are not signed yet, so your system warns before the first start:
+
+- **macOS:** Try to open CacheG once. Then go to **System Settings > Privacy &
+  Security** and choose **Open Anyway**.
+- **Windows:** If SmartScreen appears, choose **More info > Run anyway**.
+
+Then choose **Connections**, add a server such as `localhost` with port `6379`,
+and connect.
 
 ## Features
 
@@ -92,9 +110,6 @@ npm start
 
 Create an installer for your system with `npm run tauri build`. See
 [Packaging](docs/packaging.md) and [Testing](docs/testing.md) for details.
-
-Then choose **Connections**, add a server such as `localhost` with port `6379`,
-and connect.
 
 ## FAQ
 
